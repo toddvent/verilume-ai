@@ -26056,7 +26056,7 @@ const POSTMARK_FROM_EMAIL = process.env.POSTMARK_FROM_EMAIL || '';
 // email, password-reset delivery, and any other one-off transactional send
 // this build needs later — matching this project's "one vendor decision
 // serving multiple drivers" framing for why this was worth resolving now.
-async function sendTransactionalEmail({ to, subject, textBody, htmlBody }){
+async function sendTransactionalEmail({ to, subject, textBody, htmlBody, replyTo }){
   if (!POSTMARK_SERVER_TOKEN || !POSTMARK_FROM_EMAIL){
     return { emailStatus: 'not_configured' };
   }
@@ -26074,7 +26074,8 @@ async function sendTransactionalEmail({ to, subject, textBody, htmlBody }){
         Subject: subject,
         TextBody: textBody,
         HtmlBody: htmlBody,
-        MessageStream: 'outbound'
+        MessageStream: 'outbound',
+        ...(replyTo ? { ReplyTo: replyTo } : {})
       })
     });
     const data = await resp.json().catch(() => ({}));
@@ -35805,9 +35806,9 @@ async function handleRequestInner(req, res) {
         'Estimated marketing budget: ' + money(bmin) + ' to ' + money(bmax), '', 'Client record: ' + accountId + ' (status Prospect)'
       ];
       const text = lines.join('\n');
-      const to = process.env.SALES_INQUIRY_EMAIL || 'sales@verilume.ai';
+      const to = process.env.SALES_INQUIRY_EMAIL || 'todd@verilume.ai';
       let mail = { emailStatus: 'not_configured' };
-      try { mail = await sendTransactionalEmail({ to, subject: 'Enterprise inquiry: ' + company, textBody: text, htmlBody: '<p>' + escapeHtmlBasic(text).replace(/\n/g, '<br>') + '</p>' }); } catch (e) { mail = { emailStatus: 'error' }; }
+      try { mail = await sendTransactionalEmail({ to, replyTo: email, subject: 'Enterprise inquiry: ' + company, textBody: text, htmlBody: '<p>' + escapeHtmlBasic(text).replace(/\n/g, '<br>') + '</p>' }); } catch (e) { mail = { emailStatus: 'error' }; }
       try { db.prepare('UPDATE accounts SET inquiryEmailStatus = ? WHERE accountId = ?').run(mail.emailStatus || 'error', accountId); } catch (e) {}
       if (mail.emailStatus !== 'sent') console.warn('[enterprise-inquiry] Sales email not sent (' + mail.emailStatus + ') for ' + accountId + '; the record is saved and shows in the Ops Console as a Prospect.');
       return sendJson(res, 200, { ok: true });
