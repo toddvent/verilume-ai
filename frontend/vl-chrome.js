@@ -47,8 +47,8 @@
     ':where(.sticky-nav-wrap){position:sticky;top:0;left:0;right:0;z-index:100}' +
     ':where(.utility-nav){background:#F6F4EE;border-bottom:1px solid #E4E0D3}' +
     ':where(.utility-nav-inner){max-width:1320px;margin:0 auto;padding:8px 32px;display:flex;justify-content:flex-end;align-items:center;gap:12px;font-family:Poppins,system-ui,-apple-system,Segoe UI,Roboto,sans-serif}' +
-    '.utility-nav .utility-nav-inner a{font:600 12.5px/1 Poppins,system-ui,sans-serif;letter-spacing:.01em;color:#fff !important;background:linear-gradient(180deg,#1b2d52,#14213D);border:1px solid #14213D;border-radius:999px;padding:9px 18px;text-decoration:none;white-space:nowrap}' +
-    '.utility-nav .utility-nav-inner a:hover{color:#fff !important;background:linear-gradient(180deg,#0A58CC,#0846a3);border-color:#0A58CC}' +
+    '.utility-nav .utility-nav-inner a{font:600 12px/1 Poppins,system-ui,sans-serif;letter-spacing:.08em;text-transform:uppercase;color:#14213D;background:transparent;border:1px solid #D9D3C0;border-radius:999px;padding:10px 18px;text-decoration:none;white-space:nowrap}' +
+    '.utility-nav .utility-nav-inner a:hover{border-color:#14213D}' +
     ':where(header#siteHeader){background:#fff;border-bottom:1px solid #E4E0D3;padding:8px 0;font-family:Poppins,system-ui,-apple-system,Segoe UI,Roboto,sans-serif}' +
     ':where(header#siteHeader .nav){display:flex;align-items:center;justify-content:space-between;gap:16px;max-width:1320px;margin:0 auto;padding:0 32px;position:relative}' +
     ':where(header#siteHeader .nav-group){display:flex;align-items:center;justify-content:flex-end;flex:1;gap:20px}' +
@@ -74,6 +74,8 @@
     'footer#vl-sitefoot .vsf-links{display:flex!important;gap:6px 22px!important;flex-wrap:wrap!important}' +
     'footer#vl-sitefoot .vsf-links a{color:#14213D!important;text-decoration:none!important;font-weight:500!important;font-size:14px!important}' +
     'footer#vl-sitefoot .vsf-links a:hover{color:#0A58CC!important;text-decoration:underline!important}' +
+    'footer#vl-sitefoot .vsf-phone{color:#14213D!important;font-size:14px!important;font-weight:600!important;text-decoration:none!important}' +
+    'footer#vl-sitefoot .vsf-phone:hover{color:#0A58CC!important;text-decoration:underline!important}' +
     'footer#vl-sitefoot .vsf-copy{color:#5B6784!important;font-size:13px!important}' +
     '@media print{footer#vl-sitefoot{display:none!important}}';
 
@@ -88,6 +90,7 @@
       return '<a href="' + n[0] + '"' + (n[0] === here ? ' aria-current="page"' : '') + '>' + n[1] + '</a>';
     }).join('\n        ') + '\n        <a class="nav-cta" href="' + CTA[0] + '">' + CTA[1] + '</a>';
   }
+  var PHONE_HREF = 'tel:+18558374586';
   var UTIL_DIV = "<div class=\"utility-nav\" id=\"utilityNav\">\n  <div class=\"utility-nav-inner\">\n    <a href=\"portal.html\" id=\"utilNavPortalLink\" style=\"display:none;\">Access My Portal</a>\n    <a href=\"login.html\" id=\"utilNavAuthLink\">Log in</a>\n  </div>\n</div>";
   var HEADER = "<header id=\"siteHeader\">\n  <nav class=\"nav\" aria-label=\"Primary\">\n    <a class=\"logo vl-brand-link\" href=\"index.html\" aria-label=\"Verilume home\">" + IMG + "</a>\n    <div class=\"nav-group\">\n      <div class=\"navlinks\" id=\"navLinks\">\n        @@NAV@@\n      </div>\n      <div class=\"nav-right\">\n        <button class=\"nav-toggle\" id=\"navToggle\" aria-label=\"Toggle menu\" aria-expanded=\"false\">\u2630</button>\n      </div>\n    </div>\n  </nav>\n</header>";
   function put(html){ me.insertAdjacentHTML('beforebegin', html); }
@@ -197,6 +200,8 @@
     // of its own (legal pages, any new page) gets the standard header styling below.
     var nl0 = document.getElementById('navLinks');
     if (nl0 && getComputedStyle(nl0).display !== 'flex') addCss('vl-chrome-header-css', HEADER_CSS);
+    addCss('vl-chrome-pill-css', '.utility-nav .utility-nav-inner a{font:600 12px/1 Poppins,system-ui,sans-serif !important;letter-spacing:.08em !important;text-transform:uppercase !important;color:#14213D !important;background:transparent !important;border:1px solid #D9D3C0 !important;border-radius:999px !important;padding:10px 18px !important;text-decoration:none !important}.utility-nav .utility-nav-inner a:hover{border-color:#14213D !important;background:transparent !important;color:#14213D !important}header#siteHeader .navlinks a.nav-cta,header#siteHeader .navlinks a.nav-cta:hover{color:#fff !important}header#siteHeader .navlinks a[aria-current="page"]:not(.nav-cta){color:#0A58CC !important;border-bottom:2px solid #0A58CC !important;padding-bottom:2px}');
+    window.vlChromeVersion = '2026-11-20-r76';
   }
   if (part === 'brand'){
     put('<a class="wordmark vl-brand-link" href="index.html" aria-label="Verilume home">' + IMG + '</a>');
@@ -206,6 +211,7 @@
     f.className = 'vl-sitefoot'; f.id = 'vl-sitefoot';
     f.innerHTML = '<div class="vsf-in"><a class="vsf-brand" href="index.html" aria-label="Verilume home">Verilume</a>' +
       '<nav class="vsf-links" aria-label="Footer">' + FOOT_LINKS.map(function(l){ return '<a href="' + l[0] + '">' + l[1].replace('&','&amp;') + '</a>'; }).join('') + '</nav>' +
+      '<a class="vsf-phone" href="' + PHONE_HREF + '">Call us: 1-855-VERILUM (837-4586)</a>' +
       '<span class="vsf-copy">' + COPY + '</span></div>';
     return f;
   }
