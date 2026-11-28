@@ -1452,6 +1452,21 @@ ensureColumn('accounts', 'trialPath', 'TEXT'); // travel | auto | retail | own �
 // console, its client sessions stop working, and the Monday jobs skip it.
 ensureColumn('accounts', 'archivedAt', 'TEXT');
 ensureColumn('accounts', 'archivedBy', 'TEXT');
+// 2026-11-28 — ONE client table: every lead, prospect and client is a row in `accounts`. createdAt is the record creation date.
+// clientStatus: Prospect | Active Client | Closed Opportunity | Inactive Client | Test. Contact and sizing fields come from the Enterprise contact form.
+ensureColumn('accounts', 'clientStatus', 'TEXT');
+ensureColumn('accounts', 'clientStatusChangedAt', 'TEXT');
+ensureColumn('accounts', 'clientStatusChangedBy', 'TEXT');
+ensureColumn('accounts', 'leadSource', 'TEXT');
+ensureColumn('accounts', 'naicsCode', 'TEXT');
+ensureColumn('accounts', 'contactFirstName', 'TEXT');
+ensureColumn('accounts', 'contactLastName', 'TEXT');
+ensureColumn('accounts', 'contactEmail', 'TEXT');
+ensureColumn('accounts', 'contactPhone', 'TEXT');
+ensureColumn('accounts', 'marketingBudgetMinUsd', 'REAL');
+ensureColumn('accounts', 'marketingBudgetMaxUsd', 'REAL');
+ensureColumn('accounts', 'estimatedMarketingRevenueUsd', 'REAL');
+ensureColumn('accounts', 'inquiryEmailStatus', 'TEXT');
 
 // Added 2026-08-19 — placeholder paid tiers, per direct instruction: final
 // names/pricing/inclusions are still TBD, but the login-facing plumbing
@@ -26041,7 +26056,7 @@ const POSTMARK_FROM_EMAIL = process.env.POSTMARK_FROM_EMAIL || '';
 // email, password-reset delivery, and any other one-off transactional send
 // this build needs later — matching this project's "one vendor decision
 // serving multiple drivers" framing for why this was worth resolving now.
-async function sendTransactionalEmail({ to, subject, textBody, htmlBody }){
+async function sendTransactionalEmail({ to, subject, textBody, htmlBody, replyTo }){
   if (!POSTMARK_SERVER_TOKEN || !POSTMARK_FROM_EMAIL){
     return { emailStatus: 'not_configured' };
   }
@@ -26059,7 +26074,8 @@ async function sendTransactionalEmail({ to, subject, textBody, htmlBody }){
         Subject: subject,
         TextBody: textBody,
         HtmlBody: htmlBody,
-        MessageStream: 'outbound'
+        MessageStream: 'outbound',
+        ...(replyTo ? { ReplyTo: replyTo } : {})
       })
     });
     const data = await resp.json().catch(() => ({}));
@@ -26813,6 +26829,19 @@ async function credReminderTick(){
   else console.warn('[credentials] reminder email not sent:', sent && sent.emailStatus);
 }
 let credTimer = null;
+// One-time, idempotent: give every existing account a status. Demo accounts are Test, archived are Inactive Client, paid levels are Active Client,
+// everything else is a Prospect. Only rows with no status yet are touched, and a person can change any of them in the Ops Console.
+function backfillClientStatus(){
+  try {
+    const now = new Date().toISOString();
+    const demo = Object.values(DEMO_ACCOUNTS);
+    db.prepare("SELECT accountId, paidTier, archivedAt FROM accounts WHERE clientStatus IS NULL").all().forEach(a => {
+      const id = aliasVal(a, 'accountId'), tier = normTier(aliasVal(a, 'paidTier') || '');
+      const st = demo.includes(id) ? 'Test' : aliasVal(a, 'archivedAt') ? 'Inactive Client' : ['starter', 'growth', 'enterprise'].includes(tier) ? 'Active Client' : 'Prospect';
+      db.prepare("UPDATE accounts SET clientStatus = ?, clientStatusChangedAt = ?, clientStatusChangedBy = 'Backfill' WHERE accountId = ?").run(st, now, id);
+    });
+  } catch (e){ console.error('[client-status] backfill failed:', e && e.message); }
+}
 function startCredentialReminders(){
   if (credTimer) return;
   const tick = () => credReminderTick().catch(e => console.error('[credentials] tick failed:', e && e.message));
@@ -27087,6 +27116,10 @@ function metaDemoRefresh(){
   });
 }
 
+// App Review: while META_REVIEW_ACCOUNTS lists an account id (e.g. CXM-DEMO-TRAVEL), that demo account may run the real Connect with Meta flow.
+// Its sample numbers stay until a real ad account is chosen, then they are removed so the two never mix. Remove the variable when review is done.
+function metaReviewOpen(accountId){ return String(process.env.META_REVIEW_ACCOUNTS || '').split(',').map(x => x.trim()).filter(Boolean).includes(String(accountId)); }
+function metaClearDemoRows(accountId){ try { db.prepare("DELETE FROM account_meta_daily WHERE accountid = ? AND adid LIKE 'DEMO-%'").run(accountId); } catch (e) {} }
 function metaConnectionView(accountId){
   const c = db.prepare('SELECT * FROM account_meta_connections WHERE accountid = ?').get(accountId);
   const lastRun = db.prepare('SELECT startedat, finishedat, status, fromday, today, rowsstored, message FROM meta_pull_runs WHERE accountid = ? ORDER BY startedat DESC LIMIT 1').get(accountId) || null;
@@ -27094,7 +27127,7 @@ function metaConnectionView(accountId){
   return {
     configured: metaOauthReady() || !!metaSystemToken(), oauthReady: metaOauthReady(), viaOauth: !!(c && c.tokenenc), choosing: !!(c && c.status === 'choose'), tokenExpiresAt: c ? c.tokenexpiresat : null, partnerBusinessId: process.env.META_PARTNER_BUSINESS_ID ? String(process.env.META_PARTNER_BUSINESS_ID).replace(/\D/g, '') : null,
     graphVersion: META_GRAPH_VERSION, historyMonths: 25, repullDays: META_REPULL_DAYS,
-    connected: !!(c && c.adaccountid), demo: !!(c && c.status === 'demo'), status: c ? c.status : null,
+    connected: !!(c && c.adaccountid), demo: !!(c && c.status === 'demo'), reviewConnect: !!(c && c.status === 'demo' && metaReviewOpen(accountId)), status: c ? c.status : null,
     adAccountId: c ? c.adaccountid : null, accountName: c ? c.accountname : null, currency: c ? c.currency : null, timeZone: c ? c.timezonename : null,
     connectedAt: c ? c.connectedat : null, lastError: c ? c.lasterror : null,
     lastRun, coverage
@@ -34981,7 +35014,7 @@ async function handleRequestInner(req, res) {
       }
       // GET /api/platform/accounts — every client account
       if (req.method === 'GET' && parts.length === 3 && sub === 'accounts'){
-        const rows = db.prepare('SELECT accountId, company, industry, createdAt, paidTier, paidTierActivatedAt, archivedAt, archivedBy FROM accounts ORDER BY company ASC').all();
+        const rows = db.prepare('SELECT accountId, company, industry, createdAt, paidTier, paidTierActivatedAt, archivedAt, archivedBy, clientStatus, leadSource, naicsCode, footprint, contactFirstName, contactLastName, contactEmail, contactPhone, marketingBudgetMinUsd, marketingBudgetMaxUsd, estimatedMarketingRevenueUsd FROM accounts ORDER BY company ASC').all();
         return sendJson(res, 200, { accounts: rows, levels: PAID_TIERS.map(t => ({ key: t.key, name: t.name, priceMonthly: t.priceMonthly, maxStorefronts: t.maxStorefronts })) });
       }
       // GET/POST /api/platform/spark-settings — trial length and the Starter Kit monthly draft allowance (Spark gets the prorated share).
@@ -35207,6 +35240,28 @@ async function handleRequestInner(req, res) {
           .run(generateId('PLOG'), me.id, me.name, me.role, accountId, 'legal_' + body.status + ':' + row.doc, getClientIp(req) || null, nowIso());
         return sendJson(res, 200, { ok: true });
       }
+      // POST /api/platform/accounts/:id/record — edit the client record: { clientStatus, estimatedMarketingRevenueUsd }
+      if (req.method === 'POST' && parts.length === 5 && sub === 'accounts' && parts[4] === 'record'){
+        if (me.role === 'readonly') return sendJson(res, 403, { error: 'Read-only team members cannot change a client record.' });
+        const accountId = decodeURIComponent(parts[3]);
+        const acct = db.prepare('SELECT accountId, clientStatus FROM accounts WHERE accountId = ?').get(accountId);
+        if (!acct) return sendJson(res, 404, { error: 'account not found' });
+        const body = await readBody(req) || {};
+        const STATUSES = ['Prospect', 'Active Client', 'Closed Opportunity', 'Inactive Client', 'Test'];
+        const now = nowIso();
+        if (body.clientStatus !== undefined){
+          if (!STATUSES.includes(body.clientStatus)) return sendJson(res, 400, { error: 'Status must be one of: ' + STATUSES.join(', ') + '.' });
+          if (body.clientStatus !== aliasVal(acct, 'clientStatus')) db.prepare('UPDATE accounts SET clientStatus = ?, clientStatusChangedAt = ?, clientStatusChangedBy = ? WHERE accountId = ?').run(body.clientStatus, now, me.name || 'Ops Console', accountId);
+        }
+        if (body.estimatedMarketingRevenueUsd !== undefined){
+          const v = body.estimatedMarketingRevenueUsd === null || body.estimatedMarketingRevenueUsd === '' ? null : Number(body.estimatedMarketingRevenueUsd);
+          if (v !== null && !(v >= 0 && v <= 1e12)) return sendJson(res, 400, { error: 'Estimated company revenue must be a dollar amount.' });
+          db.prepare('UPDATE accounts SET estimatedMarketingRevenueUsd = ? WHERE accountId = ?').run(v, accountId);
+        }
+        db.prepare('INSERT INTO platform_access_log (id, platformuserid, platformname, platformrole, accountId, action, ip, createdAt) VALUES (?,?,?,?,?,?,?,?)')
+          .run(generateId('PLOG'), me.id, me.name, me.role, accountId, 'client_record:' + String(body.clientStatus || 'revenue'), getClientIp(req) || null, now);
+        return sendJson(res, 200, { ok: true });
+      }
       // POST /api/platform/accounts/:id/level — activate or change a client's level in the Ops Console. { tier: 'spark'|'starter'|'growth'|'enterprise'|null }
       if (req.method === 'POST' && parts.length === 5 && sub === 'accounts' && parts[4] === 'level'){
         if (me.role === 'readonly') return sendJson(res, 403, { error: 'Read-only team members cannot change a client level.' });
@@ -35228,6 +35283,8 @@ async function handleRequestInner(req, res) {
         }
         const now = nowIso();
         db.prepare('UPDATE accounts SET paidTier = ?, paidTierActivatedAt = ? WHERE accountId = ?').run(tier, tier ? now : null, accountId);
+        // A paid level makes a Prospect (or a Closed Opportunity that came back) an Active Client. Test and Inactive records are left for a person to change.
+        if (tier && tier !== 'spark'){ try { db.prepare("UPDATE accounts SET clientStatus = 'Active Client', clientStatusChangedAt = ?, clientStatusChangedBy = ? WHERE accountId = ? AND (clientStatus IS NULL OR clientStatus IN ('Prospect', 'Closed Opportunity'))").run(now, me.name || 'Ops Console', accountId); } catch (e) {} }
         let salesNotified = false;
         const salesTo = process.env.SALES_NOTIFY_EMAIL || '';
         if (tier && salesTo){
@@ -35709,6 +35766,54 @@ async function handleRequestInner(req, res) {
       return sendJson(res, 200, { query: q, resultCount: results.length, results });
     }
 
+    // POST /api/public/enterprise-inquiry — the Enterprise "Contact us" form on packages.html. Public, rate-limited, no login.
+    // Writes ONE row to `accounts` (status Prospect, source "Enterprise contact form") and emails Sales. A repeat submission from the same
+    // email for the same company updates that row instead of adding a second one. No assessment answers, org chart or generations here.
+    if (req.method === 'POST' && parts.length === 3 && parts[0] === 'api' && parts[1] === 'public' && parts[2] === 'enterprise-inquiry'){
+      if (assessmentRateLimitExceeded(req, 'enterprise-inquiry', Number(process.env.INQUIRY_PER_HOUR) || 6)) return sendJson(res, 429, { error: 'Too many requests from this connection. Please try again in an hour, or email sales@verilume.ai.' });
+      const b = await readBody(req).catch(() => ({})) || {};
+      if (b.website) return sendJson(res, 200, { ok: true }); // honeypot: bots fill this hidden field, people never see it
+      const clean = (v, n) => String(v == null ? '' : v).replace(/[\u0000-\u001f]/g, ' ').trim().slice(0, n);
+      const company = clean(b.company, 160), first = clean(b.firstName, 80), last = clean(b.lastName, 80), email = clean(b.email, 200).toLowerCase(), phone = clean(b.phone, 40);
+      const industry = clean(b.industry, 160), naics = clean(b.naicsCode, 12).replace(/[^0-9]/g, '');
+      const footprint = ['Local', 'National', 'Franchise'].includes(b.footprint) ? b.footprint : null;
+      const bmin = Number(b.budgetMinUsd), bmax = Number(b.budgetMaxUsd);
+      const miss = [];
+      if (!company) miss.push('company name'); if (!first) miss.push('first name'); if (!last) miss.push('last name');
+      if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) miss.push('a valid email'); if (phone.replace(/\D/g, '').length < 7) miss.push('phone number');
+      if (!naics || naics.length < 2) miss.push('industry (NAICS code)'); if (!footprint) miss.push('local, national or franchise');
+      if (!(bmin >= 1000000 && bmax >= bmin && bmax <= 100000000)) miss.push('estimated marketing budget range');
+      if (miss.length) return sendJson(res, 400, { error: 'Please complete: ' + miss.join(', ') + '.' });
+      const now = new Date().toISOString();
+      let accountId, repeat = false;
+      const prior = db.prepare('SELECT accountId FROM accounts WHERE lower(contactEmail) = ? AND lower(company) = ?').get(email, company.toLowerCase());
+      if (prior){
+        repeat = true; accountId = aliasVal(prior, 'accountId');
+        db.prepare('UPDATE accounts SET industry = ?, naicsCode = ?, footprint = ?, contactFirstName = ?, contactLastName = ?, contactPhone = ?, marketingBudgetMinUsd = ?, marketingBudgetMaxUsd = ? WHERE accountId = ?')
+          .run(industry || null, naics, footprint, first, last, phone, bmin, bmax, accountId);
+      } else {
+        accountId = generateAccountId(footprint);
+        for (let i = 0; i < 5 && db.prepare('SELECT 1 AS x FROM accounts WHERE accountId = ?').get(accountId); i++) accountId = generateAccountId(footprint);
+        db.prepare('INSERT INTO accounts (accountId, company, industry, footprint, createdAt) VALUES (?,?,?,?,?)').run(accountId, company, industry || null, footprint, now);
+        db.prepare("UPDATE accounts SET clientStatus = 'Prospect', clientStatusChangedAt = ?, clientStatusChangedBy = 'Enterprise contact form', leadSource = 'Enterprise contact form', naicsCode = ?, contactFirstName = ?, contactLastName = ?, contactEmail = ?, contactPhone = ?, marketingBudgetMinUsd = ?, marketingBudgetMaxUsd = ? WHERE accountId = ?")
+          .run(now, naics, first, last, email, phone, bmin, bmax, accountId);
+      }
+      const money = n => n >= 100000000 ? '$100M+' : '$' + (n / 1000000).toLocaleString('en-US', { maximumFractionDigits: 1 }) + 'M';
+      const lines = [
+        'New Enterprise inquiry' + (repeat ? ' (repeat submission, existing record updated)' : ''), '',
+        'Company: ' + company, 'Contact: ' + first + ' ' + last, 'Email: ' + email, 'Phone: ' + phone,
+        'Industry: ' + (industry || '(not listed)') + (naics ? ' (NAICS ' + naics + ')' : ''), 'Footprint: ' + footprint,
+        'Estimated marketing budget: ' + money(bmin) + ' to ' + money(bmax), '', 'Client record: ' + accountId + ' (status Prospect)'
+      ];
+      const text = lines.join('\n');
+      const to = process.env.SALES_INQUIRY_EMAIL || 'todd@verilume.ai';
+      let mail = { emailStatus: 'not_configured' };
+      try { mail = await sendTransactionalEmail({ to, replyTo: email, subject: 'Enterprise inquiry: ' + company, textBody: text, htmlBody: '<p>' + escapeHtmlBasic(text).replace(/\n/g, '<br>') + '</p>' }); } catch (e) { mail = { emailStatus: 'error' }; }
+      try { db.prepare('UPDATE accounts SET inquiryEmailStatus = ? WHERE accountId = ?').run(mail.emailStatus || 'error', accountId); } catch (e) {}
+      if (mail.emailStatus !== 'sent') console.warn('[enterprise-inquiry] Sales email not sent (' + mail.emailStatus + ') for ' + accountId + '; the record is saved and shows in the Ops Console as a Prospect.');
+      return sendJson(res, 200, { ok: true });
+    }
+
     // POST /api/accounts — create a new account from an assessment submission
     if (req.method === 'POST' && parts.length === 2 && parts[0] === 'api' && parts[1] === 'accounts'){
       if (assessmentRateLimitExceeded(req, 'account-create', Number(process.env.ACCOUNT_CREATE_PER_HOUR) || 10)) return sendJson(res, 429, { error: 'Too many accounts created from this connection. Try again in an hour.' });
@@ -35828,6 +35933,8 @@ async function handleRequestInner(req, res) {
           throw e; // not a collision, or out of attempts — let the outer catch handle it
         }
       }
+      // One client table: a new Free Assessment account is a Prospect (or an Active Client if it was created already on a paid level).
+      try { db.prepare("UPDATE accounts SET clientStatus = ?, clientStatusChangedAt = ?, clientStatusChangedBy = 'System', leadSource = 'Free assessment' WHERE accountId = ?").run(['starter', 'growth', 'enterprise'].includes(normTier(paidTier)) ? 'Active Client' : 'Prospect', now, accountId); } catch (e) {}
       // 2026-09-12 — AI Brain Contribution Ledger, "website context first".
       // accounts.websiteContextJson above is kept as an inert legacy
       // column (nothing in this file reads it back anymore — see
@@ -40994,7 +41101,7 @@ Submit your response via the campaign_intake_turn tool.`;
       if (!requireAccount(req, res, accountId)) return;
       if (!metaOauthReady()) return sendJson(res, 503, { error: 'Meta connections are being set up for your account. Verilume will let you know when you can connect.' });
       const existing = db.prepare('SELECT status FROM account_meta_connections WHERE accountid = ?').get(accountId);
-      if (existing && existing.status === 'demo') return sendJson(res, 400, { error: 'This demo account uses sample Meta data.' });
+      if (existing && existing.status === 'demo' && !metaReviewOpen(accountId)) return sendJson(res, 400, { error: 'This demo account uses sample Meta data.' });
       const url = 'https://www.facebook.com/' + META_GRAPH_VERSION + '/dialog/oauth?' + new URLSearchParams({ client_id: META_APP_ID, redirect_uri: metaRedirectUri(), state: metaStateSign(accountId), response_type: 'code', ...(META_LOGIN_CONFIG_ID ? { config_id: META_LOGIN_CONFIG_ID, override_default_response_type: 'true' } : { scope: 'ads_read' }) }).toString();
       return sendJson(res, 200, { url });
     }
@@ -41012,7 +41119,7 @@ Submit your response via the campaign_intake_turn tool.`;
         const accts = await metaListAdAccounts(token);
         const now = new Date().toISOString();
         // Renewing the login keeps the ad account already chosen when it is still offered; otherwise one account is chosen automatically, or the client chooses.
-        let keepId = null; try { const pc = db.prepare('SELECT adaccountid FROM account_meta_connections WHERE accountid = ?').get(accountId); keepId = pc && pc.adaccountid || null; } catch (e) {}
+        let keepId = null, wasDemo = false; try { const pc = db.prepare('SELECT adaccountid, status FROM account_meta_connections WHERE accountid = ?').get(accountId); wasDemo = !!(pc && pc.status === 'demo'); keepId = pc && !wasDemo && pc.adaccountid || null; } catch (e) {}
         const one = (keepId && accts.find(a => a.id === keepId)) || (accts.length === 1 ? accts[0] : null);
         db.prepare(`INSERT INTO account_meta_connections (accountid, adaccountid, tokenenc, tokenlast4, status, accountname, currency, timezonename, connectedat, connectedby, lasterror, backfilldoneat, updatedat, tokenexpiresat)
           VALUES (?,?,?,?,?,?,?,?,?,?,?,NULL,?,?)
@@ -41020,6 +41127,7 @@ Submit your response via the campaign_intake_turn tool.`;
             currency=excluded.currency, timezonename=excluded.timezonename, connectedat=excluded.connectedat, lasterror=excluded.lasterror, tokenexpiresat=excluded.tokenexpiresat, updatedat=excluded.updatedat,
             backfilldoneat=CASE WHEN account_meta_connections.adaccountid = excluded.adaccountid THEN account_meta_connections.backfilldoneat ELSE NULL END`)
           .run(accountId, one ? one.id : '', metaSeal(token), null, one ? 'connected' : 'choose', one ? one.name : null, one ? one.currency : null, one ? one.timeZone : null, now, 'meta-login', accts.length ? null : 'No ad accounts were shared.', now, expires);
+        if (one && wasDemo) metaClearDemoRows(accountId);
         if (one) metaPullAccount(accountId, false).catch(e => console.error('[meta-daily] start failed:', accountId, e && e.message));
         return back(accountId, accts.length === 0 ? 'none' : one ? 'connected' : 'choose');
       } catch (e){
@@ -41110,6 +41218,7 @@ Submit your response via the campaign_intake_turn tool.`;
           db.prepare('DELETE FROM account_meta_daily WHERE accountid = ?').run(accountId);
           try { logAccountDataAccess({ accountId, resource: 'account_meta_daily', action: 'delete', actorType: 'member', actorId: String(body.by || '').slice(0, 120), detail: { reason: 'ad account changed', from: prevConn.adaccountid, to: adId } }); } catch (e) {}
         }
+        metaClearDemoRows(accountId); // sample rows never mix with a real account
         const now = new Date().toISOString();
         db.prepare(`INSERT INTO account_meta_connections (accountid, adaccountid, tokenenc, tokenlast4, status, accountname, currency, timezonename, connectedat, connectedby, lasterror, backfilldoneat, updatedat)
           VALUES (?,?,NULL,NULL,'connected',?,?,?,?,?,NULL,NULL,?)
@@ -56135,6 +56244,7 @@ if (require.main === module) {
   try { startGa4DailySchedule(); } catch (e){ console.error('[ga4-daily] could not start:', e && e.message); }
   try { startMetaDailySchedule(); } catch (e){ console.error('[meta-daily] could not start:', e && e.message); }
   try { startCredentialReminders(); } catch (e){ console.error('[credentials] could not start:', e && e.message); }
+  try { backfillClientStatus(); } catch (e){ console.error('[client-status] could not start:', e && e.message); }
   try { startGoogleAdsDailySchedule(); } catch (e){ console.error('[gads-daily] could not start:', e && e.message); }
 }
 
