@@ -1,0 +1,204 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Enterprise Inquiry — Verilume</title>
+<meta name="description" content="Tell us about your organization and we will build an Enterprise package with you: many seats, plus Snowflake, Google and Meta partner integrations.">
+<link rel="canonical" href="https://www.verilume.ai/enterprise-contact.html">
+<meta name="robots" content="index, follow">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,600&family=DM+Mono:wght@400;500&family=Instrument+Sans:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+:root{
+  --night:#07090D; --dusk:#18212C; --navy:#14213D;
+  --day:#FBFAF6; --day-2:#F2F0E9; --lamp:#F4B63F; --gold:#E8C27A;
+  --ink:#10141B; --line:#D9D4C6; --muted:#625E52; --cx:#0B6F62; --err:#B4472B;
+  --vl-display:'Bricolage Grotesque','Avenir Next','Segoe UI',system-ui,sans-serif;
+  --vl-body:'Instrument Sans','Avenir Next','Segoe UI',system-ui,sans-serif;
+  --vl-mono:'DM Mono',ui-monospace,SFMono-Regular,Menlo,monospace;
+}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+html,body{margin:0}
+body{background:var(--day);color:var(--ink);font-family:var(--vl-body);line-height:1.55}
+h1,h2,h3{font-family:var(--vl-display);letter-spacing:-0.02em;font-weight:600;margin:0}
+.wrap{max-width:1080px;margin:0 auto;padding:0 24px}
+.ec{padding:72px 0 96px}
+.ec-grid{display:grid;grid-template-columns:minmax(0,5fr) minmax(0,7fr);gap:56px;align-items:start}
+.eyebrow{font-family:var(--vl-mono);font-size:.75rem;letter-spacing:.08em;text-transform:uppercase;color:var(--cx);margin:0 0 14px}
+.ec h1{font-size:clamp(2rem,4.2vw,3.1rem);line-height:1.06;margin-bottom:18px}
+.lede{font-size:1.05rem;color:var(--muted);max-width:30em;margin:0 0 26px}
+.inc{list-style:none;padding:0;margin:0 0 26px;display:grid;gap:10px}
+.inc li{padding-left:26px;position:relative}
+.inc li::before{content:"";position:absolute;left:0;top:.55em;width:12px;height:2px;background:var(--cx)}
+.fine{font-size:.875rem;color:var(--muted)}
+.fine a{color:var(--cx);font-weight:600}
+form.card{background:#fff;border:1px solid var(--line);border-radius:18px;padding:32px;box-shadow:0 6px 20px rgba(16,20,27,.08)}
+.row{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+.field{display:flex;flex-direction:column;gap:6px;margin-bottom:18px}
+label,.lab{font-size:.8125rem;font-weight:600}
+.req{color:var(--err)}
+input[type=text],input[type=email],input[type=tel],select{font:inherit;font-size:1rem;padding:12px 14px;border:1px solid var(--line);border-radius:12px;background:#fff;color:var(--ink);width:100%}
+input:focus-visible,select:focus-visible,button:focus-visible{outline:2px solid var(--cx);outline-offset:2px}
+input[aria-invalid=true],select[aria-invalid=true]{border-color:var(--err)}
+.hint{font-size:.8125rem;color:var(--muted)}
+.hp{position:absolute;left:-9999px;width:1px;height:1px;overflow:hidden}
+/* budget range: two thumbs on one track */
+.bud{margin:6px 0 2px}
+.bud-read{font-family:var(--vl-display);font-size:1.5rem;font-weight:600;margin-bottom:10px}
+.track{position:relative;height:36px}
+.track .rail{position:absolute;left:0;right:0;top:16px;height:4px;background:var(--line);border-radius:4px}
+.track .fill{position:absolute;top:16px;height:4px;background:var(--navy);border-radius:4px}
+.track input[type=range]{position:absolute;left:0;top:0;width:100%;height:36px;margin:0;background:none;-webkit-appearance:none;appearance:none;pointer-events:none}
+.track input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;pointer-events:auto;width:22px;height:22px;border-radius:50%;background:#fff;border:3px solid var(--navy);cursor:grab}
+.track input[type=range]::-moz-range-thumb{pointer-events:auto;width:16px;height:16px;border-radius:50%;background:#fff;border:3px solid var(--navy);cursor:grab}
+.track input[type=range]::-webkit-slider-runnable-track{background:none}
+.track input[type=range]::-moz-range-track{background:none}
+.ticks{position:relative;height:16px;font-family:var(--vl-mono);font-size:.6875rem;color:var(--muted);margin-top:2px}
+.ticks span{position:absolute;transform:translateX(-50%)}
+.ticks span:first-child{transform:none}
+.ticks span:last-child{transform:translateX(-100%)}
+.go{display:inline-flex;align-items:center;justify-content:center;width:100%;padding:16px 26px;border-radius:999px;border:0;background:var(--navy);color:#fff;font:inherit;font-weight:600;font-size:1rem;cursor:pointer;transition:box-shadow .25s}
+.go:hover{box-shadow:0 0 0 7px rgba(20,33,61,.14)}
+.go[disabled]{opacity:.6;cursor:default}
+.msg{margin-top:14px;font-size:.9375rem}
+.msg.err{color:var(--err)}
+.done{background:var(--navy);color:#fff;border-radius:18px;padding:40px;text-align:left}
+.done h2{font-size:1.9rem;margin-bottom:12px;color:#fff}
+.done p{color:rgba(255,255,255,.88);margin:0 0 10px}
+.done a{color:var(--gold);font-weight:600}
+@media(max-width:560px){.ticks span:nth-child(3){display:none}}
+@media(max-width:860px){.ec-grid{grid-template-columns:1fr;gap:32px}.row{grid-template-columns:1fr}form.card{padding:22px}}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body>
+<div class="sticky-nav-wrap"><script src="/vl-chrome.js" data-vl="top-site"></script></div>
+<main class="ec">
+  <div class="wrap ec-grid">
+    <section>
+      <p class="eyebrow">Enterprise</p>
+      <h1>Let&rsquo;s build your package together.</h1>
+      <p class="lede">For an organization with many seats, plus partner integrations. Tell us a little about your team and we will come back with a package sized to it.</p>
+      <ul class="inc">
+        <li>The full platform, for every seat</li>
+        <li>Partner integrations: Snowflake, Google and Meta</li>
+        <li>Onboarding included</li>
+        <li>Credits sized to your team</li>
+      </ul>
+      <p class="fine">Prefer to talk first? Email <a href="mailto:sales@verilume.ai">sales@verilume.ai</a>. Looking for a smaller package? <a href="packages.html">See all packages</a>.</p>
+    </section>
+    <section id="formWrap">
+      <form class="card" id="f" novalidate>
+        <div class="hp" aria-hidden="true"><label>Website <input type="text" name="website" id="website" tabindex="-1" autocomplete="off"></label></div>
+        <div class="field"><label for="company">Company name <span class="req">*</span></label><input type="text" id="company" name="company" autocomplete="organization" required></div>
+        <div class="field"><label for="industry">Industry <span class="req">*</span></label>
+          <select id="industry" name="industry" required>
+            <option value="">Choose your industry</option>
+          <option value="722513" data-label="Quick-Service / Limited-Service Restaurants">Quick-Service / Limited-Service Restaurants (NAICS 722513)</option>
+          <option value="722511" data-label="Full-Service Dining">Full-Service Dining (NAICS 722511)</option>
+          <option value="721110" data-label="Hotels / Hospitality">Hotels / Hospitality (NAICS 721110)</option>
+          <option value="452" data-label="Retail — General Merchandise">Retail — General Merchandise (NAICS 452)</option>
+          <option value="442110" data-label="Retail — Furniture & Home">Retail — Furniture & Home (NAICS 442110)</option>
+          <option value="448" data-label="Retail — Specialty / Apparel">Retail — Specialty / Apparel (NAICS 448)</option>
+          <option value="445110" data-label="Grocery / Supermarkets">Grocery / Supermarkets (NAICS 445110)</option>
+          <option value="441110" data-label="Automotive Sales & Service">Automotive Sales & Service (NAICS 441110)</option>
+          <option value="621" data-label="Healthcare — Outpatient / Clinics">Healthcare — Outpatient / Clinics (NAICS 621)</option>
+          <option value="622" data-label="Healthcare — Hospitals & Systems">Healthcare — Hospitals & Systems (NAICS 622)</option>
+          <option value="522110" data-label="Financial Services / Banking">Financial Services / Banking (NAICS 522110)</option>
+          <option value="524" data-label="Insurance">Insurance (NAICS 524)</option>
+          <option value="531" data-label="Real Estate">Real Estate (NAICS 531)</option>
+          <option value="713940" data-label="Fitness / Gyms & Studios">Fitness / Gyms & Studios (NAICS 713940)</option>
+          <option value="812112" data-label="Salons / Spas / Personal Care">Salons / Spas / Personal Care (NAICS 812112)</option>
+          <option value="236118" data-label="Home Services / Contractors">Home Services / Contractors (NAICS 236118)</option>
+          <option value="541" data-label="Professional Services (B2B)">Professional Services (B2B) (NAICS 541)</option>
+          <option value="611" data-label="Education / Training">Education / Training (NAICS 611)</option>
+          <option value="713" data-label="Entertainment / Attractions">Entertainment / Attractions (NAICS 713)</option>
+          <option value="561510" data-label="Travel / Tourism">Travel / Tourism (NAICS 561510)</option>
+          <option value="483112" data-label="Cruise Lines — Luxury">Cruise Lines — Luxury (NAICS 483112)</option>
+          <option value="483112" data-label="Cruise Lines — Mass Market">Cruise Lines — Mass Market (NAICS 483112)</option>
+          <option value="459110" data-label="Sporting Goods Retail">Sporting Goods Retail (NAICS 459110)</option>
+          <option value="312130" data-label="Wine & Spirits / Winery">Wine & Spirits / Winery (NAICS 312130)</option>
+          <option value="517" data-label="Telecom / Wireless Retail">Telecom / Wireless Retail (NAICS 517)</option>
+          <option value="454110" data-label="E-commerce / DTC Brand">E-commerce / DTC Brand (NAICS 454110)</option>
+          <option value="813" data-label="Nonprofit / Association">Nonprofit / Association (NAICS 813)</option>
+            <option value="other">Other / not listed (enter a NAICS code)</option>
+          </select>
+        </div>
+        <div class="field" id="naicsOtherWrap" hidden><label for="naicsOther">NAICS code <span class="req">*</span></label><input type="text" id="naicsOther" inputmode="numeric" maxlength="6" placeholder="For example 541810"><span class="hint">2 to 6 digits. Not sure? Use the closest sector.</span></div>
+        <div class="row">
+          <div class="field"><label for="firstName">First name <span class="req">*</span></label><input type="text" id="firstName" name="firstName" autocomplete="given-name" required></div>
+          <div class="field"><label for="lastName">Last name <span class="req">*</span></label><input type="text" id="lastName" name="lastName" autocomplete="family-name" required></div>
+        </div>
+        <div class="row">
+          <div class="field"><label for="email">Work email <span class="req">*</span></label><input type="email" id="email" name="email" autocomplete="email" required></div>
+          <div class="field"><label for="phone">Phone number <span class="req">*</span></label><input type="tel" id="phone" name="phone" autocomplete="tel" required></div>
+        </div>
+        <div class="field"><label for="footprint">Local, national or franchise? <span class="req">*</span></label>
+          <select id="footprint" name="footprint" required><option value="">Choose one</option><option>Local</option><option>National</option><option>Franchise</option></select>
+        </div>
+        <div class="field">
+          <span class="lab" id="budLab">Estimated marketing budget <span class="req">*</span></span>
+          <div class="bud" role="group" aria-labelledby="budLab">
+            <div class="bud-read" id="budRead" aria-live="polite">Drag to set your range</div>
+            <div class="track"><div class="rail"></div><div class="fill" id="fill"></div>
+              <input type="range" id="bLo" min="0" max="11" step="1" value="3" aria-label="Lowest estimated marketing budget">
+              <input type="range" id="bHi" min="0" max="11" step="1" value="8" aria-label="Highest estimated marketing budget">
+            </div>
+            <div class="ticks"><span style="left:0">$1M</span><span style="left:45.45%">$10M</span><span style="left:81.8%">$50M</span><span style="left:100%">$100M+</span></div>
+          </div>
+          <span class="hint">Your best estimate of total annual marketing spend. It only helps us size the package.</span>
+        </div>
+        <button class="go" id="go" type="submit">Contact us</button>
+        <div class="msg" id="msg" role="status" aria-live="polite"></div>
+        <p class="hint" style="margin-top:14px">We use these details only to reply about Enterprise. We never sell them.</p>
+      </form>
+    </section>
+  </div>
+</main>
+<script src="/vl-chrome.js" data-vl="sitefooter"></script>
+<script>
+(function(){
+  var STEPS=[1,2,3,5,7.5,10,15,20,30,50,75,100];            // $ millions, evenly spaced on the slider
+  function $(i){return document.getElementById(i)}
+  function fmt(m){return m>=100?'$100M+':'$'+(m%1?m.toFixed(1):m)+'M'}
+  var lo=$('bLo'),hi=$('bHi');
+  var touched=false;
+  function draw(){
+    var a=+lo.value,b=+hi.value;
+    if(a>b){ if(this===lo){hi.value=a;b=a}else{lo.value=b;a=b} }
+    $('budRead').textContent=a===b?fmt(STEPS[a]):fmt(STEPS[a])+' – '+fmt(STEPS[b]);
+    var max=11; $('fill').style.left=(a/max*100)+'%'; $('fill').style.width=((b-a)/max*100)+'%';
+  }
+  lo.addEventListener('input',function(){touched=true;draw.call(lo)}); hi.addEventListener('input',function(){touched=true;draw.call(hi)}); draw.call(null); $('budRead').textContent='Drag to set your range';
+  $('industry').addEventListener('change',function(){ var o=this.value==='other'; $('naicsOtherWrap').hidden=!o; if(o)$('naicsOther').focus(); });
+  function bad(el,on){el.setAttribute('aria-invalid',on?'true':'false')}
+  ['company','industry','naicsOther','firstName','lastName','email','phone','footprint'].forEach(function(i){var el=$(i);['input','change'].forEach(function(ev){el.addEventListener(ev,function(){bad(el,false)})})});
+  $('f').addEventListener('submit',function(e){
+    e.preventDefault();
+    var msg=$('msg'); msg.className='msg'; msg.textContent='';
+    var ind=$('industry'), other=ind.value==='other';
+    var opt=ind.options[ind.selectedIndex]; var label=other?'Other / not listed':((opt&&opt.getAttribute('data-label'))||'');
+    var naics=other?$('naicsOther').value.replace(/\D/g,''):ind.value;
+    var d={company:$('company').value.trim(),firstName:$('firstName').value.trim(),lastName:$('lastName').value.trim(),email:$('email').value.trim(),phone:$('phone').value.trim(),
+      industry:label,naicsCode:naics,footprint:$('footprint').value,budgetMinUsd:STEPS[+lo.value]*1e6,budgetMaxUsd:STEPS[+hi.value]*1e6,website:$('website').value};
+    var checks=[['company',!d.company],['industry',!ind.value||(other&&naics.length<2)],['firstName',!d.firstName],['lastName',!d.lastName],['email',!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(d.email)],['phone',d.phone.replace(/\D/g,'').length<7],['footprint',!d.footprint]];
+    checks.push(['bLo',!touched]);
+    var first=null; checks.forEach(function(c){var el=$(c[0]); bad(el,c[1]); if(c[1]&&!first)first=el});
+    if(other) bad($('naicsOther'),naics.length<2);
+    if(first){ msg.className='msg err'; msg.textContent='Please complete the highlighted fields.'; first.focus(); return; }
+    var btn=$('go'); btn.disabled=true; btn.textContent='Sending…';
+    fetch('/api/public/enterprise-inquiry',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(d)})
+      .then(function(r){return r.json().catch(function(){return{}}).then(function(j){return{ok:r.ok,j:j}})})
+      .then(function(x){
+        if(!x.ok) throw new Error(x.j.error||'We could not send that. Please try again, or email sales@verilume.ai.');
+        $('formWrap').innerHTML='<div class="done" tabindex="-1" id="done"><h2>Thank you, '+d.firstName.replace(/[<>&"]/g,'')+'.</h2><p>We have your details and will be in touch within one business day to build your Enterprise package.</p><p>Questions in the meantime? <a href="mailto:sales@verilume.ai">sales@verilume.ai</a></p></div>';
+        var dn=$('done'); if(dn) dn.focus();
+      })
+      .catch(function(err){ msg.className='msg err'; msg.textContent=err.message; btn.disabled=false; btn.textContent='Contact us'; });
+  });
+})();
+</script>
+</body>
+</html>
