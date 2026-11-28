@@ -921,17 +921,23 @@ ut("Enter the ADMIN_API_TOKEN configured on this deployment (top of this page)."
  var cur=null, W=null, LIST=[];
  function msg(id,text,bad){ var el=$(id); if(!el) return; el.textContent=text||''; el.style.color=bad?'#B42318':'#15803D'; el.style.display=text?'block':'none'; }
  function note(host,id){ var el=$(id); if(!el){ el=document.createElement('div'); el.id=id; el.className='empty-note'; el.style.fontStyle='normal'; host.appendChild(el); } return el; }
+ var STATUSES=['Prospect','Active Client','Closed Opportunity','Inactive Client','Test'];
+ function statusBadge(st){ var c={'Active Client':'#15803D','Prospect':'#1D4ED8','Closed Opportunity':'#92400E','Inactive Client':'#6B7280','Test':'#7C3AED'}[st]||'#6B7280'; return '<span class="badge" style="border-color:'+c+';color:'+c+';">'+esc(st||'No status')+'</span>'; }
+ function shortDate(d){ try{ return new Date(d).toLocaleDateString(undefined,{year:'numeric',month:'short',day:'numeric'}); }catch(e){ return ''; } }
+ function usd(n){ if(n==null||n==='') return ''; n=Number(n); return n>=1e6?'$'+(n/1e6).toLocaleString(undefined,{maximumFractionDigits:1})+'M':'$'+n.toLocaleString(); }
  function tierBadge(t){ if(!t) return '<span class="badge">No level yet</span>'; return '<span class="badge tier-'+esc(t)+'">'+esc(t.charAt(0).toUpperCase()+t.slice(1))+'</span>'; }
 
  /* ---------- directory ---------- */
  var q=document.createElement('input'); q.type='text'; q.placeholder='Search accounts by name or ID'; q.id='acctSearchReal'; q.style.cssText='max-width:380px;margin:0 0 14px;padding:10px 14px;border:1px solid #D2D2D7;border-radius:12px;font:inherit;';
  var grid=$('directoryGrid'); if(grid&&grid.parentNode) grid.parentNode.insertBefore(q,grid);
+ var sf=document.createElement('select'); sf.id='acctStatusFilter'; sf.style.cssText='margin:0 0 14px 10px;padding:10px 14px;border:1px solid #D2D2D7;border-radius:12px;font:inherit;background:#fff;'; sf.innerHTML='<option value="">All statuses</option>'+STATUSES.map(function(x){return '<option>'+x+'</option>';}).join(''); q.parentNode.insertBefore(sf,grid); sf.addEventListener('change',function(){ drawList(); });
  q.addEventListener('input',function(){ drawList(); });
  function drawList(){
   var term=(q.value||'').toLowerCase().trim();
-  var rows=LIST.filter(function(a){ return !term||(a.company||'').toLowerCase().indexOf(term)>=0||(a.accountId||'').toLowerCase().indexOf(term)>=0; });
+  var stf=($('acctStatusFilter')||{}).value||'';
+  var rows=LIST.filter(function(a){ return (!stf||a.clientStatus===stf)&&(!term||(a.company||'').toLowerCase().indexOf(term)>=0||(a.accountId||'').toLowerCase().indexOf(term)>=0); });
   grid.innerHTML=rows.length?rows.map(function(a){
-   return '<div class="acct-card" onclick="openAccount(\''+esc(a.accountId).replace(/'/g,'')+'\')"><div><div class="acct-name">'+esc(a.company)+'</div><div class="acct-meta"><span class="acct-badges">'+tierBadge(a.paidTier)+(a.archivedAt?' <span class="badge">Archived</span>':'')+'</span><span>·</span><span>'+esc(a.industry||'No industry')+'</span><span>·</span><span><code>'+esc(a.accountId)+'</code></span></div></div><div class="acct-right"><span class="btn small">Open workspace →</span></div></div>';
+   return '<div class="acct-card" onclick="openAccount(\''+esc(a.accountId).replace(/'/g,'')+'\')"><div><div class="acct-name">'+esc(a.company)+'</div><div class="acct-meta"><span class="acct-badges">'+statusBadge(a.clientStatus)+' '+tierBadge(a.paidTier)+(a.archivedAt?' <span class="badge">Archived</span>':'')+'</span><span>·</span><span>'+esc(a.industry||'No industry')+'</span><span>·</span><span>Created '+esc(shortDate(a.createdAt))+'</span><span>·</span><span><code>'+esc(a.accountId)+'</code></span></div></div><div class="acct-right"><span class="btn small">Open workspace →</span></div></div>';
   }).join(''):'<div class="empty-note">No accounts match.</div>';
  }
  window.r=function(){
@@ -950,8 +956,22 @@ ut("Enter the ADMIN_API_TOKEN configured on this deployment (top of this page)."
    var a=W.account; $('wsName').textContent=a.company;
    $('wsBadges').innerHTML=tierBadge(a.paidTier)+' <span class="badge">'+esc((a.footprint||'—').charAt(0).toUpperCase()+(a.footprint||'—').slice(1))+'</span> <code>'+esc(a.accountId)+'</code>';
    $('connPathway').value=W.connection.pathway; $('connAccountId').value=W.connection.accountId; $('connStatus').value=W.connection.status;
-   drawPlan(); drawTeam(); drawInv(); drawLegal(); window.u('data');
+   drawPlan(); drawTeam(); drawInv(); drawLegal(); drawRecord(); window.u('data');
   }).catch(function(x){ $('wsName').textContent='Could not open this account'; msg('wsErr',x.message,true); });
+ };
+ function drawRecord(){
+  var a=W.account, host=$('recCard');
+  if(!host){ host=document.createElement('div'); host.id='recCard'; host.className='module open'; host.style.cssText='margin:14px 0;padding:16px 18px;border:1px solid #D2D2D7;border-radius:14px;background:#fff;'; var b=$('wsBadges'); b.parentNode.insertBefore(host,b.nextSibling); }
+  var contact=[(a.contactFirstName||'')+' '+(a.contactLastName||''),a.contactEmail,a.contactPhone].filter(function(x){return x&&String(x).trim();}).join(' · ');
+  var bud=(a.marketingBudgetMinUsd||a.marketingBudgetMaxUsd)?usd(a.marketingBudgetMinUsd)+' to '+usd(a.marketingBudgetMaxUsd):'';
+  host.innerHTML='<div style="display:flex;gap:18px;flex-wrap:wrap;align-items:flex-end;"><div><label style="font-size:12px;font-weight:600;display:block;margin-bottom:4px;">Client status</label><select id="recStatus" style="padding:9px 12px;border:1px solid #D2D2D7;border-radius:10px;font:inherit;">'+STATUSES.map(function(x){return '<option'+(x===a.clientStatus?' selected':'')+'>'+x+'</option>';}).join('')+'</select></div>'
+   +'<div><label style="font-size:12px;font-weight:600;display:block;margin-bottom:4px;">Estimated marketing revenue (USD)</label><input id="recRev" type="number" min="0" step="1000" value="'+(a.estimatedMarketingRevenueUsd==null?'':esc(a.estimatedMarketingRevenueUsd))+'" placeholder="Optional" style="padding:9px 12px;border:1px solid #D2D2D7;border-radius:10px;font:inherit;width:200px;"></div>'
+   +'<button type="button" class="btn-primary" onclick="saveRecord()" style="padding:10px 20px;">Save record</button><span id="recMsg" class="empty-note" style="font-style:normal;"></span></div>'
+   +'<div class="empty-note" style="font-style:normal;margin-top:10px;">Record created '+esc(shortDate(a.createdAt))+(a.leadSource?' · Source: '+esc(a.leadSource):'')+(a.naicsCode?' · NAICS '+esc(a.naicsCode):'')+(a.footprint?' · '+esc(a.footprint):'')+(bud?' · Marketing budget '+esc(bud):'')+(contact?'<br>Contact: '+esc(contact):'')+(a.clientStatusChangedAt?'<br>Status last changed '+esc(shortDate(a.clientStatusChangedAt))+(a.clientStatusChangedBy?' by '+esc(a.clientStatusChangedBy):''):'')+'</div>';
+ }
+ window.saveRecord=function(){
+  var body={clientStatus:$('recStatus').value,estimatedMarketingRevenueUsd:$('recRev').value===''?null:Number($('recRev').value)};
+  api('POST','accounts/'+encodeURIComponent(cur)+'/record',body).then(function(){ W.account.clientStatus=body.clientStatus; W.account.estimatedMarketingRevenueUsd=body.estimatedMarketingRevenueUsd; msg('recMsg','Saved.'); }).catch(function(x){ msg('recMsg',x.message,true); });
  };
  window.showDirectory=function(){ $('view-directory').classList.remove('hidden'); $('view-workspace').classList.add('hidden'); cur=null; window.r(); };
 
