@@ -139,6 +139,22 @@ footer:not(:has(.footer-inner)) > span{color:rgba(237,234,224,.55)!important;}
 .btn-ghost{border:1.5px solid currentColor!important;padding:15px 26px!important;border-radius:999px!important;display:inline-block;}
 .hero .btn-ghost{border-color:rgba(255,255,255,.5)!important;}
 
+.t9-kicker{position:relative;z-index:1;margin:8px 0 16px;font-family:var(--vl-mono);font-size:11px;letter-spacing:.16em;text-transform:uppercase;color:var(--vl-blue,#0A58CC)}
+.tools9{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px;position:relative;z-index:1}
+.t9{display:flex;gap:16px;align-items:flex-start;padding:20px 22px;border-radius:14px;background:#fff;border:1.5px solid var(--vl-divider,#E4E0D3);box-shadow:0 6px 18px rgba(20,33,61,.06)}
+.t9 .ic{flex:none;width:48px;height:48px;border-radius:12px;background:#E8F0FD;display:grid;place-items:center}
+.t9 .ic svg{width:26px;height:26px;stroke:var(--vl-blue,#0A58CC);fill:none;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.t9 h3{margin:0 0 4px;font-family:var(--vl-display);font-size:1.05rem;line-height:1.2;letter-spacing:-.01em;font-weight:600;color:var(--vl-navy,#14213D)}
+.t9 p{margin:0;font-size:.875rem;line-height:1.45;color:#3D4454}
+.t9-feat{background:linear-gradient(180deg,#F3F7FF,#fff);border:2px solid var(--vl-blue,#0A58CC)}
+.t9-feat .ic{background:var(--vl-blue,#0A58CC)}.t9-feat .ic svg{stroke:#fff}
+@media (max-width:900px){.tools9{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media (max-width:560px){.tools9{grid-template-columns:1fr}.t9{padding:16px 18px}}
+.pw-row{position:relative;z-index:1;margin-top:26px;display:flex;flex-wrap:wrap;align-items:center;gap:14px 34px}
+.pw-l{font-family:var(--vl-mono);font-size:11px;letter-spacing:.16em;text-transform:uppercase;color:#59607f}
+.pw{display:inline-flex;align-items:center;min-height:28px}.pw img{height:26px;width:auto;max-width:140px;display:block;filter:grayscale(1);opacity:.78;transition:filter .2s,opacity .2s}
+.pw:hover img{filter:none;opacity:1}.pw-t{font-family:var(--vl-display);font-weight:600;font-size:1rem;color:#3D4454}
+@media (max-width:560px){.pw-row{gap:12px 22px}.pw img{height:22px}}
 </style>
 
 <style id="preview-add">
@@ -898,12 +914,24 @@ footer{padding:64px 0 36px;}
       <a class="btn btn-lamp" href="assessment.html">Start the free assessment →</a>
       <a class="btn btn-line" href="#proof">See the research</a>
     </div>
-    <div class="five" role="group" aria-label="Five places marketing breaks, relit one by one: work, handoff, plan, measurement, know-how">
-      <div class="fc"><span class="ic" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 013 3L7 19l-4 1 1-4z"/></svg></span><span class="fc-n">Work</span><span class="hl"><span class="t dim">The work can't get out the door</span><span class="t lit">An agent drafts under every seat</span></span><span class="tools"><span class="tl">Tools</span><span class="tp">Structured marketing campaign planning tools and calendars move each campaign step by step from plan to analysis, with due dates and a time-stamped approval at every hand-off, so what happened is on file. Search Everywhere and Reputation Management turn a website scan into starting priorities for your brand positioning, competitors and how LLMs present you. Your team scores and decides.</span></span></div>
-      <div class="fc"><span class="ic" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M7 7h13"/><path d="M17 4l3 3-3 3"/><path d="M17 17H4"/><path d="M7 14l-3 3 3 3"/></svg></span><span class="fc-n">Handoff</span><span class="hl"><span class="t dim">The promise and the delivery drift apart</span><span class="t lit">One campaign, one objective</span></span><span class="tools"><span class="tl">Tools</span><span class="tp">Multi-model AI agents support integrated experiences balancing media objectives, ad copy and landing pages. Humans select contest winners, design ads and place media.</span></span></div>
-      <div class="fc"><span class="ic" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/></svg></span><span class="fc-n">Plan</span><span class="hl"><span class="t dim">The plan says one thing, the creative another</span><span class="t lit">One story, graded for relevance</span></span><span class="tools"><span class="tl">Tools</span><span class="tp">Budget and campaign scenario planning models based on your data and industry best practices. Your AI Brain keeps a dated record of past results and decisions, including who decided and why, so the plan doesn't depend on who remembers.</span></span></div>
-      <div class="fc"><span class="ic" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 20V11M10 20V4M16 20v-6M22 20H2"/></svg></span><span class="fc-n">Measurement</span><span class="hl"><span class="t dim">TV judged like brand search</span><span class="t lit">Each tactic measured by its job</span></span><span class="tools"><span class="tl">Tools</span><span class="tp">Advanced analytics, including real-time data visualization without needing a developer, MMM feeds and GeoOptimization. Reported numbers come straight from your data. Where we model, as in MMM Light, you see the range and our confidence. Results export to PowerPoint, Excel, Google Sheets or CSV.</span></span></div>
-      <div class="fc"><span class="ic" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M9 18h6M10 21h4"/><path d="M12 3a6 6 0 00-4 10.5c.7.7 1 1.5 1 2.5h6c0-1 .3-1.8 1-2.5A6 6 0 0012 3z"/></svg></span><span class="fc-n">Know-how</span><span class="hl"><span class="t dim">What your team knows lives in a few heads</span><span class="t lit">Train the Brain keeps it</span></span><span class="tools"><span class="tl">Tools</span><span class="tp">Train the Brain builds on your AI Brain, historical and future performance, publicly sourced data and your overall brand voice and positioning.</span></span></div>
+    <p class="t9-kicker">AI Brain · Nine tools in one workspace</p>
+    <div class="tools9" role="list" aria-label="The tools in the Verilume workspace">
+      <div class="t9 t9-feat" role="listitem"><span class="ic" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 5a3 3 0 1 0-5.997.125 4 4 0 0 0-2.526 5.77 4 4 0 0 0 .556 6.588A4 4 0 1 0 12 18Z"/><path d="M12 5a3 3 0 1 1 5.997.125 4 4 0 0 1 2.526 5.77 4 4 0 0 1-.556 6.588A4 4 0 1 1 12 18Z"/></svg></span><div class="t9-b"><h3>Client-specific AI Brain</h3><p>Every employee performs like an A player. No more tribal knowledge.</p></div></div>
+      <div class="t9" role="listitem"><span class="ic" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/></svg></span><div class="t9-b"><h3>Marketing Calendar</h3><p>Configurable campaign planning for consistent execution, visibility and analytics. Branded QR codes included.</p></div></div>
+      <div class="t9" role="listitem"><span class="ic" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M14.5 4.5 19.5 9.5 9 20H4v-5z"/><path d="M13 6l5 5M4 20l3-3"/></svg></span><div class="t9-b"><h3>Competitor Battle Briefs</h3><p>Who your strongest competitors are, and how to beat each one.</p></div></div>
+      <div class="t9" role="listitem"><span class="ic" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4.5 17a8.5 8.5 0 1 1 15 0"/><path d="M12 14l4-5"/><circle cx="12" cy="14.5" r="1.2"/></svg></span><div class="t9-b"><h3>Verilume Score</h3><p>Campaign copy, creative and KPI objectives, always aligned.</p></div></div>
+      <div class="t9" role="listitem"><span class="ic" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 20V11M10 20V4M16 20v-6M22 20H2"/></svg></span><div class="t9-b"><h3>Budgets &amp; Strategy</h3><p>Kaizen 2.0 principles for incremental demand and faster ROAS.</p></div></div>
+      <div class="t9" role="listitem"><span class="ic" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M3 17l5-5 4 3 8-9"/><path d="M15 6h5v5"/></svg></span><div class="t9-b"><h3>Realtime Insight Visualization</h3><p>Dashboards from your internal systems and digital platforms. No developers.</p></div></div>
+      <div class="t9" role="listitem"><span class="ic" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="2.2"/><circle cx="5" cy="6" r="1.8"/><circle cx="19" cy="6" r="1.8"/><circle cx="5" cy="18" r="1.8"/><circle cx="19" cy="18" r="1.8"/><path d="M6.4 7.2l4 3.3M17.6 7.2l-4 3.3M6.4 16.8l4-3.3M17.6 16.8l-4-3.3"/></svg></span><div class="t9-b"><h3>Multi-Model Contests</h3><p>Blind copy and analysis contests across leading AI models.</p></div></div>
+      <div class="t9" role="listitem"><span class="ic" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6"/><path d="M15 15l5 5"/><path d="M8 10.5l2 2 3-3.5"/></svg></span><div class="t9-b"><h3>Search Everywhere &amp; Reputation</h3><p>How you show up in search engines and content aggregators, and your game plan.</p></div></div>
+      <div class="t9" role="listitem"><span class="ic" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M9 6h11M9 12h11M9 18h11"/><path d="M4 6l1.2 1.2L7 5.2M4 12l1.2 1.2L7 11.2M4 18l1.2 1.2L7 17.2"/></svg></span><div class="t9-b"><h3>Verilume Execution</h3><p>Prioritize and run projects outside of campaigns.</p></div></div>
+    </div>
+    <div class="pw-row" aria-label="Powered by"><span class="pw-l">Powered by</span>
+      <span class="pw"><img src="/brand/partners/anthropic.svg" alt="Anthropic" onload="this.nextElementSibling.hidden=true" onerror="this.remove()"><span class="pw-t">Anthropic</span></span>
+      <span class="pw"><img src="/brand/partners/openai.svg" alt="OpenAI" onload="this.nextElementSibling.hidden=true" onerror="this.remove()"><span class="pw-t">OpenAI</span></span>
+      <span class="pw"><img src="/brand/partners/gemini.svg" alt="Gemini" onload="this.nextElementSibling.hidden=true" onerror="this.remove()"><span class="pw-t">Gemini</span></span>
+      <span class="pw"><img src="/brand/partners/xai.svg" alt="xAI Grok" onload="this.nextElementSibling.hidden=true" onerror="this.remove()"><span class="pw-t">xAI Grok</span></span>
+      <span class="pw"><img src="/brand/partners/perplexity.svg" alt="Perplexity" onload="this.nextElementSibling.hidden=true" onerror="this.remove()"><span class="pw-t">Perplexity</span></span>
     </div>
   </div>
 </section>
