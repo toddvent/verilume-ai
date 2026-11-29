@@ -34207,6 +34207,8 @@ createTableIfNeeded(`
 `);
 ensureColumn('competitor_profiles', 'placementsJson', 'TEXT');
 ensureColumn('competitor_profiles', 'placementsGeneratedAt', 'TEXT');
+ensureColumn('competitor_profiles', 'trendJson', 'TEXT');
+ensureColumn('competitor_profiles', 'trendGeneratedAt', 'TEXT');
 const CI_UA = process.env.CI_FETCH_USER_AGENT || 'Mozilla/5.0 (compatible; VerilumeResearch/1.0; +https://verilume.ai)';
 function ciKey(name){ return String(name || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim(); }
 function ciPublicUrl(u){
@@ -34295,6 +34297,7 @@ function ciPickInvestorPdfs(html, baseUrl, max){
     const score = (yr ? Number(yr) : 0) * 10 + (q ? Number(q) : (kind === 'annual' ? 5 : 0));
     cands.push({ url: safe, label: label || safe.split('/').pop(), kind, score, order: order++ });
   }
+  if (max === 'all') return cands.map(c => ({ url: c.url, label: c.label, kind: c.kind, year: Number(String(c.score).slice(0, 4)) || null }));
   const annual = cands.filter(c => c.kind === 'annual').sort((a, b) => b.score - a.score || a.order - b.order).slice(0, 1);
   const recent = cands.filter(c => c.kind !== 'annual').sort((a, b) => b.score - a.score || a.order - b.order).slice(0, Math.max(1, (max || 3) - annual.length));
   return annual.concat(recent);
@@ -34368,7 +34371,7 @@ async function ciLookupWebsite(account, competitorName){
   return site || null;
 }
 async function ciGatherSources(account, competitorName, websiteUrl){
-  const sources = []; const notes = [];
+  const sources = []; const notes = []; let irDocs = [];
   const add = (kind, url, title, text) => { if (!text || text.length < 80) return null; const id = 'S' + (sources.length + 1); sources.push({ id, kind, url, title: title || url, fetchedAt: new Date().toISOString(), excerpt: String(text).slice(0, kind === 'filing' ? 7000 : 6000) }); return id; };
   const provider = aicProviders()[0] || null;
   let site = ciPublicUrl(websiteUrl);
@@ -34386,6 +34389,7 @@ async function ciGatherSources(account, competitorName, websiteUrl){
       fetched.forEach(f => { if (f.r.ok) add(f.kind === 'investor' ? 'investor' : f.kind === 'press' ? 'press' : 'website', f.r.url, f.r.title || f.kind, f.r.text); });
       let irPages = fetched.filter(f => f.kind === 'investor' && f.r.ok);
       if (!links.investor.length){ for (const p of ['/investors/', '/investor-relations/', '/investors']){ try { const u = new URL(p, home.url).toString(); const r = await ciFetchPage(u, { timeoutMs: 10000 }); if (r.ok && r.text && r.text.length > 300){ irPages = [{ kind: 'investor', r }]; add('investor', r.url, r.title || 'Investors', r.text); links.investor.push(r.url); break; } } catch (e){} } }
+      irPages.forEach(f => ciPickInvestorPdfs(f.r.html, f.r.url, 'all').forEach(p => { if (irDocs.length < 20 && !irDocs.some(x => x.url === p.url)) irDocs.push(p); }));
       const irPdfs = []; irPages.forEach(f => ciPickInvestorPdfs(f.r.html, f.r.url, 3).forEach(p => { if (irPdfs.length < 3 && !irPdfs.some(x => x.url === p.url)) irPdfs.push(p); }));
       if (irPdfs.length){
         const reads = await Promise.all(irPdfs.map(async p => ({ p, r: await ciFetchPdfText(p.url) })));
@@ -34426,7 +34430,7 @@ async function ciGatherSources(account, competitorName, websiteUrl){
       } else notes.push('A web search step failed (' + x.label + ': ' + String(x.err && x.err.message || 'no answer').slice(0, 80) + ').');
     });
   } else notes.push('No web-search provider is configured, so recent news and media mix come only from the pages above.');
-  return { sources, notes, website: site };
+  return { sources, notes, website: site, irDocs };
 }
 const CI_PROFILE_SCHEMA = (() => {
   const cited = { type: 'array', items: { type: 'object', properties: { text: { type: 'string' }, sources: { type: 'array', items: { type: 'string' } } }, required: ['text', 'sources'] } };
@@ -34473,6 +34477,62 @@ const CI_BATTLE_SCHEMA = { type: 'object', properties: {
   counterMoves: { type: 'array', items: { type: 'object', properties: { move: { type: 'string' }, why: { type: 'string' }, horizon: { type: 'string', enum: ['near term', 'longer term'] } }, required: ['move', 'why', 'horizon'] } },
   mediaImplications: { type: 'string' }, watchList: { type: 'array', items: { type: 'string' } }, confidenceNote: { type: 'string' }
 }, required: ['summary', 'whereWeWin', 'whereTheyWin', 'differentiation', 'messagingAngles', 'counterMoves', 'mediaImplications', 'watchList', 'confidenceNote'] };
+
+// Multi-year trend (second pull, like the Battle Brief): up to three fiscal years from the investor documents found in the first pull.
+const CI_TREND_SCHEMA = (() => {
+  const nul = { type: ['string', 'null'] };
+  const cited = { type: 'array', items: { type: 'object', properties: { text: { type: 'string' }, sources: { type: 'array', items: { type: 'string' } } }, required: ['text', 'sources'] } };
+  return { type: 'object', properties: {
+    years: { type: 'array', items: { type: 'object', properties: { year: { type: 'string' }, period: nul, revenue: nul, marketingAndSales: nul, guestsOrPassengers: nul, capacityOrOccupancy: nul, pricingOrYield: nul, channelMix: nul, ebitda: nul, sources: { type: 'array', items: { type: 'string' } } }, required: ['year', 'sources'] } },
+    direction: { type: 'string' }, strategyShifts: cited, implications: cited,
+    comparability: { type: 'array', items: { type: 'string' } }, confidenceNote: { type: 'string' }
+  }, required: ['years', 'direction', 'strategyShifts', 'implications', 'comparability', 'confidenceNote'] };
+})();
+function ciTrendExcerpt(text){
+  const sentences = String(text || '').split(/(?<=[.!?])\s+/);
+  const pat = /revenue|EBITDA|operating (profit|result)|advertis|marketing|sales (and|&) marketing|distribution|travel advis|travel agen|direct (to consumer|booking|sales)|digital|online|customer acquisition|loyalty|repeat|booking|occupancy|capacity|guests|passengers|yield|average (price|daily)|pricing|price|demand|commission|brand|strategy|restructur|fleet|expedition/i;
+  const picks = []; let len = 0;
+  for (const s of sentences){ if (s.length < 50 || s.length > 700) continue; if (pat.test(s) && /\d/.test(s)){ picks.push(s.trim()); len += s.length; if (len > 12000) break; } }
+  return picks.join(' ');
+}
+function ciPickTrendDocs(irDocs){
+  const docs = Array.isArray(irDocs) ? irDocs : [];
+  const byYear = new Map();
+  docs.filter(d => d.kind === 'annual' && d.year).sort((a, b) => b.year - a.year).forEach(d => { if (!byYear.has(d.year)) byYear.set(d.year, d); });
+  const annual = Array.from(byYear.values()).slice(0, 3);
+  const latestAnnualYear = annual.length ? annual[0].year : 0;
+  const current = docs.filter(d => d.kind !== 'annual' && d.year && d.year > latestAnnualYear).sort((a, b) => b.year - a.year).slice(0, 1);
+  return annual.concat(current);
+}
+async function ciBuildTrend(account, competitorName, row){
+  const picks = ciPickTrendDocs(row.profile && row.profile.irDocs);
+  if (!picks.length) return { none: true, error: 'No annual or quarterly investor documents were found for ' + competitorName + '.' };
+  const reads = [];
+  for (let i = 0; i < picks.length; i += 2){ const batch = picks.slice(i, i + 2); reads.push(...await Promise.all(batch.map(async p => ({ p, r: await ciFetchPdfText(p.url, { maxPages: 120, timeoutMs: 60000, maxBytes: 40 * 1024 * 1024 }) })))); }
+  const sources = []; const failed = [];
+  reads.forEach(({ p, r }) => { if (!r.ok){ failed.push(p.label + ' (' + r.error + ')'); return; } const ex = ciTrendExcerpt(r.text); if (!ex){ failed.push(p.label + ' (no commercial passages found)'); return; } sources.push({ id: 'T' + (sources.length + 1), kind: p.kind === 'annual' ? 'annual report' : 'quarterly report', year: p.year, url: p.url, title: p.label, excerpt: ex }); });
+  if (!sources.length) return { none: true, error: 'The investor documents could not be read this time. ' + (failed.length ? 'Try again shortly.' : '') };
+  const src = sources.map(s => `[${s.id}] (${s.kind}, ${s.year}) ${s.title}\n${s.excerpt}`).join('\n\n=====\n\n');
+  const prompt = `You are analysing the multi-year trend of a competitor, ${competitorName}, from its own investor documents, for a strategist at ${account.company || 'the client'} (${account.industry || 'industry not set'}).
+
+Use ONLY the numbered documents below. Rules:
+- years: one entry per fiscal year the documents cover, oldest first. Each metric field holds the figure exactly as stated with its currency, unit and period, or null if the documents do not state it. Never estimate, convert or fill a gap from general knowledge. List the source ids used for that year.
+- marketingAndSales: only an explicit marketing, sales or distribution cost line. channelMix: only what a document says about direct, travel advisor, agent or partner sales.
+- direction: two to four plain sentences on which way the business is moving (revenue, volume, pricing, capacity, marketing effort), using only what the years show.
+- strategyShifts: concrete changes between years (channels, pricing, brand, fleet or capacity, restructuring), each citing sources.
+- implications: what these findings mean for ${account.company || 'the client'}'s marketing and positioning, each tied to a cited finding. No generic advice.
+- comparability: any restatement, currency change, definition change or period difference that limits year-to-year comparison. Empty list if none seen.
+- confidenceNote: one sentence on how complete the evidence is.
+
+DOCUMENTS:
+${src}
+
+Submit via the competitor_trend tool.`;
+  const out = await callClaudeForJSON({ model: ANTHROPIC_STANDARD_MODEL, maxTokens: 5000, content: prompt, toolName: 'competitor_trend', toolDescription: 'Submit the sourced multi-year trend analysis.', schema: CI_TREND_SCHEMA, timeoutMs: 120000 });
+  out.sources = sources.map(s => ({ id: s.id, kind: s.kind, year: s.year, url: s.url, title: s.title }));
+  if (failed.length) out.skipped = failed;
+  return out;
+}
 async function ciBuildBattleBrief(account, competitorName, profile, sources){
   let clientSite = '';
   const cu = ciPublicUrl(account.websiteUrl);
@@ -34563,7 +34623,8 @@ function ciReadRow(accountId, name){
   const pj = v => { try { return v ? JSON.parse(v) : null; } catch (e){ return null; } };
   return { competitorName: aliasVal(r, 'competitorName'), websiteUrl: aliasVal(r, 'websiteUrl') || null, sources: pj(aliasVal(r, 'sourcesJson')) || [], profile: pj(aliasVal(r, 'profileJson')), battleBrief: pj(aliasVal(r, 'battleBriefJson')),
     sourcesFetchedAt: aliasVal(r, 'sourcesFetchedAt') || null, profileGeneratedAt: aliasVal(r, 'profileGeneratedAt') || null, battleGeneratedAt: aliasVal(r, 'battleGeneratedAt') || null,
-    placements: pj(aliasVal(r, 'placementsJson')), placementsGeneratedAt: aliasVal(r, 'placementsGeneratedAt') || null };
+    placements: pj(aliasVal(r, 'placementsJson')), placementsGeneratedAt: aliasVal(r, 'placementsGeneratedAt') || null,
+    trend: pj(aliasVal(r, 'trendJson')), trendGeneratedAt: aliasVal(r, 'trendGeneratedAt') || null };
 }
 function ciPublicShape(row){ if (!row) return null; return Object.assign({}, row, { sources: (row.sources || []).map(s => ({ id: s.id, kind: s.kind, url: s.url, title: s.title, fetchedAt: s.fetchedAt })) }); }
 
@@ -42546,7 +42607,7 @@ Submit your response via the campaign_intake_turn tool.`;
       try {
         gathered = await ciGatherSources(account, competitorName, body.websiteUrl);
         if (!gathered.sources.length) return sendJson(res, 200, { ok: false, error: 'No public sources could be read for ' + competitorName + '. Check the website address and try again.', notes: [] });
-        profile = await ciBuildProfile(account, competitorName, gathered);
+        profile = await ciBuildProfile(account, competitorName, gathered); profile.irDocs = gathered.irDocs || [];
       } catch (e){ return sendJson(res, 502, { ok: false, error: 'Profile research failed: ' + String(e && e.message || e).slice(0, 200) }); }
       const now = new Date().toISOString();
       const existing = db.prepare('SELECT battleBriefJson FROM competitor_profiles WHERE accountId = ? AND competitorKey = ?').get(accountId, ciKey(competitorName));
@@ -42614,10 +42675,27 @@ Submit your response via the campaign_intake_turn tool.`;
       const row = ciReadRow(accountId, competitorName);
       if (!row || !row.profile) return sendJson(res, 400, { ok: false, error: 'Build the sourced profile for ' + (competitorName || 'this competitor') + ' first.' });
       let brief;
-      try { brief = await ciBuildBattleBrief(account, row.competitorName, row.profile, row.sources); }
+      try { brief = await ciBuildBattleBrief(account, row.competitorName, row.trend ? Object.assign({ multiYearTrend: { direction: row.trend.direction, years: (row.trend.years || []).map(y => { const c = Object.assign({}, y); delete c.sources; return c; }), strategyShifts: (row.trend.strategyShifts || []).map(x => x.text) } }, row.profile) : row.profile, row.sources); }
       catch (e){ return sendJson(res, 502, { ok: false, error: 'Battle Brief generation failed: ' + String(e && e.message || e).slice(0, 200) }); }
       const now = new Date().toISOString();
       db.prepare('UPDATE competitor_profiles SET battleBriefJson = ?, battleGeneratedAt = ?, updatedAt = ? WHERE accountId = ? AND competitorKey = ?').run(JSON.stringify(brief), now, now, accountId, ciKey(competitorName));
+      return sendJson(res, 200, { ok: true, profile: ciPublicShape(ciReadRow(accountId, competitorName)) });
+    }
+    if (req.method === 'POST' && parts.length === 4 && parts[0] === 'api' && parts[1] === 'accounts' && parts[3] === 'competitor-trend'){
+      const accountId = decodeURIComponent(parts[2]);
+      if (!requireAccount(req, res, accountId)) return;
+      const account = db.prepare('SELECT * FROM accounts WHERE accountId = ?').get(accountId);
+      if (!account) return sendJson(res, 404, { error: 'account not found' });
+      const body = await readBody(req);
+      const competitorName = String(body.competitorName || '').trim().slice(0, 120);
+      const row = ciReadRow(accountId, competitorName);
+      if (!row || !row.profile) return sendJson(res, 400, { ok: false, error: 'Build the sourced profile for ' + (competitorName || 'this competitor') + ' first.' });
+      let trend;
+      try { trend = await ciBuildTrend(account, row.competitorName, row); }
+      catch (e){ return sendJson(res, 502, { ok: false, error: 'Trend analysis failed: ' + String(e && e.message || e).slice(0, 200) }); }
+      if (trend.none) return sendJson(res, 200, { ok: false, error: trend.error });
+      const now = new Date().toISOString();
+      db.prepare('UPDATE competitor_profiles SET trendJson = ?, trendGeneratedAt = ?, updatedAt = ? WHERE accountId = ? AND competitorKey = ?').run(JSON.stringify(trend), now, now, accountId, ciKey(competitorName));
       return sendJson(res, 200, { ok: true, profile: ciPublicShape(ciReadRow(accountId, competitorName)) });
     }
     if (req.method === 'POST' && parts.length === 4 && parts[0] === 'api' && parts[1] === 'accounts' && parts[3] === 'competitor-battle-brief-pdf'){
