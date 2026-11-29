@@ -16498,6 +16498,113 @@ createTableIfNeeded(`
 `);
 const INVOICE_STATUSES = ['draft', 'sent', 'paid', 'overdue'];
 
+// 2026-11-29 — Verilume's own billing profile (the issuer on every invoice): business details, EIN, logo, payment options and ACH/wire
+// instructions. One row. Routing and account numbers are sealed (AES-256-GCM, key BILLING_ENCRYPTION_KEY, else META_TOKEN_KEY), never
+// returned in full by the profile API, and never written to the access log. Owner and Admin only.
+createTableIfNeeded(`
+  CREATE TABLE IF NOT EXISTS platform_billing_profile (
+    id TEXT PRIMARY KEY,
+    dataJson TEXT,
+    secretSealed TEXT,
+    updatedBy TEXT,
+    updatedAt TEXT NOT NULL
+  );
+`);
+function pbKeyBytes(){ const k = String(process.env.BILLING_ENCRYPTION_KEY || process.env.META_TOKEN_KEY || ''); return k.length >= 16 ? crypto.createHash('sha256').update(k).digest() : null; }
+function pbSeal(plain){ const key = pbKeyBytes(); if (!key) throw new Error('no key'); const iv = crypto.randomBytes(12); const c = crypto.createCipheriv('aes-256-gcm', key, iv); const enc = Buffer.concat([c.update(String(plain), 'utf8'), c.final()]); return 'v1.' + iv.toString('base64') + '.' + c.getAuthTag().toString('base64') + '.' + enc.toString('base64'); }
+function pbOpen(sealed){ const key = pbKeyBytes(); if (!key || !sealed) return null; try { const [v, iv, tag, enc] = String(sealed).split('.'); if (v !== 'v1') return null; const d = crypto.createDecipheriv('aes-256-gcm', key, Buffer.from(iv, 'base64')); d.setAuthTag(Buffer.from(tag, 'base64')); return Buffer.concat([d.update(Buffer.from(enc, 'base64')), d.final()]).toString('utf8'); } catch (e){ return null; } }
+const PB_TEXT = { legalName: 120, tradeName: 120, ein: 12, line1: 120, line2: 120, city: 80, state: 40, postal: 16, country: 2, phone: 30, email: 120, website: 160,
+  paymentTerms: 40, lateFeeNote: 300, footerNote: 400, paymentLinkUrl: 300, bankName: 120, accountHolder: 120, accountType: 10, swift: 11, wireInstructions: 400, checkPayableTo: 120, checkMailTo: 300, invoicePrefix: 10 };
+const PB_METHODS = ['ach', 'wire', 'check', 'card'];
+function pbReadAll(){
+  const row = db.prepare('SELECT * FROM platform_billing_profile WHERE id = ?').get('verilume');
+  let data = {}; try { data = row && row.datajson !== undefined ? JSON.parse(row.datajson || '{}') : (row && row.dataJson ? JSON.parse(row.dataJson) : {}); } catch (e){ data = {}; }
+  const sealed = row ? (row.secretsealed !== undefined ? row.secretsealed : row.secretSealed) : null;
+  let secret = {}; if (sealed){ const o = pbOpen(sealed); if (o){ try { secret = JSON.parse(o); } catch (e){ secret = {}; } } }
+  return { data, secret, updatedAt: row ? (row.updatedat || row.updatedAt) : null, updatedBy: row ? (row.updatedby || row.updatedBy) : null, sealedPresent: !!sealed, sealedReadable: !sealed || Object.keys(secret).length > 0 };
+}
+function pbMask(v){ const t = String(v || ''); return t ? '••••' + t.slice(-4) : ''; }
+function pbPublic(all){
+  const d = Object.assign({}, all.data);
+  return { profile: d, bank: { routingMasked: pbMask(all.secret.routingNumber), accountMasked: pbMask(all.secret.accountNumber), hasRouting: !!all.secret.routingNumber, hasAccount: !!all.secret.accountNumber, unreadable: !all.sealedReadable },
+    encryptionReady: !!pbKeyBytes(), updatedAt: all.updatedAt, updatedBy: all.updatedBy };
+}
+function pbAbaOk(r){ if (!/^\d{9}$/.test(r)) return false; const d = r.split('').map(Number); return (3 * (d[0] + d[3] + d[6]) + 7 * (d[1] + d[4] + d[7]) + (d[2] + d[5] + d[8])) % 10 === 0; }
+function pbValidate(b, prevSecret){
+  const errors = {}; const out = {};
+  Object.keys(PB_TEXT).forEach(k => { out[k] = String(b[k] == null ? '' : b[k]).trim().slice(0, PB_TEXT[k]); });
+  if (!out.legalName) errors.legalName = 'Enter the legal business name.';
+  if (out.ein && !/^\d{2}-?\d{7}$/.test(out.ein)) errors.ein = 'Use the format 12-3456789.';
+  else if (out.ein) out.ein = out.ein.replace(/^(\d{2})-?(\d{7})$/, '$1-$2');
+  if (out.country && !/^[A-Za-z]{2}$/.test(out.country)) errors.country = 'Use a 2-letter country code.'; else out.country = (out.country || 'US').toUpperCase();
+  if (out.country === 'US' && out.state && !/^[A-Za-z]{2}$/.test(out.state)) errors.state = 'Use the 2-letter state code.';
+  if (out.country === 'US' && out.postal && !/^\d{5}(-\d{4})?$/.test(out.postal)) errors.postal = 'Use a 5-digit ZIP code.';
+  if (out.email && !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(out.email)) errors.email = 'Enter a valid email address.';
+  if (out.website && !/^(https?:\/\/)?[^\s.]+\.[^\s]{2,}$/.test(out.website)) errors.website = 'Enter a valid web address.';
+  if (out.paymentLinkUrl && !/^https:\/\/[^\s]+$/i.test(out.paymentLinkUrl)) errors.paymentLinkUrl = 'Use a secure https:// link.';
+  if (out.accountType && !['checking', 'savings'].includes(out.accountType)) errors.accountType = 'Choose checking or savings.';
+  if (out.swift && !/^[A-Za-z0-9]{8}([A-Za-z0-9]{3})?$/.test(out.swift)) errors.swift = 'A SWIFT/BIC code is 8 or 11 letters and digits.';
+  if (out.invoicePrefix && !/^[A-Za-z0-9-]{1,10}$/.test(out.invoicePrefix)) errors.invoicePrefix = 'Use up to 10 letters, digits or hyphens.';
+  out.acceptedMethods = (Array.isArray(b.acceptedMethods) ? b.acceptedMethods : []).filter(m => PB_METHODS.includes(m));
+  out.showBankOnInvoice = !!b.showBankOnInvoice; out.w9OnRequest = !!b.w9OnRequest;
+  const logo = String(b.logoDataUrl || '');
+  if (logo){ if (!/^data:image\/(png|jpeg|jpg|svg\+xml);base64,[A-Za-z0-9+/=]+$/.test(logo)) errors.logoDataUrl = 'The logo must be a PNG, JPG or SVG image.'; else if (logo.length > 400000) errors.logoDataUrl = 'The logo is too large. Use an image under 250 KB.'; else out.logoDataUrl = logo; }
+  const secret = Object.assign({}, prevSecret);
+  const rn = String(b.routingNumber || '').replace(/[\s-]/g, ''); const an = String(b.accountNumber || '').replace(/[\s-]/g, '');
+  if (rn){ if (!pbAbaOk(rn)) errors.routingNumber = 'That is not a valid 9-digit ABA routing number.'; else secret.routingNumber = rn; }
+  if (an){ if (!/^\d{4,17}$/.test(an)) errors.accountNumber = 'An account number is 4 to 17 digits.'; else if (String(b.accountNumberConfirm || '').replace(/[\s-]/g, '') !== an) errors.accountNumberConfirm = 'The account numbers do not match.'; else secret.accountNumber = an; }
+  if (b.clearBank === true){ delete secret.routingNumber; delete secret.accountNumber; }
+  if (out.acceptedMethods.includes('ach') && !secret.routingNumber && !errors.routingNumber) errors.routingNumber = 'Add the routing number to accept ACH.';
+  if (out.acceptedMethods.includes('ach') && !secret.accountNumber && !errors.accountNumber) errors.accountNumber = 'Add the account number to accept ACH.';
+  if (out.acceptedMethods.includes('ach') && !out.bankName) errors.bankName = 'Enter the bank name.';
+  if (out.acceptedMethods.includes('ach') && !out.accountHolder) errors.accountHolder = 'Enter the name on the account.';
+  if (out.acceptedMethods.includes('card') && !out.paymentLinkUrl) errors.paymentLinkUrl = 'Add the secure payment link to accept cards.';
+  return { errors, data: out, secret };
+}
+function pbEsc(v){ return String(v == null ? '' : v).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'); }
+function pbMoney(n){ return '$' + Number(n || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }); }
+// The invoice template. `reveal` is true for a real invoice (full bank details) and false for the on-screen preview (account number masked).
+function pbInvoiceHtml(all, inv, billTo, reveal){
+  const p = all.data || {}; const sec = all.secret || {}; const methods = p.acceptedMethods || [];
+  const addr = [p.line1, p.line2, [p.city, p.state, p.postal].filter(Boolean).join(', '), p.country && p.country !== 'US' ? p.country : ''].filter(Boolean).map(pbEsc).join('<br>');
+  const logo = p.logoDataUrl ? `<img class="logo" alt="${pbEsc(p.tradeName || p.legalName)}" src="${p.logoDataUrl}">` : `<div class="wordmark">${pbEsc(p.tradeName || p.legalName || 'Your business')}</div>`;
+  const bt = billTo || {};
+  const btAddr = [bt.line1, bt.line2, bt.line3, [bt.city, bt.state, bt.postal].filter(Boolean).join(', '), bt.country].filter(Boolean).map(pbEsc).join('<br>');
+  const pay = [];
+  if (methods.includes('ach')){
+    const showFull = reveal && p.showBankOnInvoice !== false;
+    pay.push(`<div class="pm"><h4>ACH bank transfer</h4><table><tr><td>Bank</td><td>${pbEsc(p.bankName)}</td></tr><tr><td>Name on account</td><td>${pbEsc(p.accountHolder)}</td></tr><tr><td>Account type</td><td>${pbEsc(p.accountType ? p.accountType.charAt(0).toUpperCase() + p.accountType.slice(1) : '')}</td></tr><tr><td>Routing number</td><td>${pbEsc(showFull ? sec.routingNumber : pbMask(sec.routingNumber))}</td></tr><tr><td>Account number</td><td>${pbEsc(showFull ? sec.accountNumber : pbMask(sec.accountNumber))}</td></tr></table></div>`);
+  }
+  if (methods.includes('wire')) pay.push(`<div class="pm"><h4>Wire transfer</h4><p>${pbEsc(p.wireInstructions || 'Wire instructions on request.')}${p.swift ? '<br>SWIFT/BIC: ' + pbEsc(p.swift) : ''}</p></div>`);
+  if (methods.includes('check')) pay.push(`<div class="pm"><h4>Check</h4><p>Payable to ${pbEsc(p.checkPayableTo || p.legalName)}${p.checkMailTo ? '<br>' + pbEsc(p.checkMailTo).replace(/\n/g, '<br>') : ''}</p></div>`);
+  if (methods.includes('card') && p.paymentLinkUrl) pay.push(`<div class="pm"><h4>Card</h4><p>Pay securely online:<br>${pbEsc(p.paymentLinkUrl)}</p></div>`);
+  const total = Number(inv.amount || 0);
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Invoice ${pbEsc(inv.invoiceNumber)}</title><style>
+*{box-sizing:border-box}body{margin:0;background:#eef0f6;color:#14183a;font:14px/1.5 -apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif}
+.page{max-width:820px;margin:24px auto;background:#fff;padding:44px 48px;border-radius:6px;box-shadow:0 1px 6px rgba(20,24,58,.12)}
+.top{display:flex;justify-content:space-between;gap:24px;align-items:flex-start;flex-wrap:wrap}.logo{max-height:56px;max-width:240px}.wordmark{font-size:24px;font-weight:700;color:#1E2761}
+.title{text-align:right}.title h1{margin:0;font-size:28px;letter-spacing:.04em;color:#1E2761}.title div{color:#59607f;font-size:13px}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:24px;margin:28px 0}.lbl{font-size:11px;letter-spacing:.08em;text-transform:uppercase;color:#59607f;margin-bottom:4px}
+table.items{width:100%;border-collapse:collapse;margin-top:8px}table.items th{background:#1E2761;color:#fff;text-align:left;padding:9px 12px;font-size:12px;letter-spacing:.04em;text-transform:uppercase}
+table.items td{padding:12px;border-bottom:1px solid #dfe2ee;vertical-align:top}.r{text-align:right}
+.tot{margin-left:auto;margin-top:14px;width:260px}.tot div{display:flex;justify-content:space-between;padding:5px 0}.tot .due{border-top:2px solid #1E2761;font-weight:700;font-size:16px;margin-top:4px;padding-top:9px}
+.pay{margin-top:30px}.pay h3{margin:0 0 10px;font-size:13px;letter-spacing:.08em;text-transform:uppercase;color:#59607f}.pms{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:14px}
+.pm{border:1px solid #dfe2ee;border-radius:8px;padding:12px 14px}.pm h4{margin:0 0 6px;font-size:14px}.pm p{margin:0}.pm table td{padding:2px 12px 2px 0;font-size:13px}.pm table td:first-child{color:#59607f}
+.foot{margin-top:28px;padding-top:14px;border-top:1px solid #dfe2ee;font-size:12px;color:#59607f}
+@media(max-width:600px){.page{padding:24px 18px;margin:0}.grid{grid-template-columns:1fr}.title{text-align:left}}
+@media print{body{background:#fff}.page{box-shadow:none;margin:0;max-width:none;padding:0}}
+</style></head><body><div class="page">
+<div class="top"><div>${logo}<div style="margin-top:10px;font-size:13px"><b>${pbEsc(p.legalName)}</b>${p.tradeName && p.tradeName !== p.legalName ? ' (' + pbEsc(p.tradeName) + ')' : ''}<br>${addr}${p.phone ? '<br>' + pbEsc(p.phone) : ''}${p.email ? '<br>' + pbEsc(p.email) : ''}${p.website ? '<br>' + pbEsc(p.website) : ''}${p.ein ? '<br>EIN ' + pbEsc(p.ein) : ''}</div></div>
+<div class="title"><h1>INVOICE</h1><div>${pbEsc(inv.invoiceNumber)}</div><div>Issued ${pbEsc(inv.issuedDate || '')}</div><div>Due ${pbEsc(inv.dueDate || p.paymentTerms || 'On receipt')}</div></div></div>
+<div class="grid"><div><div class="lbl">Bill to</div><b>${pbEsc(bt.legalName || bt.company || '')}</b><br>${btAddr}${bt.contact ? '<br>Attn: ' + pbEsc(bt.contact) : ''}${bt.poNumber ? '<br>PO ' + pbEsc(bt.poNumber) : ''}</div>
+<div><div class="lbl">Terms</div>${pbEsc(p.paymentTerms || 'Due on receipt')}${p.lateFeeNote ? '<br><span style="color:#59607f;font-size:12px">' + pbEsc(p.lateFeeNote) + '</span>' : ''}</div></div>
+<table class="items"><thead><tr><th>Description</th><th class="r">Amount</th></tr></thead><tbody><tr><td>${pbEsc(inv.description || 'Services')}</td><td class="r">${pbMoney(total)}</td></tr></tbody></table>
+<div class="tot"><div><span>Subtotal</span><span>${pbMoney(total)}</span></div><div class="due"><span>Amount due</span><span>${pbMoney(inv.status === 'paid' ? 0 : total)}</span></div></div>
+${pay.length ? `<div class="pay"><h3>How to pay</h3><div class="pms">${pay.join('')}</div></div>` : ''}
+<div class="foot">${p.footerNote ? pbEsc(p.footerNote) + '<br>' : ''}${p.w9OnRequest ? 'A Form W-9 is available on request.<br>' : ''}Please include invoice ${pbEsc(inv.invoiceNumber)} with your payment.</div></div></body></html>`;
+}
+
+
 // 2026-11-25 — per-account agreement tracking for the Team Console workspace (NDA, SOW, Terms, IP addendum).
 // A real record of what Verilume has sent and what has come back signed; no e-signature is performed here.
 createTableIfNeeded(`
@@ -35094,6 +35201,52 @@ async function handleRequestInner(req, res) {
       const me = auth.user;
       const isOwnerOrAdmin = me.role === 'owner' || me.role === 'admin';
 
+      // Verilume's own billing profile (issuer details, EIN, logo, payment options, ACH). Owner and Admin only; bank numbers are masked on read.
+      if (sub === 'billing-profile' || (sub === 'accounts' && parts[4] === 'invoices' && parts[6] === 'render')){
+        if (!isOwnerOrAdmin) return sendJson(res, 403, { error: 'Only the Owner and Admins can use the billing profile.' });
+      }
+      if (req.method === 'GET' && parts.length === 3 && sub === 'billing-profile'){
+        return sendJson(res, 200, pbPublic(pbReadAll()));
+      }
+      if (req.method === 'PUT' && parts.length === 3 && sub === 'billing-profile'){
+        const body = await readBody(req);
+        const prev = pbReadAll();
+        const wantsBank = !!(body.routingNumber || body.accountNumber);
+        if (wantsBank && !pbKeyBytes()) return sendJson(res, 400, { errors: { routingNumber: 'Bank numbers cannot be stored until BILLING_ENCRYPTION_KEY is set on the server.' }, error: 'Bank numbers cannot be stored until BILLING_ENCRYPTION_KEY is set on the server.' });
+        if (prev.sealedPresent && !prev.sealedReadable && wantsBank === false && body.clearBank !== true) { /* keep the sealed value as is */ }
+        const v = pbValidate(body, prev.secret);
+        if (Object.keys(v.errors).length) return sendJson(res, 400, { error: 'Fix the highlighted fields.', errors: v.errors });
+        const now = nowIso();
+        let sealed = null;
+        if (Object.keys(v.secret).length){ try { sealed = pbSeal(JSON.stringify(v.secret)); } catch (e){ return sendJson(res, 400, { error: 'Bank numbers cannot be stored until BILLING_ENCRYPTION_KEY is set on the server.' }); } }
+        else if (prev.sealedPresent && !prev.sealedReadable){ const r0 = db.prepare('SELECT * FROM platform_billing_profile WHERE id = ?').get('verilume'); sealed = r0 ? (r0.secretsealed !== undefined ? r0.secretsealed : r0.secretSealed) : null; }
+        db.prepare(`INSERT INTO platform_billing_profile (id, dataJson, secretSealed, updatedBy, updatedAt) VALUES (?,?,?,?,?)
+          ON CONFLICT(id) DO UPDATE SET dataJson=excluded.dataJson, secretSealed=excluded.secretSealed, updatedBy=excluded.updatedBy, updatedAt=excluded.updatedAt`)
+          .run('verilume', JSON.stringify(v.data), sealed, me.name, now);
+        const bankChanged = !!(body.routingNumber || body.accountNumber || body.clearBank === true);
+        db.prepare('INSERT INTO platform_access_log (id, platformuserid, platformname, platformrole, accountId, action, ip, createdAt) VALUES (?,?,?,?,?,?,?,?)')
+          .run(generateId('PLOG'), me.id, me.name, me.role, 'platform', bankChanged ? 'billing_profile_saved:bank_details_changed' : 'billing_profile_saved', getClientIp(req) || null, now);
+        return sendJson(res, 200, Object.assign({ ok: true }, pbPublic(pbReadAll())));
+      }
+      if (req.method === 'POST' && parts.length === 4 && sub === 'billing-profile' && parts[3] === 'preview'){
+        const all = pbReadAll();
+        const sample = { invoiceNumber: 'INV-1001', description: 'Verilume platform subscription, December 2026', amount: 2500, status: 'sent', issuedDate: nowIso().slice(0, 10), dueDate: null };
+        const billTo = { legalName: 'Example Client, Inc.', line1: '100 Main Street', city: 'Springfield', state: 'IL', postal: '62701', country: 'US', contact: 'Accounts Payable' };
+        return sendJson(res, 200, { html: pbInvoiceHtml(all, sample, billTo, false) });
+      }
+      if (req.method === 'GET' && parts.length === 7 && sub === 'accounts' && parts[4] === 'invoices' && parts[6] === 'render'){
+        const accountId = decodeURIComponent(parts[3]), invId = decodeURIComponent(parts[5]);
+        const inv = db.prepare('SELECT * FROM invoices WHERE id = ? AND accountId = ?').get(invId, accountId);
+        if (!inv) return sendJson(res, 404, { error: 'invoice not found' });
+        const acct = db.prepare('SELECT * FROM accounts WHERE accountId = ?').get(accountId) || {};
+        let bj = {}; try { bj = JSON.parse(aliasVal(acct, 'billingJson') || '{}'); } catch (e){ bj = {}; }
+        const same = bj.billSame !== false;
+        const billTo = { legalName: bj.legalName || aliasVal(acct, 'company'), company: aliasVal(acct, 'company'), line1: same ? bj.mailLine1 : bj.billLine1, line2: same ? bj.mailLine2 : bj.billLine2, line3: same ? bj.mailLine3 : bj.billLine3, city: same ? bj.mailCity : bj.billCity, state: same ? bj.mailState : bj.billState, postal: same ? bj.mailPostal : bj.billPostal, country: same ? bj.mailCountry : bj.billCountry, contact: bj.acctContact, poNumber: bj.poNumber };
+        const invoice = { invoiceNumber: aliasVal(inv, 'invoiceNumber'), description: aliasVal(inv, 'description'), amount: inv.amount, status: inv.status, issuedDate: aliasVal(inv, 'issuedDate'), dueDate: aliasVal(inv, 'dueDate') };
+        db.prepare('INSERT INTO platform_access_log (id, platformuserid, platformname, platformrole, accountId, action, ip, createdAt) VALUES (?,?,?,?,?,?,?,?)')
+          .run(generateId('PLOG'), me.id, me.name, me.role, accountId, 'invoice_rendered:' + invoice.invoiceNumber, getClientIp(req) || null, nowIso());
+        return sendJson(res, 200, { html: pbInvoiceHtml(pbReadAll(), invoice, billTo, true), filename: invoice.invoiceNumber + '.html' });
+      }
       // GET /api/platform/app/ops-console — the Ops Console application. frontend/ops-console.html is only a small loader; the console's
       // code is sent here, only to a signed-in Verilume team member, with a mark that names the person and session (same idea as
       // /api/app/portal). 60 loads per person per hour. Logged in portal_serves with account "ops".
