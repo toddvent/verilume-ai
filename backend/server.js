@@ -34081,6 +34081,8 @@ createTableIfNeeded(`
     PRIMARY KEY (accountId, competitorKey)
   );
 `);
+ensureColumn('competitor_profiles', 'placementsJson', 'TEXT');
+ensureColumn('competitor_profiles', 'placementsGeneratedAt', 'TEXT');
 const CI_UA = process.env.CI_FETCH_USER_AGENT || 'Mozilla/5.0 (compatible; VerilumeResearch/1.0; +https://verilume.ai)';
 function ciKey(name){ return String(name || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim(); }
 function ciPublicUrl(u){
@@ -34294,12 +34296,66 @@ Rules:
 Submit via the battle_brief tool.`;
   return await callClaudeForJSON({ model: ANTHROPIC_STANDARD_MODEL, maxTokens: 3500, content: prompt, toolName: 'battle_brief', toolDescription: 'Submit the Battle Brief.', schema: CI_BATTLE_SCHEMA, timeoutMs: 90000 });
 }
+
+// 2026-11-29 — Where a competitor appears: the sites carrying its advertising or content. Built only from
+// pages a web search actually cited; an entry whose page was not cited is dropped. Ad-library tools (Meta Ad
+// Library, Google Ads Transparency Center) are not queried here, so paid placements are those reported on public pages.
+const CI_PLACEMENT_KINDS = ['advertising', 'sponsored content', 'editorial coverage', 'partner or affiliate', 'directory or review site', 'social or video'];
+const CI_PLACEMENT_SCHEMA = { type: 'object', properties: { placements: { type: 'array', items: { type: 'object', properties: {
+  siteName: { type: 'string' }, domain: { type: 'string' }, kind: { type: 'string', enum: CI_PLACEMENT_KINDS },
+  evidence: { type: 'string' }, url: { type: 'string' }, date: { type: ['string', 'null'] } }, required: ['siteName', 'domain', 'kind', 'evidence', 'url', 'date'] } },
+  notes: { type: 'array', items: { type: 'string' } } }, required: ['placements', 'notes'] };
+function ciHost(u){ try { return new URL(u).hostname.replace(/^www\./i, '').toLowerCase(); } catch (e){ return ''; } }
+async function ciFindPlacements(account, competitorName, websiteUrl){
+  const provider = aicProviders()[0] || null;
+  if (!provider) return { placements: [], notes: ['No web-search provider is configured, so placements cannot be looked up.'] };
+  const own = ciHost(ciPublicUrl(websiteUrl) || '');
+  const asks = [
+    `On which websites does ${competitorName} run paid advertising (display, native, sponsored placements, banner ads)? List each site with a page that shows it. Include only what a page reports or shows.`,
+    `Which websites, publications, blogs or media outlets have published sponsored content, advertorials, partner features, or editorial coverage about ${competitorName} in the last 12 months? Give the site and the page URL for each.`,
+    `Where is ${competitorName} listed or promoted by partners, affiliates, comparison, directory or review sites, and which video or social channels carry its marketing? Give the site and the page URL for each.`
+  ];
+  const reads = await Promise.all(asks.map(async q => { try { return await aicAsk(provider.key, q); } catch (e){ return { err: e }; } }));
+  const notes = []; const cited = new Map(); const blocks = [];
+  reads.forEach((r, i) => {
+    if (r && r.text){ (r.cited || []).forEach(c => { if (c && c.url) cited.set(c.url, c.title || ''); }); blocks.push(`QUESTION ${i + 1}: ${asks[i]}\nANSWER:\n${String(r.text).slice(0, 5000)}`); }
+    else notes.push('One search step failed (' + String(r && r.err && r.err.message || 'no answer').slice(0, 80) + ').');
+  });
+  if (!blocks.length) return { placements: [], notes };
+  const citedList = Array.from(cited.entries()).slice(0, 60).map(([u, t]) => `${u}${t ? ' — ' + t : ''}`).join('\n');
+  const prompt = `List the websites where the competitor "${competitorName}" appears with advertising or content, so a marketer can see where it is visible.
+
+Use ONLY the search answers and cited pages below. Rules:
+- One entry per site. kind is one of: ${CI_PLACEMENT_KINDS.join(', ')}.
+- Each entry's url must be one of the CITED PAGES. If an answer names a site but no cited page supports it, leave it out.
+- evidence is one plain sentence saying what the page shows (an ad, a sponsored article, a feature, a listing). Do not infer paid placement from a plain mention: use "editorial coverage" unless the page says it is paid, sponsored or an ad.
+- date only when the page gives one, otherwise null.
+- Exclude ${competitorName}'s own website${own ? ' (' + own + ')' : ''}, and exclude the client's own site.
+- notes: short caveats, such as areas the search could not confirm.
+
+${blocks.join('\n\n=====\n\n')}
+
+CITED PAGES:
+${citedList || '(none)'}
+
+Submit via the competitor_placements tool.`;
+  const out = await callClaudeForJSON({ model: ANTHROPIC_STANDARD_MODEL, maxTokens: 3500, content: prompt, toolName: 'competitor_placements', toolDescription: 'Submit the sites where the competitor appears.', schema: CI_PLACEMENT_SCHEMA, timeoutMs: 90000 });
+  const seen = new Set(); const list = [];
+  (out.placements || []).forEach(p => {
+    const url = ciPublicUrl(p.url); if (!url || !(cited.has(p.url) || cited.has(url))) return;
+    const host = ciHost(url); if (!host || (own && host === own)) return;
+    const key = host + '|' + p.kind; if (seen.has(key)) return; seen.add(key);
+    list.push({ siteName: String(p.siteName || host).slice(0, 120), domain: host, kind: CI_PLACEMENT_KINDS.includes(p.kind) ? p.kind : 'editorial coverage', evidence: String(p.evidence || '').slice(0, 300), url, date: p.date || null });
+  });
+  return { placements: list, notes: (out.notes || []).concat(notes).slice(0, 6) };
+}
 function ciReadRow(accountId, name){
   const r = db.prepare('SELECT * FROM competitor_profiles WHERE accountId = ? AND competitorKey = ?').get(accountId, ciKey(name));
   if (!r) return null;
   const pj = v => { try { return v ? JSON.parse(v) : null; } catch (e){ return null; } };
   return { competitorName: aliasVal(r, 'competitorName'), websiteUrl: aliasVal(r, 'websiteUrl') || null, sources: pj(aliasVal(r, 'sourcesJson')) || [], profile: pj(aliasVal(r, 'profileJson')), battleBrief: pj(aliasVal(r, 'battleBriefJson')),
-    sourcesFetchedAt: aliasVal(r, 'sourcesFetchedAt') || null, profileGeneratedAt: aliasVal(r, 'profileGeneratedAt') || null, battleGeneratedAt: aliasVal(r, 'battleGeneratedAt') || null };
+    sourcesFetchedAt: aliasVal(r, 'sourcesFetchedAt') || null, profileGeneratedAt: aliasVal(r, 'profileGeneratedAt') || null, battleGeneratedAt: aliasVal(r, 'battleGeneratedAt') || null,
+    placements: pj(aliasVal(r, 'placementsJson')), placementsGeneratedAt: aliasVal(r, 'placementsGeneratedAt') || null };
 }
 function ciPublicShape(row){ if (!row) return null; return Object.assign({}, row, { sources: (row.sources || []).map(s => ({ id: s.id, kind: s.kind, url: s.url, title: s.title, fetchedAt: s.fetchedAt })) }); }
 
@@ -42159,6 +42215,25 @@ Submit your response via the campaign_intake_turn tool.`;
         ON CONFLICT(accountId, competitorKey) DO UPDATE SET competitorName=excluded.competitorName, websiteUrl=excluded.websiteUrl, sourcesJson=excluded.sourcesJson, profileJson=excluded.profileJson, sourcesFetchedAt=excluded.sourcesFetchedAt, profileGeneratedAt=excluded.profileGeneratedAt, updatedAt=excluded.updatedAt`)
         .run(accountId, ciKey(competitorName), competitorName, gathered.website || null, JSON.stringify(gathered.sources), JSON.stringify(profile), existing ? (aliasVal(existing, 'battleBriefJson') || null) : null, now, now, null, now);
       return sendJson(res, 200, { ok: true, notes: gathered.notes, profile: ciPublicShape(ciReadRow(accountId, competitorName)) });
+    }
+    if (req.method === 'POST' && parts.length === 4 && parts[0] === 'api' && parts[1] === 'accounts' && parts[3] === 'competitor-placements'){
+      const accountId = decodeURIComponent(parts[2]);
+      if (!requireAccount(req, res, accountId)) return;
+      const account = db.prepare('SELECT * FROM accounts WHERE accountId = ?').get(accountId);
+      if (!account) return sendJson(res, 404, { error: 'account not found' });
+      const body = await readBody(req);
+      const competitorName = String(body.competitorName || '').trim().slice(0, 120);
+      if (!competitorName) return sendJson(res, 400, { error: 'competitorName is required' });
+      const row0 = ciReadRow(accountId, competitorName);
+      let found;
+      try { found = await ciFindPlacements(account, competitorName, body.websiteUrl || (row0 && row0.websiteUrl)); }
+      catch (e){ return sendJson(res, 502, { ok: false, error: 'Placement search failed: ' + String(e && e.message || e).slice(0, 200) }); }
+      const now = new Date().toISOString();
+      db.prepare(`INSERT INTO competitor_profiles (accountId, competitorKey, competitorName, websiteUrl, placementsJson, placementsGeneratedAt, updatedAt)
+        VALUES (?,?,?,?,?,?,?)
+        ON CONFLICT(accountId, competitorKey) DO UPDATE SET placementsJson=excluded.placementsJson, placementsGeneratedAt=excluded.placementsGeneratedAt, updatedAt=excluded.updatedAt`)
+        .run(accountId, ciKey(competitorName), competitorName, (row0 && row0.websiteUrl) || ciPublicUrl(body.websiteUrl) || null, JSON.stringify({ items: found.placements, notes: found.notes }), now, now);
+      return sendJson(res, 200, { ok: true, profile: ciPublicShape(ciReadRow(accountId, competitorName)) });
     }
     if (req.method === 'POST' && parts.length === 4 && parts[0] === 'api' && parts[1] === 'accounts' && parts[3] === 'competitor-battle-brief'){
       const accountId = decodeURIComponent(parts[2]);
