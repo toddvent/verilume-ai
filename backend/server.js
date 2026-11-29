@@ -34365,7 +34365,7 @@ async function ciGatherSources(account, competitorName, websiteUrl){
       ['Answer-engine visibility (AI search)', `A buyer asks an AI search assistant about ${ind}${aud}: "best options", "${competitorName} vs alternatives", and "is ${competitorName} worth it". Which brands do answers name, is ${competitorName} among them, and how is it described (strengths, caveats, price position)? Which pages or sources do those answers lean on? State only what you can see, and say if ${competitorName} is rarely mentioned.`],
       ['Ad libraries and ad examples (web search)', `Is there evidence of ${competitorName}'s current or recent paid ads, for example in the Meta Ad Library, Google Ads Transparency Center, or pages showing its ad creative and offers? Describe the ad themes, offers and formats the pages show, and give the page. Say plainly if the ad libraries cannot be checked from public pages.`]
     ];
-    const reads = await Promise.all(asks.map(async ([label, q]) => { try { return { label, q, r: await aicAsk(provider.key, q) }; } catch (e){ return { label, q, err: e }; } }));
+    const reads = []; for (const [label, q] of asks){ let out = null; for (let tryN = 0; tryN < 4 && !out; tryN++){ try { out = { label, q, r: await aicAsk(provider.key, q) }; } catch (e){ const lim = /HTTP 429|rate limit/i.test(String(e && e.message)); if (!lim || tryN === 3){ out = { label, q, err: e }; break; } await new Promise(r => setTimeout(r, 4000 * (tryN + 1))); } } reads.push(out); }
     reads.forEach(x => {
       if (x.r && x.r.text){
         const cited = (x.r.cited || []).slice(0, 6).map(c => c.url).join('\n');
@@ -34469,11 +34469,11 @@ async function ciFindPlacements(account, competitorName, websiteUrl){
     `Which websites, publications, blogs or media outlets have published sponsored content, advertorials, partner features, or editorial coverage about ${competitorName} in the last 12 months? Give the site and the page URL for each.`,
     `Where is ${competitorName} listed or promoted by partners, affiliates, comparison, directory or review sites, and which video or social channels carry its marketing? Give the site and the page URL for each.`
   ];
-  const reads = await Promise.all(asks.map(async q => { try { return await aicAsk(provider.key, q); } catch (e){ return { err: e }; } }));
+  const reads = []; for (const q of asks){ let out = null; for (let n = 0; n < 4 && !out; n++){ try { out = await aicAsk(provider.key, q); } catch (e){ if (!/HTTP 429|rate limit/i.test(String(e && e.message)) || n === 3){ out = { err: e }; break; } await new Promise(r => setTimeout(r, 4000 * (n + 1))); } } reads.push(out); }
   const notes = []; const cited = new Map(); const blocks = [];
   reads.forEach((r, i) => {
     if (r && r.text){ (r.cited || []).forEach(c => { if (c && c.url) cited.set(c.url, c.title || ''); }); blocks.push(`QUESTION ${i + 1}: ${asks[i]}\nANSWER:\n${String(r.text).slice(0, 5000)}`); }
-    else notes.push('One search step failed (' + String(r && r.err && r.err.message || 'no answer').slice(0, 80) + ').');
+    else { console.log('[placements] search step failed: ' + String(r && r.err && r.err.message || 'no answer').slice(0, 120)); notes.push('Some searches could not be completed this time; run it again shortly for a fuller list.'); }
   });
   if (!blocks.length) return { placements: [], notes };
   const citedList = Array.from(cited.entries()).slice(0, 60).map(([u, t]) => `${u}${t ? ' — ' + t : ''}`).join('\n');
@@ -34593,6 +34593,79 @@ function ciBattleBriefPdf(account, row, logoPng){
       deco += `${NAVY} rg 0 ${H - 28} ${W} 28 re f\n${AMBER} rg 0 ${H - 28} ${W} 1.5 re f\n`;
       deco += `BT /F2 10 Tf 1 g ${M} ${H - 18} Td (Veri) Tj ET\nBT /F2 10 Tf ${AMBER} rg ${M + 18.8} ${H - 18} Td (lume) Tj ET\n`;
       const rt = clean('Battle Brief: ' + row.competitorName + '  |  ' + (account.company || '')); const rtt = rt.length > 70 ? rt.slice(0, 68) + '...' : rt;
+      deco += `BT /F1 8 Tf 0.85 g ${(W - M - rtt.length * 4).toFixed(1)} ${H - 18} Td (${esc(rtt)}) Tj ET\n`;
+    }
+    const body = deco + pg.join('\n') + '\n' + foot; const cs = add(`<< /Length ${Buffer.byteLength(body, 'latin1')} >>\nstream\n${body}\nendstream`);
+    kids.push(add(`<< /Type /Page /Parent ${pagesObj} 0 R /MediaBox [0 0 ${W} ${H}] /Resources << /Font << /F1 ${f1} 0 R /F2 ${f2} 0 R >>${imObj ? ` /XObject << /Im1 ${imObj} 0 R >>` : ''} >> /Contents ${cs} 0 R >>`));
+  });
+  objs[catalog - 1] = Buffer.from(`<< /Type /Catalog /Pages ${pagesObj} 0 R >>`, 'latin1');
+  objs[pagesObj - 1] = Buffer.from(`<< /Type /Pages /Kids [${kids.map(k => k + ' 0 R').join(' ')}] /Count ${kids.length} >>`, 'latin1');
+  const parts = [Buffer.from('%PDF-1.4\n', 'latin1')]; const offs = []; let pos = parts[0].length;
+  objs.forEach((o, i) => { offs.push(pos); const bf = Buffer.concat([Buffer.from(`${i + 1} 0 obj\n`, 'latin1'), o, Buffer.from('\nendobj\n', 'latin1')]); parts.push(bf); pos += bf.length; });
+  let xref = `xref\n0 ${objs.length + 1}\n0000000000 65535 f \n`; offs.forEach(o => { xref += String(o).padStart(10, '0') + ' 00000 n \n'; });
+  parts.push(Buffer.from(xref + `trailer\n<< /Size ${objs.length + 1} /Root ${catalog} 0 R >>\nstartxref\n${pos}\n%%EOF\n`, 'latin1'));
+  return Buffer.concat(parts);
+}
+
+function ciCleanTrendText(s){
+  return String(s == null ? '' : s).replace(/\r/g, '').replace(/\*\*([^*]+)\*\*/g, '$1').replace(/__([^_]+)__/g, '$1').replace(/\*\*/g, '').replace(/(^|\n)\s{0,3}#{1,6}\s*/g, '$1##').replace(/\[\d{1,2}\](\[\d{1,2}\])*/g, '').replace(/[ \t]+([.,;:])/g, '$1').replace(/[ \t]{2,}/g, ' ');
+}
+function ciTrendsPdf(account, opts, logoPng){
+  const W = 612, H = 792, M = 54, CW = W - 2 * M;
+  const map = { '—': '-', '–': '-', '·': '-', '÷': '/', '‘': "'", '’': "'", '“': '"', '”': '"', '…': '...', '•': '-' };
+  const clean = s => String(s == null ? '' : s).replace(/[–—·÷‘’“”…•]/g, ch => map[ch]).replace(/[^\x20-\x7e\xa0-\xff]/g, '?');
+  const esc = s => clean(s).replace(/\\/g, '\\\\').replace(/\(/g, '\\(').replace(/\)/g, '\\)');
+  const NAVY = '0.118 0.153 0.38', AMBER = '0.816 0.541 0.243';
+  const industry = clean(opts.industry || account.industry || 'Industry').trim();
+  const title = (industry.toUpperCase() + ' REVIEW');
+  const updated = clean(opts.updated);
+  const pages = [[]]; let y = H - M;
+  const BAND = 132; y = H - BAND - 30;
+  const newPage = () => { pages.push([]); y = H - 28 - 34; };
+  const wrap = (text, width, size) => { const per = Math.max(8, Math.floor(width / (size * 0.5))); const out = []; String(text == null ? '' : text).split(/\n/).forEach(par => { let cur = ''; clean(par).split(/\s+/).filter(Boolean).forEach(w => { while (w.length > per){ if (cur){ out.push(cur); cur = ''; } out.push(w.slice(0, per)); w = w.slice(per); } if ((cur + ' ' + w).trim().length > per){ out.push(cur); cur = w; } else cur = (cur + ' ' + w).trim(); }); if (cur) out.push(cur); }); return out; };
+  const para = (text, size, bold, indent, gapAfter, gray, bullet) => { const lines = wrap(text, CW - (indent || 0) - (bullet ? 10 : 0), size); lines.forEach((l, i) => { if (y < M + size + 30) newPage(); const x = M + (indent || 0) + (bullet ? 10 : 0); if (bullet && i === 0) pages[pages.length - 1].push(`${AMBER} rg ${(M + (indent || 0) + 2).toFixed(1)} ${(y + size * 0.3).toFixed(1)} 3 3 re f`); pages[pages.length - 1].push(`BT /${bold ? 'F2' : 'F1'} ${size} Tf ${gray === 2 ? NAVY + ' rg' : (gray ? '0.43 g' : '0.11 g')} ${x.toFixed(1)} ${y.toFixed(1)} Td (${esc(l)}) Tj ET`); y -= size * 1.4; }); y -= (gapAfter || 0); };
+  const head = t => { y -= 8; if (y < M + 80) newPage(); para(t, 12, true, 0, 4, 2); };
+  const text = ciCleanTrendText(opts.text);
+  const lines = text.split('\n'); const sources = []; let inSrc = false, first = true;
+  lines.forEach(raw => {
+    const ln = raw.trim(); if (!ln) return;
+    if (first){ first = false; if (/industry trends/i.test(ln) && !ln.startsWith('##')) return; }
+    if (/^(##)?\s*sources:?$/i.test(ln)){ inSrc = true; return; }
+    if (inSrc){ const m = /(https?:\/\/\S+)/.exec(ln); if (m) sources.push(m[1]); return; }
+    if (ln.startsWith('##')) return head(ln.replace(/^#+\s*/, ''));
+    if (/^[-*•]\s+/.test(ln)) return para(ln.replace(/^[-*•]\s+/, ''), 10, false, 4, 3, false, true);
+    const n = /^(\d{1,2})[.)]\s+(.*)$/.exec(ln); if (n) return para(n[1] + '. ' + n[2], 10, false, 4, 3);
+    para(ln, 10, false, 0, 6);
+  });
+  if (sources.length){ head('Sources'); sources.forEach((u, i) => para((i + 1) + '. ' + u, 8, false, 4, 1, true)); }
+  head('Notices');
+  const notice = [
+    'This review is research support compiled from publicly available sources and AI-assisted analysis. It is not legal, financial, investment or professional advice, and figures marked as forecasts are projections, not reported results.',
+    'Information is provided as is, without warranty of accuracy, completeness or fitness for a particular purpose. Verify material facts against the cited sources before relying on them.',
+    'Third-party names, marks and content referenced here belong to their respective owners and are cited for identification and commentary only. Verilume is not affiliated with or endorsed by them.',
+    'Copyright ' + new Date().getFullYear() + ' Verilume. All rights reserved. Prepared for ' + clean(account.company || 'the client') + ' for internal planning use. Do not reproduce or redistribute without permission.'
+  ];
+  notice.forEach(n => para(n, 8, false, 0, 4, true));
+  const img = logoPng ? ciPngToRgb(logoPng) : null;
+  const objs = []; const add = s => { objs.push(Buffer.isBuffer(s) ? s : Buffer.from(s, 'latin1')); return objs.length; };
+  const catalog = add(''); const pagesObj = add(''); const f1 = add('<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>'); const f2 = add('<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>');
+  const imObj = img ? add(Buffer.concat([Buffer.from(`<< /Type /XObject /Subtype /Image /Width ${img.w} /Height ${img.h} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /FlateDecode /Length ${img.data.length} >>\nstream\n`, 'latin1'), img.data, Buffer.from('\nendstream', 'latin1')])) : 0;
+  const kids = [];
+  pages.forEach((pg, i) => {
+    const pgTxt = 'Page ' + (i + 1) + ' of ' + pages.length;
+    const foot = `0.85 G 0.5 w ${M} 46 m ${W - M} 46 l S\nBT /F1 7.5 Tf 0.43 g ${M} 32 Td (${esc('Copyright ' + new Date().getFullYear() + ' Verilume. Confidential. Research support, not professional advice.')}) Tj ET\nBT /F1 8 Tf 0.43 g ${(W - M - pgTxt.length * 4).toFixed(1)} 32 Td (${esc(pgTxt)}) Tj ET`;
+    let deco = '';
+    if (i === 0){
+      deco += `${NAVY} rg 0 ${H - BAND} ${W} ${BAND} re f\n${AMBER} rg 0 ${H - BAND} ${W} 3 re f\n`;
+      if (img){ const sc = Math.min(130 / img.w, 38 / img.h); const iw = img.w * sc, ih = img.h * sc; const px = M, py = H - 20 - ih - 14; deco += `1 g ${px} ${py.toFixed(1)} ${(iw + 20).toFixed(1)} ${(ih + 14).toFixed(1)} re f\nq ${iw.toFixed(1)} 0 0 ${ih.toFixed(1)} ${px + 10} ${(py + 7).toFixed(1)} cm /Im1 Do Q\n`; }
+      else deco += `BT /F2 15 Tf 1 g ${M} ${H - 40} Td (Veri) Tj ET\nBT /F2 15 Tf ${AMBER} rg ${M + 28} ${H - 40} Td (lume.ai) Tj ET\n`;
+      const sz = title.length > 34 ? 18 : (title.length > 24 ? 22 : 26);
+      deco += `BT /F2 ${sz} Tf 1 g ${M} ${H - 98} Td (${esc(title.slice(0, 60))}) Tj ET\n`;
+      deco += `BT /F1 10 Tf 0.85 g ${M} ${H - 120} Td (${esc('Last updated ' + updated)}) Tj ET\n`;
+    } else {
+      deco += `${NAVY} rg 0 ${H - 28} ${W} 28 re f\n${AMBER} rg 0 ${H - 28} ${W} 1.5 re f\n`;
+      deco += `BT /F2 10 Tf 1 g ${M} ${H - 18} Td (Veri) Tj ET\nBT /F2 10 Tf ${AMBER} rg ${M + 18.8} ${H - 18} Td (lume.ai) Tj ET\n`;
+      const rt = clean(title + '  |  Last updated ' + updated); const rtt = rt.length > 70 ? rt.slice(0, 68) + '...' : rt;
       deco += `BT /F1 8 Tf 0.85 g ${(W - M - rtt.length * 4).toFixed(1)} ${H - 18} Td (${esc(rtt)}) Tj ET\n`;
     }
     const body = deco + pg.join('\n') + '\n' + foot; const cs = add(`<< /Length ${Buffer.byteLength(body, 'latin1')} >>\nstream\n${body}\nendstream`);
@@ -42418,7 +42491,7 @@ Submit your response via the campaign_intake_turn tool.`;
       let gathered, profile;
       try {
         gathered = await ciGatherSources(account, competitorName, body.websiteUrl);
-        if (!gathered.sources.length) return sendJson(res, 200, { ok: false, error: 'No public sources could be read for ' + competitorName + '.', notes: gathered.notes });
+        if (!gathered.sources.length) return sendJson(res, 200, { ok: false, error: 'No public sources could be read for ' + competitorName + '. Check the website address and try again.', notes: [] });
         profile = await ciBuildProfile(account, competitorName, gathered);
       } catch (e){ return sendJson(res, 502, { ok: false, error: 'Profile research failed: ' + String(e && e.message || e).slice(0, 200) }); }
       const now = new Date().toISOString();
@@ -42427,7 +42500,9 @@ Submit your response via the campaign_intake_turn tool.`;
         VALUES (?,?,?,?,?,?,?,?,?,?,?)
         ON CONFLICT(accountId, competitorKey) DO UPDATE SET competitorName=excluded.competitorName, websiteUrl=excluded.websiteUrl, sourcesJson=excluded.sourcesJson, profileJson=excluded.profileJson, sourcesFetchedAt=excluded.sourcesFetchedAt, profileGeneratedAt=excluded.profileGeneratedAt, updatedAt=excluded.updatedAt`)
         .run(accountId, ciKey(competitorName), competitorName, gathered.website || null, JSON.stringify(gathered.sources), JSON.stringify(profile), existing ? (aliasVal(existing, 'battleBriefJson') || null) : null, now, now, null, now);
-      return sendJson(res, 200, { ok: true, notes: gathered.notes, profile: ciPublicShape(ciReadRow(accountId, competitorName)) });
+      if (gathered.notes && gathered.notes.length) console.log('[competitor-profile] ' + competitorName + ' research notes: ' + gathered.notes.join(' | '));
+      const incomplete = (gathered.notes || []).some(n => /web search step failed/i.test(n));
+      return sendJson(res, 200, { ok: true, notes: incomplete ? ['Some web research could not be completed this time. Run the research again in a few minutes to fill the gaps.'] : [], profile: ciPublicShape(ciReadRow(accountId, competitorName)) });
     }
     if (req.method === 'POST' && parts.length === 4 && parts[0] === 'api' && parts[1] === 'accounts' && parts[3] === 'competitor-site-info'){
       const accountId = decodeURIComponent(parts[2]);
@@ -42522,6 +42597,22 @@ Submit your response via the campaign_intake_turn tool.`;
       const recent = [];
       rows.forEach(r => { const p = ciReadRow(accountId, aliasVal(r, 'competitorName')); if (p && p.profile && Array.isArray(p.profile.recentActivity)) p.profile.recentActivity.slice(0, 2).forEach(a => recent.push(p.competitorName + ': ' + a.item)); });
       return sendJson(res, 200, { ok: true, text, cited, competitorMoves: recent, provider: provider.key });
+    }
+
+    if (req.method === 'POST' && parts.length === 4 && parts[0] === 'api' && parts[1] === 'accounts' && parts[3] === 'industry-trends-pdf'){
+      const accountId = decodeURIComponent(parts[2]);
+      if (!requireAccount(req, res, accountId)) return;
+      const account = db.prepare('SELECT * FROM accounts WHERE accountId = ?').get(accountId);
+      if (!account) return sendJson(res, 404, { error: 'account not found' });
+      const body = await readBody(req);
+      const text = String(body.text || '').slice(0, 60000);
+      if (text.trim().length < 40) return sendJson(res, 400, { error: 'There is no Industry Trends text to export yet.' });
+      let logo = null; try { const m = /^data:image\/png;base64,([A-Za-z0-9+\/=]+)$/.exec(String(body.logoPng || '')); if (m && m[1].length < 1500000) logo = Buffer.from(m[1], 'base64'); } catch (e){}
+      const d = body.updated && !isNaN(new Date(body.updated)) ? new Date(body.updated) : new Date();
+      let pdf; try { pdf = ciTrendsPdf(account, { industry: String(body.industry || account.industry || '').slice(0, 80), updated: d.toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' }), text }, logo); } catch (e){ return sendJson(res, 500, { error: 'Could not build the PDF.' }); }
+      const slug = String(body.industry || account.industry || 'industry').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40) || 'industry';
+      res.writeHead(200, { 'Content-Type': 'application/pdf', 'Content-Disposition': `attachment; filename="${slug}-review.pdf"` });
+      return res.end(pdf);
     }
 
     // POST /api/accounts/:id/competitor-intelligence — 2026-09-13, per
