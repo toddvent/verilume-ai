@@ -97,6 +97,11 @@
   .fl-note{font-size:13.5px;color:var(--muted);padding-bottom:10px;}
   .fl-note strong{color:var(--ink);}
   @media (max-width:760px){ .form-row{grid-template-columns:1fr;} main{padding:16px;} header.bar .util,header.bar .main{padding-left:16px;padding-right:16px;} header.bar .main img{height:56px;} header.bar button{padding:8px 12px;font-size:11px;letter-spacing:0.06em;white-space:nowrap;} header.bar .util{flex-wrap:wrap;} }
+.bp-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px 16px}.bp-wide{grid-column:1/-1}.bp-grid .field{margin:0}
+.bp-checks{display:flex;flex-wrap:wrap;gap:8px 22px}.bp-checks label{display:flex;gap:8px;align-items:center;font-size:.9375rem}
+.bp-logo{display:flex;gap:18px;align-items:center;flex-wrap:wrap}.bp-logobox{width:220px;height:90px;border:1px dashed var(--line);border-radius:12px;display:flex;align-items:center;justify-content:center;color:#59607f;font-size:.8125rem;background:#fff}.bp-logobox img{max-width:200px;max-height:70px}
+.bp-saved{font-size:.75rem;margin-top:3px}
+@media(max-width:700px){.bp-grid{grid-template-columns:minmax(0,1fr)}}
 </style>
 </head>
 <body>
@@ -184,6 +189,7 @@
       <button class="tab" id="tabPcr" onclick="showTab('pcr')">Partner requests</button>
       <button class="tab" id="tabLog" onclick="showTab('log')">Access log</button>
       <button class="tab" id="tabDocs" onclick="showTab('docs')">Library</button>
+      <button class="tab hidden" id="tabBilling" onclick="showTab('billing')">Billing profile</button>
       <button class="tab hidden" id="tabTeam" onclick="showTab('team')">Team</button>
     </div>
 
@@ -233,6 +239,87 @@
     <div class="panel hidden" id="panePcr">
       <h2>Partner capability requests</h2>
       <div id="pcrBody"></div>
+    </div>
+
+    <div id="paneBilling" class="hidden">
+      <div class="panel">
+        <h2>Billing profile</h2>
+        <p class="muted" style="margin:0 0 6px">The business details, payment options and bank instructions that print on every invoice you issue. Only the Owner and Admins can see or change this page.</p>
+        <div class="note" id="bpKeyNote"></div>
+      </div>
+      <div class="panel">
+        <h2>Business</h2>
+        <div class="bp-grid">
+          <div class="field"><label for="bp_legalName">Legal business name</label><input type="text" id="bp_legalName" maxlength="120"><div class="err" id="bpe_legalName"></div></div>
+          <div class="field"><label for="bp_tradeName">Trade name (optional)</label><input type="text" id="bp_tradeName" maxlength="120"></div>
+          <div class="field"><label for="bp_ein">EIN</label><input type="text" id="bp_ein" inputmode="numeric" maxlength="10" placeholder="12-3456789"><div class="err" id="bpe_ein"></div></div>
+          <div class="field"><label for="bp_invoicePrefix">Invoice prefix</label><input type="text" id="bp_invoicePrefix" maxlength="10" placeholder="INV"><div class="err" id="bpe_invoicePrefix"></div></div>
+          <div class="field bp-wide"><label for="bp_line1">Address line 1</label><input type="text" id="bp_line1" maxlength="120"></div>
+          <div class="field bp-wide"><label for="bp_line2">Address line 2</label><input type="text" id="bp_line2" maxlength="120"></div>
+          <div class="field"><label for="bp_city">City</label><input type="text" id="bp_city" maxlength="80"></div>
+          <div class="field"><label for="bp_state">State</label><input type="text" id="bp_state" maxlength="40" placeholder="FL"><div class="err" id="bpe_state"></div></div>
+          <div class="field"><label for="bp_postal">ZIP or postal code</label><input type="text" id="bp_postal" maxlength="16"><div class="err" id="bpe_postal"></div></div>
+          <div class="field"><label for="bp_country">Country</label><input type="text" id="bp_country" maxlength="2" placeholder="US"><div class="err" id="bpe_country"></div></div>
+          <div class="field"><label for="bp_phone">Phone</label><input type="tel" id="bp_phone" maxlength="30"></div>
+          <div class="field"><label for="bp_email">Billing email</label><input type="email" id="bp_email" maxlength="120"><div class="err" id="bpe_email"></div></div>
+          <div class="field bp-wide"><label for="bp_website">Website</label><input type="text" id="bp_website" maxlength="160"><div class="err" id="bpe_website"></div></div>
+        </div>
+      </div>
+      <div class="panel">
+        <h2>Logo</h2>
+        <div class="bp-logo"><div id="bpLogoBox" class="bp-logobox">No logo</div>
+          <div><input type="file" id="bpLogoFile" accept="image/png,image/jpeg,image/svg+xml" onchange="bpLogoPicked(event)" style="display:none">
+            <button class="btn small ghost" onclick="$('bpLogoFile').click()">Upload a logo</button>
+            <button class="btn small ghost" onclick="bpUseDefaultLogo()">Use the Verilume logo</button>
+            <button class="btn small ghost" onclick="bpClearLogo()">Remove</button>
+            <div class="muted" style="font-size:.8125rem;margin-top:6px">PNG, JPG or SVG, under 250 KB. A wide logo on a transparent or white background prints best.</div>
+            <div class="err" id="bpe_logoDataUrl"></div></div></div>
+      </div>
+      <div class="panel">
+        <h2>Payment options</h2>
+        <div class="bp-checks">
+          <label><input type="checkbox" id="bp_m_ach"> ACH bank transfer</label>
+          <label><input type="checkbox" id="bp_m_wire"> Wire transfer</label>
+          <label><input type="checkbox" id="bp_m_check"> Check</label>
+          <label><input type="checkbox" id="bp_m_card"> Card through a payment link</label>
+        </div>
+        <div class="bp-grid" style="margin-top:12px">
+          <div class="field"><label for="bp_paymentTerms">Payment terms</label><input type="text" id="bp_paymentTerms" maxlength="40" placeholder="Net 30"></div>
+          <div class="field"><label for="bp_paymentLinkUrl">Card payment link (https)</label><input type="text" id="bp_paymentLinkUrl" maxlength="300"><div class="err" id="bpe_paymentLinkUrl"></div></div>
+          <div class="field bp-wide"><label for="bp_lateFeeNote">Late payment note</label><input type="text" id="bp_lateFeeNote" maxlength="300"></div>
+          <div class="field bp-wide"><label for="bp_footerNote">Invoice footer note</label><input type="text" id="bp_footerNote" maxlength="400" placeholder="Thank you for your business."></div>
+        </div>
+        <div class="bp-checks"><label><input type="checkbox" id="bp_w9OnRequest"> Say that a Form W-9 is available on request</label></div>
+      </div>
+      <div class="panel">
+        <h2>ACH and bank details</h2>
+        <p class="muted" style="margin:0 0 10px">Bank numbers are encrypted on the server and shown here only as the last 4 digits. To change one, type the new number.</p>
+        <div class="bp-grid">
+          <div class="field"><label for="bp_bankName">Bank name</label><input type="text" id="bp_bankName" maxlength="120"><div class="err" id="bpe_bankName"></div></div>
+          <div class="field"><label for="bp_accountHolder">Name on the account</label><input type="text" id="bp_accountHolder" maxlength="120"><div class="err" id="bpe_accountHolder"></div></div>
+          <div class="field"><label for="bp_accountType">Account type</label><select id="bp_accountType"><option value="">Choose</option><option value="checking">Checking</option><option value="savings">Savings</option></select><div class="err" id="bpe_accountType"></div></div>
+          <div class="field"><label for="bp_routingNumber">Routing number (ABA)</label><input type="password" id="bp_routingNumber" inputmode="numeric" maxlength="11" autocomplete="off"><div class="muted bp-saved" id="bpSavedRouting"></div><div class="err" id="bpe_routingNumber"></div></div>
+          <div class="field"><label for="bp_accountNumber">Account number</label><input type="password" id="bp_accountNumber" inputmode="numeric" maxlength="20" autocomplete="off"><div class="muted bp-saved" id="bpSavedAccount"></div><div class="err" id="bpe_accountNumber"></div></div>
+          <div class="field"><label for="bp_accountNumberConfirm">Confirm account number</label><input type="password" id="bp_accountNumberConfirm" inputmode="numeric" maxlength="20" autocomplete="off"><div class="err" id="bpe_accountNumberConfirm"></div></div>
+          <div class="field"><label for="bp_swift">SWIFT/BIC (international wires)</label><input type="text" id="bp_swift" maxlength="11"><div class="err" id="bpe_swift"></div></div>
+          <div class="field bp-wide"><label for="bp_wireInstructions">Wire instructions</label><input type="text" id="bp_wireInstructions" maxlength="400"></div>
+          <div class="field"><label for="bp_checkPayableTo">Make checks payable to</label><input type="text" id="bp_checkPayableTo" maxlength="120"></div>
+          <div class="field"><label for="bp_checkMailTo">Mail checks to</label><input type="text" id="bp_checkMailTo" maxlength="300"></div>
+        </div>
+        <div class="bp-checks"><label><input type="checkbox" id="bp_showBankOnInvoice"> Print the full routing and account number on invoices</label></div>
+        <div class="note" style="margin-top:8px">Bank details on an invoice are a common target for payment fraud. If anyone ever asks you to change them by email, confirm by phone first.</div>
+      </div>
+      <div class="panel">
+        <button class="btn" id="bpSave" onclick="bpSave()">Save billing profile</button>
+        <button class="btn ghost" onclick="bpPreview()">Preview invoice</button>
+        <button class="btn small ghost" id="bpClearBank" onclick="bpClearBankNow()">Remove saved bank numbers</button>
+        <div class="note" id="bpMsg"></div><div class="err" id="bpErr"></div>
+        <div class="muted" id="bpMeta" style="font-size:.8125rem;margin-top:6px"></div>
+      </div>
+      <div class="panel hidden" id="bpPreviewPanel">
+        <div class="lib-bar"><strong>Invoice preview</strong><span style="flex:1"></span><button class="btn small ghost" onclick="bpPrint()">Print or save as PDF</button></div>
+        <iframe id="bpFrame" title="Invoice preview" sandbox="allow-modals allow-same-origin" style="width:100%;border:1px solid var(--line);border-radius:18px;height:760px;background:#fff"></iframe>
+      </div>
     </div>
 
     <div id="paneTeam" class="hidden">
@@ -364,6 +451,7 @@ function enterConsole(){
   $('whoName').textContent = me.name; $('whoRole').textContent = ROLE_LABEL[me.role] || me.role;
   const manage = me.role === 'owner' || me.role === 'admin';
   $('tabTeam').classList.toggle('hidden', !manage);
+  $('tabBilling').classList.toggle('hidden', !manage);
   ['tabOpsAccounts','tabOpsHealth','tabOpsReview','tabOpsTools'].forEach(id => $(id).classList.toggle('hidden', me.role === 'readonly'));
   const roles = me.role === 'owner' ? ['owner','admin','support','readonly'] : ['support','readonly'];
   $('nuRole').innerHTML = roles.map(r => `<option value="${r}">${ROLE_LABEL[r]}</option>`).join('');
@@ -484,19 +572,84 @@ function libHook(fr){
   });
 }
 async function libWhenReady(id){ for (let i = 0; i < 40 && !libDocs; i++) await new Promise(r => setTimeout(r, 150)); if (libDocs) openLib(id); }
+
+// ---- Billing profile (Owner and Admin) ----
+let bpLogo = '', bpState = null;
+const BP_FIELDS = ['legalName','tradeName','ein','invoicePrefix','line1','line2','city','state','postal','country','phone','email','website','paymentTerms','paymentLinkUrl','lateFeeNote','footerNote','bankName','accountHolder','accountType','swift','wireInstructions','checkPayableTo','checkMailTo'];
+function bpSetLogo(u){ bpLogo = u || ''; $('bpLogoBox').innerHTML = bpLogo ? '<img alt="Logo" src="' + bpLogo + '">' : 'No logo'; }
+function bpLogoPicked(ev){
+  const f = ev.target.files && ev.target.files[0]; if (!f) return; $('bpe_logoDataUrl').textContent = '';
+  if (!/^image\/(png|jpeg|svg\+xml)$/.test(f.type)){ $('bpe_logoDataUrl').textContent = 'Use a PNG, JPG or SVG image.'; return; }
+  if (f.size > 250000){ $('bpe_logoDataUrl').textContent = 'That image is over 250 KB. Use a smaller one.'; return; }
+  const r = new FileReader(); r.onload = () => bpSetLogo(String(r.result)); r.readAsDataURL(f);
+}
+async function bpUseDefaultLogo(){
+  $('bpe_logoDataUrl').textContent = '';
+  try { const b = await (await fetch('/brand/verilume-logo.png')).blob(); if (b.size > 250000) throw new Error('big'); const r = new FileReader(); r.onload = () => bpSetLogo(String(r.result)); r.readAsDataURL(b); }
+  catch (e){ $('bpe_logoDataUrl').textContent = 'Could not load the Verilume logo. Upload one instead.'; }
+}
+function bpClearLogo(){ bpSetLogo(''); }
+function bpFill(d){
+  bpState = d; const p = d.profile || {};
+  BP_FIELDS.forEach(k => { const el = $('bp_' + k); if (el) el.value = p[k] || ''; });
+  if (!$('bp_country').value) $('bp_country').value = 'US';
+  ['ach','wire','check','card'].forEach(m => { $('bp_m_' + m).checked = (p.acceptedMethods || []).indexOf(m) >= 0; });
+  $('bp_showBankOnInvoice').checked = p.showBankOnInvoice !== false; $('bp_w9OnRequest').checked = !!p.w9OnRequest;
+  bpSetLogo(p.logoDataUrl || '');
+  ['routingNumber','accountNumber','accountNumberConfirm'].forEach(k => { $('bp_' + k).value = ''; });
+  const b = d.bank || {};
+  $('bpSavedRouting').textContent = b.hasRouting ? 'Saved: ' + b.routingMasked + '. Type a new number to replace it.' : '';
+  $('bpSavedAccount').textContent = b.hasAccount ? 'Saved: ' + b.accountMasked + '. Type a new number to replace it.' : '';
+  $('bpClearBank').classList.toggle('hidden', !(b.hasRouting || b.hasAccount));
+  $('bpKeyNote').textContent = d.encryptionReady ? '' : 'Bank numbers cannot be saved yet. Set BILLING_ENCRYPTION_KEY on the server first. Everything else on this page can be saved.';
+  $('bpMeta').textContent = d.updatedAt ? 'Last saved ' + new Date(d.updatedAt).toLocaleString() + (d.updatedBy ? ' by ' + d.updatedBy : '') : 'Not saved yet.';
+}
+async function bpLoad(){
+  $('bpErr').textContent = ''; $('bpMsg').textContent = '';
+  const r = await api('GET', 'billing-profile');
+  if (!r.ok){ $('bpErr').textContent = r.data.error || 'Could not load the billing profile.'; return; }
+  bpFill(r.data);
+}
+function bpCollect(extra){
+  const o = { acceptedMethods: ['ach','wire','check','card'].filter(m => $('bp_m_' + m).checked), showBankOnInvoice: $('bp_showBankOnInvoice').checked, w9OnRequest: $('bp_w9OnRequest').checked, logoDataUrl: bpLogo };
+  BP_FIELDS.forEach(k => { o[k] = $('bp_' + k).value; });
+  ['routingNumber','accountNumber','accountNumberConfirm'].forEach(k => { o[k] = $('bp_' + k).value; });
+  return Object.assign(o, extra || {});
+}
+function bpShowErrors(errs){ document.querySelectorAll('[id^="bpe_"]').forEach(e => { e.textContent = ''; }); Object.keys(errs || {}).forEach(k => { const e = $('bpe_' + k); if (e) e.textContent = errs[k]; }); const first = Object.keys(errs || {})[0]; if (first){ const el = $('bp_' + first); if (el && el.scrollIntoView) el.scrollIntoView({ block: 'center' }); } }
+async function bpSave(extra){
+  $('bpErr').textContent = ''; $('bpMsg').textContent = ''; bpShowErrors({});
+  $('bpSave').disabled = true;
+  try {
+    const r = await api('PUT', 'billing-profile', bpCollect(extra));
+    if (!r.ok){ bpShowErrors(r.data.errors); $('bpErr').textContent = r.data.error || 'Could not save.'; return false; }
+    bpFill(r.data); $('bpMsg').textContent = 'Saved.'; return true;
+  } catch (e){ $('bpErr').textContent = 'Could not reach the server.'; return false; }
+  finally { $('bpSave').disabled = false; }
+}
+async function bpClearBankNow(){ if (!confirm('Remove the saved routing and account numbers? Invoices will no longer show them until you add them again.')) return; await bpSave({ clearBank: true, routingNumber: '', accountNumber: '', accountNumberConfirm: '' }); }
+async function bpPreview(){
+  $('bpErr').textContent = '';
+  if (!(await bpSave())) return;
+  const r = await api('POST', 'billing-profile/preview', {});
+  if (!r.ok){ $('bpErr').textContent = r.data.error || 'Could not build the preview.'; return; }
+  $('bpPreviewPanel').classList.remove('hidden'); $('bpFrame').srcdoc = r.data.html; $('bpPreviewPanel').scrollIntoView({ behavior: 'smooth' });
+}
+function bpPrint(){ try { $('bpFrame').contentWindow.focus(); $('bpFrame').contentWindow.print(); } catch (e){} }
 function libBack(){ $('libMiss').textContent = ''; $('libReader').classList.add('hidden'); $('libList').classList.remove('hidden'); $('libFrame').srcdoc = ''; }
 function libPrint(){ try { $('libFrame').contentWindow.focus(); $('libFrame').contentWindow.print(); } catch (e){} }
 function renderDocs(){ loadLibrary(); }
 function showTab(t){
   const isOps = t.indexOf('ops-') === 0;
-  const map = { clients: 'paneClients', log: 'paneLog', pcr: 'panePcr', team: 'paneTeam', docs: 'paneDocs' };
+  const map = { clients: 'paneClients', log: 'paneLog', pcr: 'panePcr', team: 'paneTeam', docs: 'paneDocs', billing: 'paneBilling' };
   Object.keys(map).forEach(x => $(map[x]).classList.toggle('hidden', x !== t));
   $('paneOps').classList.toggle('hidden', !isOps);
-  const tabs = { clients: 'tabClients', log: 'tabLog', pcr: 'tabPcr', team: 'tabTeam', docs: 'tabDocs', 'ops-accounts': 'tabOpsAccounts', 'ops-health': 'tabOpsHealth', 'ops-review': 'tabOpsReview', 'ops-tools': 'tabOpsTools' };
+  const tabs = { clients: 'tabClients', log: 'tabLog', pcr: 'tabPcr', team: 'tabTeam', billing: 'tabBilling', docs: 'tabDocs', 'ops-accounts': 'tabOpsAccounts', 'ops-health': 'tabOpsHealth', 'ops-review': 'tabOpsReview', 'ops-tools': 'tabOpsTools' };
   Object.keys(tabs).forEach(x => $(tabs[x]).classList.toggle('on', x === t));
   if (t === 'log') loadLog();
   if (t === 'pcr') loadPcr();
   if (t === 'team') loadTeam();
+  if (t === 'billing') bpLoad();
   if (t === 'docs') renderDocs();
   if (isOps) { opsGroup = t.slice(4); loadOps(); }
 }
