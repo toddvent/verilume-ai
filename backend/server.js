@@ -26437,13 +26437,21 @@ async function sendSmsMessage(phone, body){
 // to this server at all, it's SMS'd directly to the phone by Twilio.
 async function sendVerificationCode(phone){
   if (TWILIO_CONFIGURED){
-    const resp = await fetch(`https://verify.twilio.com/v2/Services/${encodeURIComponent(TWILIO_VERIFY_SERVICE_SID)}/Verifications`, {
+    const post = (withName) => fetch(`https://verify.twilio.com/v2/Services/${encodeURIComponent(TWILIO_VERIFY_SERVICE_SID)}/Verifications`, {
       method: 'POST',
       headers: { 'Authorization': twilioAuthHeader(), 'Content-Type': 'application/x-www-form-urlencoded' },
-      body: new URLSearchParams(Object.assign({ To: toE164(phone) || phone, Channel: 'sms' }, TWILIO_VERIFY_FRIENDLY_NAME ? { CustomFriendlyName: TWILIO_VERIFY_FRIENDLY_NAME } : {}))
+      body: new URLSearchParams(Object.assign({ To: toE164(phone) || phone, Channel: 'sms' }, withName ? { CustomFriendlyName: TWILIO_VERIFY_FRIENDLY_NAME } : {}))
     });
-    const data = await resp.json().catch(() => ({}));
-    if (!resp.ok) throw new Error((data && data.message) || `Twilio Verify responded ${resp.status}`);
+    let resp = await post(!!TWILIO_VERIFY_FRIENDLY_NAME);
+    let data = await resp.json().catch(() => ({}));
+    // Twilio only allows a per-request friendly name on accounts where it is enabled. If it is refused,
+    // send again without it: the service's own name (set in the Twilio console) is used instead.
+    if (!resp.ok && TWILIO_VERIFY_FRIENDLY_NAME && /friendly name/i.test((data && data.message) || '')){
+      console.warn('sendVerificationCode: Twilio refused CustomFriendlyName; retrying without it. Remove TWILIO_VERIFY_FRIENDLY_NAME from the host settings.');
+      resp = await post(false);
+      data = await resp.json().catch(() => ({}));
+    }
+    if (!resp.ok){ const err = new Error((data && data.message) || `Twilio Verify responded ${resp.status}`); err.twilioCode = (data && data.code) || null; err.httpStatus = resp.status; throw err; }
     return { provider: 'twilio' };
   }
   const code = String(crypto.randomInt(100000, 999999));
@@ -36585,13 +36593,25 @@ async function handleRequestInner(req, res) {
 
       let sendResult;
       // Email by default; text only for members who switched it on and have a phone on file.
-      const channel = (member.phone && Number(member.mfasms) === 1) ? 'sms' : 'email';
-      const target = channel === 'sms' ? member.phone : member.email;
+      let channel = (member.phone && Number(member.mfasms) === 1) ? 'sms' : 'email';
+      let target = channel === 'sms' ? member.phone : member.email;
+      let smsFellBack = false;
       try {
         sendResult = await sendLoginMfaCode(member, channel);
       } catch (e){
-        console.warn('login-user: sendLoginMfaCode failed', e.message);
-        return sendJson(res, 502, { error: 'Could not send a verification code right now — try again shortly.' });
+        console.warn('login-user: sendLoginMfaCode failed (' + channel + ') twilioCode=' + (e.twilioCode || 'n/a') + ' http=' + (e.httpStatus || 'n/a') + ' — ' + e.message);
+        // A failed text should not lock the person out: fall back to emailing the code.
+        if (channel === 'sms' && member.email){
+          try {
+            sendResult = await sendLoginMfaCode(member, 'email');
+            channel = 'email'; target = member.email; smsFellBack = true;
+          } catch (e2){
+            console.warn('login-user: email fallback failed —', e2.message);
+          }
+        }
+        if (!sendResult){
+          return sendJson(res, 502, { error: 'Could not send a verification code right now — try again shortly.' + (e.twilioCode ? ' (Text service code ' + e.twilioCode + ')' : '') });
+        }
       }
       // Wave 1.2 — never hand a sign-in code back in the reply on the live
       // host. 'interim' means the real sender (Postmark/Twilio) did not
@@ -36622,6 +36642,7 @@ async function handleRequestInner(req, res) {
         provider: sendResult.provider,
         canSms: !!member.phone
       };
+      if (smsFellBack) response.notice = 'We could not text your code, so we emailed it instead.';
       if (sendResult.provider === 'interim') response.interimCode = sendResult.code;
       return sendJson(res, 200, response);
     }
