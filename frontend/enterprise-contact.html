@@ -68,6 +68,11 @@ input[aria-invalid=true],select[aria-invalid=true]{border-color:var(--err)}
 .done h2{font-size:1.9rem;margin-bottom:12px;color:#fff}
 .done p{color:rgba(255,255,255,.88);margin:0 0 10px}
 .done a{color:var(--gold);font-weight:600}
+.done-logo{display:block;width:200px;max-width:60%;height:auto;margin:0 0 24px;background:#fff;border-radius:14px;padding:14px}
+.done-tools{list-style:none;padding:0;margin:18px 0;display:grid;gap:8px}
+.done-tools li{padding-left:24px;position:relative;color:rgba(255,255,255,.92)}
+.done-tools li::before{content:"";position:absolute;left:0;top:.6em;width:12px;height:2px;background:var(--gold)}
+.done-call{margin-top:6px}
 @media(max-width:560px){.ticks span:nth-child(3){display:none}}
 @media(max-width:860px){.ec-grid{grid-template-columns:1fr;gap:32px}.row{grid-template-columns:1fr}form.card{padding:22px}}
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}
@@ -139,16 +144,16 @@ input[aria-invalid=true],select[aria-invalid=true]{border-color:var(--err)}
           <select id="footprint" name="footprint" required><option value="">Choose one</option><option>Local</option><option>National</option><option>Franchise</option></select>
         </div>
         <div class="field">
-          <span class="lab" id="budLab">Estimated marketing budget <span class="req">*</span></span>
+          <span class="lab" id="budLab">Your Annual Marketing Budget <span class="req">*</span></span>
+          <span class="hint">Helps us recommend the best solution for you</span>
           <div class="bud" role="group" aria-labelledby="budLab">
             <div class="bud-read" id="budRead" aria-live="polite">Drag to set your range</div>
             <div class="track"><div class="rail"></div><div class="fill" id="fill"></div>
-              <input type="range" id="bLo" min="0" max="11" step="1" value="3" aria-label="Lowest estimated marketing budget">
-              <input type="range" id="bHi" min="0" max="11" step="1" value="8" aria-label="Highest estimated marketing budget">
+              <input type="range" id="bLo" min="0" max="11" step="1" value="3" aria-label="Lowest annual marketing budget">
+              <input type="range" id="bHi" min="0" max="11" step="1" value="8" aria-label="Highest annual marketing budget">
             </div>
             <div class="ticks"><span style="left:0">$1M</span><span style="left:45.45%">$10M</span><span style="left:81.8%">$50M</span><span style="left:100%">$100M+</span></div>
           </div>
-          <span class="hint">Your best estimate of total annual marketing spend. It only helps us size the package.</span>
         </div>
         <button class="go" id="go" type="submit">Contact us</button>
         <div class="msg" id="msg" role="status" aria-live="polite"></div>
@@ -193,7 +198,7 @@ input[aria-invalid=true],select[aria-invalid=true]{border-color:var(--err)}
       .then(function(r){return r.json().catch(function(){return{}}).then(function(j){return{ok:r.ok,j:j}})})
       .then(function(x){
         if(!x.ok) throw new Error(x.j.error||'We could not send that. Please try again, or email sales@verilume.ai.');
-        $('formWrap').innerHTML='<div class="done" tabindex="-1" id="done"><h2>Thank you, '+d.firstName.replace(/[<>&"]/g,'')+'.</h2><p>We have your details and will be in touch within one business day to build your Enterprise package.</p><p>Questions in the meantime? <a href="mailto:sales@verilume.ai">sales@verilume.ai</a></p></div>';
+        $('formWrap').innerHTML='<div class="done" tabindex="-1" id="done"><img class="done-logo" src="/brand/verilume-logo-stacked.png" alt="Verilume: Humanizing Agentic Marketing" width="200"><h2>Thank you, '+d.firstName.replace(/[<>&"]/g,'')+'.</h2><p>We have your details and will be in touch within one business day to build your Enterprise package.</p><ul class="done-tools"><li>AI Brain For Every Account</li><li>Agency &amp; Corporate Implementations</li><li>Integrated Marketing Scorecard</li><li>Multi-Model Content Development</li><li>Advanced Analytics including real-time data visualization</li><li>Marketing Campaign Management &amp; Calendar</li><li>Search Everywhere and Reputation Management</li><li>Enterprise and Digital Platform Integrations</li><li>Role-based Team Member Communication Features</li></ul><p class="done-call">For immediate assistance call <a href="tel:+18558374586">1-855-VERILUM (837-4586)</a> or email <a href="mailto:sales@verilume.ai">sales@verilume.ai</a>.</p></div>';
         var dn=$('done'); if(dn) dn.focus();
       })
       .catch(function(err){ msg.className='msg err'; msg.textContent=err.message; btn.disabled=false; btn.textContent='Contact us'; });
