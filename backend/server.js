@@ -5097,7 +5097,13 @@ async function callClaudeForJSONText({ model, maxTokens, content, schema, toolDe
 // r39: the current model rejects a forced tool call, so we run in auto mode, where it sometimes answers in prose, cuts off, or fills only part of the form. Each of those is retried here (up to 3 tries, with the missing fields named and more room), so a draft or score does not fail on the first hiccup.
 function missingRequiredFields(out, schema){
   const req = (schema && Array.isArray(schema.required)) ? schema.required : [];
-  return req.filter(k => { const v = out ? out[k] : undefined; return v === undefined || v === null || (typeof v === 'string' && !v.trim()); });
+  const props = (schema && schema.properties) || {};
+  return req.filter(k => {
+    const ty = props[k] && props[k].type;
+    const nullable = Array.isArray(ty) && ty.includes('null');
+    if (nullable) return false; // an honest "null: not found in the sources" is a valid answer, and an omitted nullable field is read as null
+    const v = out ? out[k] : undefined; return v === undefined || v === null || (typeof v === 'string' && !v.trim());
+  });
 }
 async function callClaudeForJSON(opts){
   return withAnthropicModelFallback(opts, async (o0) => {
