@@ -34262,6 +34262,50 @@ function ciFindLinks(html, baseUrl){
   }
   return out;
 }
+
+// Investor-relations PDFs (annual / quarterly reports, earnings decks). Most IR pages only link PDFs, which ciFetchPage skips as "not a text page".
+async function ciFetchPdfText(url, opts){
+  const o = opts || {}; const safe = ciPublicUrl(url);
+  if (!safe) return { ok: false, error: 'not a public address' };
+  try {
+    const controller = new AbortController(); const timer = setTimeout(() => controller.abort(), o.timeoutMs || 40000);
+    const resp = await fetch(safe, { redirect: 'follow', signal: controller.signal, headers: { 'User-Agent': CI_UA, 'Accept': 'application/pdf,*/*;q=0.5' } });
+    if (!resp.ok){ clearTimeout(timer); return { ok: false, error: 'HTTP ' + resp.status }; }
+    if (resp.url && !ciPublicUrl(resp.url)){ clearTimeout(timer); return { ok: false, error: 'redirected to a non-public address' }; }
+    const len = Number(resp.headers.get('content-length') || 0); const cap = o.maxBytes || 30 * 1024 * 1024;
+    if (len && len > cap){ clearTimeout(timer); return { ok: false, error: 'file too large (' + Math.round(len / 1048576) + ' MB)' }; }
+    const buf = Buffer.from(await resp.arrayBuffer()); clearTimeout(timer);
+    if (buf.length > cap || buf.slice(0, 5).toString('latin1') !== '%PDF-') return { ok: false, error: 'not a readable PDF' };
+    const parsed = await pdfParse(buf, { max: o.maxPages || 60 });
+    return { ok: true, url: resp.url || safe, text: String(parsed.text || '').replace(/\s+/g, ' ').trim(), pages: parsed.numpages };
+  } catch (e){ return { ok: false, error: (e && e.name === 'AbortError') ? 'timed out' : String(e && e.message || e).slice(0, 100) }; }
+}
+// Pick the most useful PDFs off an investor page: newest annual report, then the newest quarterly reports / earnings decks.
+function ciPickInvestorPdfs(html, baseUrl, max){
+  if (!html) return [];
+  const re = /<a\b[^>]*?href=["']([^"'#]+\.pdf[^"']*)["'][^>]*>([\s\S]*?)<\/a>/gi; const seen = new Set(); const cands = []; let m, order = 0;
+  while ((m = re.exec(html))){
+    let href; try { href = new URL(m[1].replace(/&amp;/g, '&'), baseUrl).toString(); } catch (e){ continue; }
+    const safe = ciPublicUrl(href); if (!safe || seen.has(safe)) continue; seen.add(safe);
+    const label = stripHtmlTags(m[2]).replace(/\s+/g, ' ').trim().slice(0, 140); const hay = (label + ' ' + decodeURIComponent(safe.split('/').pop() || '')).toLowerCase();
+    if (/summons|resolution|standstill|consent|transparency|prospectus|securities note|registration document|bond terms|press release|facility|departure|nordictrustee|written/.test(hay)) continue;
+    let kind = null; if (/annual[ _-]*report/.test(hay)) kind = 'annual'; else if (/earnings|investor update|business update|presentation/.test(hay)) kind = 'deck'; else if (/q[1-4][ _-]*(20)?\d\d|quarter|interim/.test(hay)) kind = 'quarter';
+    if (!kind) continue;
+    const yr = (hay.match(/(20[12]\d)/) || [])[1]; const q = (hay.match(/q([1-4])/) || [])[1];
+    const score = (yr ? Number(yr) : 0) * 10 + (q ? Number(q) : (kind === 'annual' ? 5 : 0));
+    cands.push({ url: safe, label: label || safe.split('/').pop(), kind, score, order: order++ });
+  }
+  const annual = cands.filter(c => c.kind === 'annual').sort((a, b) => b.score - a.score || a.order - b.order).slice(0, 1);
+  const recent = cands.filter(c => c.kind !== 'annual').sort((a, b) => b.score - a.score || a.order - b.order).slice(0, Math.max(1, (max || 3) - annual.length));
+  return annual.concat(recent);
+}
+function ciIrExcerpt(text){
+  const sentences = String(text || '').split(/(?<=[.!?])\s+/);
+  const pat = /advertis|marketing|sales (and|&) marketing|brand|distribution|travel advis|travel agen|direct (to consumer|booking|sales)|digital|online|website|customer acquisition|loyalty|repeat|market share|competit|booking|occupancy|capacity|guests|passengers|yield|average (price|daily)|net revenue|expedition|pricing|price|demand|seasonality|commission|campaign/i;
+  const picks = []; let len = 0;
+  for (const s of sentences){ if (s.length < 50 || s.length > 700) continue; if (pat.test(s) && (/\d/.test(s) || /advertis|marketing|travel advis|distribution|brand/i.test(s))){ picks.push(s.trim()); len += s.length; if (len > 9000) break; } }
+  return picks.join(' ');
+}
 // SEC EDGAR: public companies only. Returns { cik, name, ticker, filings: [{form, date, url}] } or null.
 let ciSecTickers = null, ciSecTickersAt = 0;
 async function ciSecLookup(name){
@@ -34340,6 +34384,15 @@ async function ciGatherSources(account, competitorName, websiteUrl){
       const wanted = [['press', links.press], ['investor', links.investor], ['about', links.about], ['advertising', links.advertising]];
       const fetched = await Promise.all(wanted.flatMap(([kind, urls]) => urls.slice(0, kind === 'press' ? 2 : 1).map(async u => ({ kind, r: await ciFetchPage(u, { timeoutMs: 10000 }) }))));
       fetched.forEach(f => { if (f.r.ok) add(f.kind === 'investor' ? 'investor' : f.kind === 'press' ? 'press' : 'website', f.r.url, f.r.title || f.kind, f.r.text); });
+      let irPages = fetched.filter(f => f.kind === 'investor' && f.r.ok);
+      if (!links.investor.length){ for (const p of ['/investors/', '/investor-relations/', '/investors']){ try { const u = new URL(p, home.url).toString(); const r = await ciFetchPage(u, { timeoutMs: 10000 }); if (r.ok && r.text && r.text.length > 300){ irPages = [{ kind: 'investor', r }]; add('investor', r.url, r.title || 'Investors', r.text); links.investor.push(r.url); break; } } catch (e){} } }
+      const irPdfs = []; irPages.forEach(f => ciPickInvestorPdfs(f.r.html, f.r.url, 3).forEach(p => { if (irPdfs.length < 3 && !irPdfs.some(x => x.url === p.url)) irPdfs.push(p); }));
+      if (irPdfs.length){
+        const reads = await Promise.all(irPdfs.map(async p => ({ p, r: await ciFetchPdfText(p.url) })));
+        let got = 0;
+        reads.forEach(({ p, r }) => { if (r.ok){ const ex = ciIrExcerpt(r.text); if (ex){ add('investor', p.url, 'Investor document: ' + p.label, ex); got++; } else notes.push('An investor document had no marketing or commercial passages (' + p.label + ').'); } else notes.push('An investor document could not be read (' + p.label + ': ' + r.error + ').'); });
+        if (!got) notes.push('Investor documents were found but none could be read.');
+      }
       if (!links.press.length) notes.push('No newsroom page was found on the website.');
       if (!links.investor.length) notes.push('No investor page was found on the website.');
     } else notes.push('The website could not be read (' + (home.error || 'unknown') + ').');
@@ -34397,6 +34450,7 @@ You may use ONLY the numbered sources below. Rules:
 - Every statement must cite the source ids it came from, for example ["S1","S3"]. A statement with no supporting source must be left out.
 - If the sources do not support a field, return null (for single fields) or an empty list. Never fill gaps from general knowledge or guess figures, dates, names or channels.
 - advertisingSpend: only a figure a source states, with its period. Otherwise null.
+- Investor documents (annual and quarterly reports, earnings decks, bond updates): use them for investorAndFinancial AND for marketing insight: how the company sells (direct, travel advisors, partners), marketing or sales cost lines, pricing and yield direction, capacity and occupancy, demand and booking commentary, and stated strategy or brand priorities. Quote figures exactly with their period. Say in strategy terms what each finding means for a competing brand.
 - mediaMixEstimate is an INFERENCE from the channels the sources show. State the basis in one sentence and set confidence low unless a source gives actual spend or mix. Otherwise null.
 - recentActivity: dated items only when the source gives a date; otherwise date null.
 - communityVoice: themes customers and communities raise (praise and complaints), each citing the review or forum source. Do not invent quotes.
