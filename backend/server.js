@@ -34291,6 +34291,21 @@ function ciFilingExcerpt(text){
   for (const s of sentences){ if (s.length < 40 || s.length > 600) continue; if (pat.test(s) && (/\$\s?\d|\d+(\.\d+)?\s?%|million|billion/i.test(s) || /advertis|marketing/i.test(s))){ picks.push(s.trim()); len += s.length; if (len > 7000) break; } }
   return picks.join(' ');
 }
+// Pulls a company name out of a page: og:site_name first, else the first meaningful chunk of the <title>.
+function ciNameFromPage(pg, urlStr){
+  try {
+    const html = String(pg && pg.html || '');
+    let m = html.match(/<meta[^>]+property=["']og:site_name["'][^>]+content=["']([^"']{2,80})["']/i) || html.match(/<meta[^>]+content=["']([^"']{2,80})["'][^>]+property=["']og:site_name["']/i);
+    let name = m ? m[1] : '';
+    if (!name && pg && pg.title){
+      const parts = String(pg.title).split(/\s+[|\u2013\u2014\-:\u00b7]\s+/).map(s => s.trim()).filter(s => s.length >= 2 && !/^(home|homepage|welcome|official site|official website)$/i.test(s));
+      const host = new URL(urlStr).hostname.replace(/^www\./, '').split('.')[0].toLowerCase();
+      name = parts.find(s => s.toLowerCase().replace(/[^a-z0-9]/g, '').includes(host.replace(/[^a-z0-9]/g, ''))) || parts[parts.length - 1] || parts[0] || '';
+    }
+    name = name.replace(/^(welcome to|home of)\s+/i, '').replace(/&amp;/g, '&').trim().slice(0, 80);
+    return name || null;
+  } catch (e){ return null; }
+}
 // Finds a competitor's official website from its name (web-search provider), then checks the page opens.
 // Returns a clean https URL or null. Shared by the profile build and the instant lookup on the competitor card.
 async function ciLookupWebsite(account, competitorName){
@@ -42400,6 +42415,17 @@ Submit your response via the campaign_intake_turn tool.`;
         ON CONFLICT(accountId, competitorKey) DO UPDATE SET competitorName=excluded.competitorName, websiteUrl=excluded.websiteUrl, sourcesJson=excluded.sourcesJson, profileJson=excluded.profileJson, sourcesFetchedAt=excluded.sourcesFetchedAt, profileGeneratedAt=excluded.profileGeneratedAt, updatedAt=excluded.updatedAt`)
         .run(accountId, ciKey(competitorName), competitorName, gathered.website || null, JSON.stringify(gathered.sources), JSON.stringify(profile), existing ? (aliasVal(existing, 'battleBriefJson') || null) : null, now, now, null, now);
       return sendJson(res, 200, { ok: true, notes: gathered.notes, profile: ciPublicShape(ciReadRow(accountId, competitorName)) });
+    }
+    if (req.method === 'POST' && parts.length === 4 && parts[0] === 'api' && parts[1] === 'accounts' && parts[3] === 'competitor-site-info'){
+      const accountId = decodeURIComponent(parts[2]);
+      if (!requireAccount(req, res, accountId)) return;
+      const body = await readBody(req);
+      const site = ciPublicUrl(body.websiteUrl);
+      if (!site) return sendJson(res, 400, { ok: false, error: 'A valid website address is required.' });
+      let pg;
+      try { pg = await ciFetchPage(site, { timeoutMs: 8000 }); } catch (e){ pg = { ok: false }; }
+      if (!pg || !pg.ok) return sendJson(res, 200, { ok: true, websiteUrl: site, verified: false, name: null });
+      return sendJson(res, 200, { ok: true, websiteUrl: ciPublicUrl(pg.url) || site, verified: true, name: ciNameFromPage(pg, site) });
     }
     if (req.method === 'POST' && parts.length === 4 && parts[0] === 'api' && parts[1] === 'accounts' && parts[3] === 'competitor-website'){
       const accountId = decodeURIComponent(parts[2]);
