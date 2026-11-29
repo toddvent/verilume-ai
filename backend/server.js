@@ -1501,7 +1501,7 @@ ensureColumn('team_members', 'startpage', 'TEXT');
 function cleanStartPage(v){
   if (v === undefined || v === null || v === '') return null;
   const t = String(v).trim();
-  return /^(tab|ws|step):[A-Za-z0-9_]{1,40}$/.test(t) ? t : undefined; // undefined = invalid
+  return /^(tab|ws|step|ttb):[A-Za-z0-9_]{1,40}$/.test(t) ? t : undefined; // undefined = invalid
 }
 createTableIfNeeded(`CREATE TABLE IF NOT EXISTS member_activity (
   id TEXT PRIMARY KEY,
@@ -1542,7 +1542,7 @@ createTableIfNeeded(`CREATE TABLE IF NOT EXISTS platform_settings (
   svalue TEXT,
   updatedat TEXT
 )`);
-const MEMBER_KINDS = ['internal', 'external', 'viewer', 'recipient'];
+const MEMBER_KINDS = ['internal', 'external', 'viewer', 'recipient', 'leader'];
 const ACCESS_LEVELS = ['view', 'edit'];
 ensureColumn('team_members', 'accesslevel', 'TEXT');
 const MEMBER_CATEGORIES = ['Brain Dump', 'Strategy', 'Customer Experiences', 'Growth and Performance', 'Media Science', 'Train the Brain', 'PR', 'Copywriting', 'Design', 'Motion Graphics', 'Marketing Ops', 'Analysts'];
@@ -1898,6 +1898,7 @@ ensureColumn('accounts', 'competitorsJson', 'TEXT');
 // buildCampaignIntakePrompt() below as the account-wide grounding context
 // for the Campaign Creation AI Brain conversation's KPI recommendations.
 ensureColumn('accounts', 'corporateGoals', 'TEXT');
+ensureColumn('accounts', 'billingJson', 'TEXT'); // Company Profile > Billing & invoicing (one JSON object; see BILLING_FIELDS)
 
 // Added 2026-07-23 (round 32) — Search Everywhere (SEO/AEO/GEO) keyword
 // recommendations, per direct instruction. A single JSON array, same
@@ -8125,6 +8126,7 @@ createTableIfNeeded(`
 ensureColumn('team_members', 'spendauthority', 'REAL');
 ensureColumn('team_members', 'spendunlimited', 'INTEGER DEFAULT 0');
 ensureColumn('accounts', 'spendapprovalrequired', 'INTEGER DEFAULT 0');
+ensureColumn('accounts', 'defaultstart', 'TEXT'); // account-wide default start page; NULL = Brain Dump
 ensureColumn('campaigns', 'spendapprovedat', 'TEXT');
 ensureColumn('campaigns', 'spendapprovedby', 'TEXT');
 ensureColumn('campaigns', 'spendapprovedamount', 'REAL');
@@ -17786,6 +17788,17 @@ function threeLetterCode(str){
   const clean = String(str || '').replace(/[^A-Za-z]/g, '').toUpperCase();
   return clean ? clean.slice(0, 3) : '';
 }
+// Company Profile > Billing & invoicing. Every field is optional free text; keys outside this list are dropped.
+const BILLING_FIELDS = { legalName: 200, taxId: 40, vatId: 40, mailingAddress: 600, billingAddress: 600, billingSameAsMailing: 5, accountingContact: 120, accountingPhone: 40, invoiceEmail: 200, invoiceCc: 600, poNumber: 80, paymentTerms: 80, remitTo: 600 };
+function cleanBilling(input, existingJson){
+  let out = {}; try { out = JSON.parse(existingJson || '{}') || {}; } catch (e){ out = {}; }
+  if (!input || typeof input !== 'object') return out;
+  Object.keys(BILLING_FIELDS).forEach(k => {
+    if (input[k] === undefined) return;
+    out[k] = k === 'billingSameAsMailing' ? (input[k] ? 'true' : '') : String(input[k] == null ? '' : input[k]).trim().slice(0, BILLING_FIELDS[k]);
+  });
+  return out;
+}
 function generateCampaignCode(accountId, partnerCode, productCode, startDate){
   const cleanPartner = threeLetterCode(partnerCode);
   const cleanProduct = threeLetterCode(productCode);
@@ -25353,7 +25366,7 @@ function accessAudienceFor(session){
   try { m = db.prepare('SELECT isAdmin, level, functionGroup, memberkind, categories FROM team_members WHERE id = ?').get(session.memberId); } catch (e){}
   if (!m) return null;
   if (m.isAdmin) return 'admin';
-  if (m.memberkind === 'viewer') return 'viewer';
+  if ((m.memberkind === 'viewer' || m.memberkind === 'leader')) return 'viewer';
   if (m.memberkind === 'recipient') return 'recipient';
   let cats = []; try { cats = JSON.parse(m.categories || '[]'); } catch (e){}
   if (m.memberkind === 'external') return (cats.length && cats.every(c => ACCESS_CREATIVE_CATEGORIES.includes(c))) ? 'creative' : 'agency';
@@ -25565,7 +25578,7 @@ function accessLevelFor(session){
   try { m = db.prepare('SELECT memberkind, accesslevel FROM team_members WHERE id = ?').get(session.memberId); } catch (e){}
   if (!m) return 'edit';
   if (m.accesslevel === 'view' || m.accesslevel === 'edit') return m.accesslevel;
-  return (m.memberkind === 'viewer' || m.memberkind === 'recipient') ? 'view' : 'edit';
+  return (m.memberkind === 'viewer' || m.memberkind === 'leader' || m.memberkind === 'recipient') ? 'view' : 'edit';
 }
 const READONLY_WRITE_OK = [/^\/api\/auth\//, /\/(ask|ask-export)$/, /\/voice\//];
 // Returns null when allowed, or { item, label, audience } when refused.
@@ -27118,7 +27131,24 @@ function metaDemoRefresh(){
 
 // App Review: while META_REVIEW_ACCOUNTS lists an account id (e.g. CXM-DEMO-TRAVEL), that demo account may run the real Connect with Meta flow.
 // Its sample numbers stay until a real ad account is chosen, then they are removed so the two never mix. Remove the variable when review is done.
+function accountDefaultStart(accountId){
+  try {
+    const a = db.prepare('SELECT defaultstart FROM accounts WHERE accountId = ?').get(accountId);
+    if (a && a.defaultstart) return a.defaultstart;
+  } catch (e){}
+  return metaReviewOpen(accountId) ? 'ttb:connections' : null;
+}
 function metaReviewOpen(accountId){ return String(process.env.META_REVIEW_ACCOUNTS || '').split(',').map(x => x.trim()).filter(Boolean).includes(String(accountId)); }
+// Review sign-in (temporary, for Meta App Review only): a person named in REVIEW_LOGIN_EMAILS signs in with email + password and skips the
+// emailed/texted 6-digit code, but ONLY when their account is also listed in META_REVIEW_ACCOUNTS. Remove both variables after approval
+// and the exemption ends at once; deleting the user ends it for good.
+function reviewLoginAllowed(member){
+  try {
+    if (!member || !member.email || !member.accountId) return false;
+    const emails = String(process.env.REVIEW_LOGIN_EMAILS || '').split(',').map(x => x.trim().toLowerCase()).filter(Boolean);
+    return emails.includes(String(member.email).toLowerCase()) && metaReviewOpen(member.accountId);
+  } catch (e) { return false; }
+}
 function metaClearDemoRows(accountId){ try { db.prepare("DELETE FROM account_meta_daily WHERE accountid = ? AND adid LIKE 'DEMO-%'").run(accountId); } catch (e) {} }
 function metaConnectionView(accountId){
   const c = db.prepare('SELECT * FROM account_meta_connections WHERE accountid = ?').get(accountId);
@@ -36251,7 +36281,9 @@ async function handleRequestInner(req, res) {
         console.error('login-user: trusted device check failed (treating as not trusted):', e.message);
       }
 
-      if (deviceTrusted){
+      const reviewLogin = !deviceTrusted && reviewLoginAllowed(member);
+      if (reviewLogin) console.warn('[review-login] code step skipped for the Meta review user on ' + member.accountId);
+      if (deviceTrusted || reviewLogin){
         let session;
         try {
           if (useAsyncPg){
@@ -36627,7 +36659,11 @@ async function handleRequestInner(req, res) {
         name: member.name,
         email: member.email,
         isAdmin: !!member.isAdmin,
-        startPage: member.startpage || null
+        // Order: this person's own choice, then the account's default, then (Meta review demo only) Train the Brain > Your Connections.
+        // Nothing set = null, and the portal opens the Brain Dump.
+        startPage: member.startpage || accountDefaultStart(member.accountId) || null,
+        ownStartPage: member.startpage || null,
+        accountStartPage: accountDefaultStart(member.accountId) || null
       });
     }
 
@@ -38005,12 +38041,23 @@ async function handleRequestInner(req, res) {
       return sendJson(res, 200, { positions: clean });
     }
 
+    // PUT /api/accounts/:id/default-start — { startPage } the page everyone on this account sees first unless they chose their own. Admin only. Empty = Brain Dump.
+    if (req.method === 'PUT' && parts.length === 4 && parts[0] === 'api' && parts[1] === 'accounts' && parts[3] === 'default-start'){
+      const accountId = decodeURIComponent(parts[2]);
+      if (!requireAdminMember(req, res, accountId)) return;
+      const body = await readBody(req);
+      const sp = cleanStartPage(body.startPage);
+      if (sp === undefined) return sendJson(res, 400, { error: 'That starting page is not valid.' });
+      db.prepare('UPDATE accounts SET defaultstart = ? WHERE accountId = ?').run(sp, accountId);
+      return sendJson(res, 200, { defaultStartPage: sp });
+    }
+
     // POST /api/accounts/:id/org-shape — the org chart shape an Admin starts from (one of the assessment's sketches).
     if (req.method === 'POST' && parts.length === 4 && parts[0] === 'api' && parts[1] === 'accounts' && parts[3] === 'org-shape'){
       const accountId = decodeURIComponent(parts[2]);
       if (!requireAdminMember(req, res, accountId)) return;
       const body = await readBody(req);
-      const ORG_SHAPE_IDS = ['solo-generalist', 'solo-fractional', 'inhouse-flat', 'inhouse-functional', 'hybrid-lean', 'hybrid-embedded'];
+      const ORG_SHAPE_IDS = ['solo-generalist', 'solo-fractional', 'inhouse-flat', 'inhouse-functional', 'hybrid-lean', 'hybrid-embedded', 'start-solo', 'start-inhouse', 'start-agency'];
       const shape = body.shape === null || body.shape === '' ? null : String(body.shape);
       if (shape && !ORG_SHAPE_IDS.includes(shape)) return sendJson(res, 400, { error: 'unknown org shape' });
       db.prepare('UPDATE accounts SET orgshape = ? WHERE accountId = ?').run(shape, accountId);
@@ -39776,16 +39823,18 @@ async function handleRequestInner(req, res) {
         // Letters only, capped at 3, uppercased server-side too (not just
         // trusting the frontend's live uppercasing) since this becomes part
         // of every Campaign Code generated for this account.
+        // 2026-11-29 — NULL (not '') until a client sets it on the full Company Profile; free-assessment accounts never carry one.
         partnerCode: body.partnerCode !== undefined
-          ? String(body.partnerCode || '').replace(/[^A-Za-z]/g, '').toUpperCase().slice(0, 3)
+          ? (String(body.partnerCode || '').replace(/[^A-Za-z]/g, '').toUpperCase().slice(0, 3) || null)
           : existing.partnerCode,
+        billingJson: body.billing !== undefined ? JSON.stringify(cleanBilling(body.billing, existing.billingJson)) : existing.billingJson,
         // 2026-09-15 — Corporate Goals, same merge-update convention as
         // productsServices above: free text, only overwritten when this
         // call actually sent a value.
         corporateGoals: body.corporateGoals !== undefined ? body.corporateGoals : existing.corporateGoals
       };
-      db.prepare('UPDATE accounts SET company = ?, industry = ?, footprint = ?, productsServices = ?, audience = ?, wealth = ?, wealthIndexTargetIncome = ?, activeChannels = ?, partnerCode = ?, corporateGoals = ? WHERE accountId = ?')
-        .run(merged.company, merged.industry, merged.footprint, merged.productsServices, merged.audience, merged.wealth, merged.wealthIndexTargetIncome, merged.activeChannels, merged.partnerCode, merged.corporateGoals, accountId);
+      db.prepare('UPDATE accounts SET company = ?, industry = ?, footprint = ?, productsServices = ?, audience = ?, wealth = ?, wealthIndexTargetIncome = ?, activeChannels = ?, partnerCode = ?, corporateGoals = ?, billingJson = ? WHERE accountId = ?')
+        .run(merged.company, merged.industry, merged.footprint, merged.productsServices, merged.audience, merged.wealth, merged.wealthIndexTargetIncome, merged.activeChannels, merged.partnerCode, merged.corporateGoals, merged.billingJson || null, accountId);
       return sendJson(res, 200, { updatedAt: new Date().toISOString(), company: merged.company });
     }
 
@@ -54995,7 +55044,7 @@ Write 1-3 concrete, specific observations as a single short paragraph (this is a
       team.forEach(m => {
         m.startPage = m.startpage || null; delete m.startpage;
         if (!m.handle){ m.handle = generateHandle(accountId, m.name, m.id); try { db.prepare('UPDATE team_members SET handle = ? WHERE id = ?').run(m.handle, m.id); } catch (e){} }
-        m.accessExpiresAt = m.accessexpiresat || null; delete m.accessexpiresat; m.memberKind = m.memberkind || 'internal'; m.roleLabel = m.rolelabel || ''; m.phoneExt = m.phoneext || ''; delete m.phoneext; m.accessLevel = m.accesslevel || ((m.memberKind === 'viewer' || m.memberKind === 'recipient') ? 'view' : 'edit'); delete m.accesslevel; try { m.exportFeeds = JSON.parse(m.exportfeeds || '[]'); } catch (e){ m.exportFeeds = []; } delete m.exportfeeds; let c = []; try { c = JSON.parse(m.categories || '[]'); } catch (e){} m.categories = c;
+        m.accessExpiresAt = m.accessexpiresat || null; delete m.accessexpiresat; m.memberKind = m.memberkind || 'internal'; m.roleLabel = m.rolelabel || ''; m.phoneExt = m.phoneext || ''; delete m.phoneext; m.accessLevel = m.accesslevel || ((m.memberKind === 'viewer' || m.memberKind === 'leader' || m.memberKind === 'recipient') ? 'view' : 'edit'); delete m.accesslevel; try { m.exportFeeds = JSON.parse(m.exportfeeds || '[]'); } catch (e){ m.exportFeeds = []; } delete m.exportfeeds; let c = []; try { c = JSON.parse(m.categories || '[]'); } catch (e){} m.categories = c;
         delete m.memberkind; delete m.rolelabel;
         m.spendAuthority = (m.spendauthority === null || m.spendauthority === undefined) ? null : Number(m.spendauthority); m.spendUnlimited = Number(m.spendunlimited) === 1; delete m.spendauthority; delete m.spendunlimited; m.mfaSms = Number(m.mfasms) === 1; delete m.mfasms; m.inviteSentAt = m.invitesentat || null; m.inviteStatus = m.invitestatus || null; m.inviteError = m.inviteerror || null; m.inviteVia = m.invitevia || null; delete m.invitevia; delete m.invitesentat; delete m.invitestatus; delete m.inviteerror;
       });
@@ -55040,7 +55089,7 @@ Write 1-3 concrete, specific observations as a single short paragraph (this is a
       const newKind = MEMBER_KINDS.includes(body.memberKind) ? body.memberKind : 'internal';
       if (body.phone && String(body.phone).replace(/\D/g, '').length < 10) return sendJson(res, 400, { error: 'a phone number needs at least 10 digits, or leave it empty' });
       if ((body.inviteVia === 'text' || body.inviteVia === 'both') && body.sendInvite !== false && !toE164(body.phone)) return sendJson(res, 400, { error: 'To send a text, enter a mobile number with at least 10 digits.' });
-      if ((newKind === 'external' || newKind === 'viewer' || newKind === 'recipient' || body.accessLevel) && !requireAdminMember(req, res, accountId)) return;
+      if ((newKind === 'external' || newKind === 'viewer' || newKind === 'leader' || newKind === 'recipient' || body.accessLevel) && !requireAdminMember(req, res, accountId)) return;
       if (newKind === 'recipient' && !body.email) return sendJson(res, 400, { error: 'an email is required for a data recipient (it is how they sign in)' });
       let passwordHash = null, passwordSalt = null, mustChangePassword = 0, tempPassword = null;
       if (body.email){
@@ -55062,7 +55111,7 @@ Write 1-3 concrete, specific observations as a single short paragraph (this is a
       if (body.phone){ const ph = String(body.phone).replace(/[^0-9+]/g, '').slice(0, 20); if (ph) db.prepare('UPDATE team_members SET phone = ? WHERE id = ?').run(ph, memberId); }
       if (body.phoneExt){ const ex = String(body.phoneExt).replace(/[^0-9]/g, '').slice(0, 8); if (ex) db.prepare('UPDATE team_members SET phoneext = ? WHERE id = ?').run(ex, memberId); }
       const newHandle = generateHandle(accountId, body.name, memberId);
-      { const lvl = ACCESS_LEVELS.includes(body.accessLevel) ? body.accessLevel : ((newKind === 'viewer' || newKind === 'recipient') ? 'view' : 'edit'); db.prepare('UPDATE team_members SET accesslevel = ? WHERE id = ?').run(lvl, memberId); }
+      { const lvl = ACCESS_LEVELS.includes(body.accessLevel) ? body.accessLevel : ((newKind === 'viewer' || newKind === 'leader' || newKind === 'recipient') ? 'view' : 'edit'); db.prepare('UPDATE team_members SET accesslevel = ? WHERE id = ?').run(lvl, memberId); }
       if (newKind === 'recipient') db.prepare('UPDATE team_members SET exportfeeds = ? WHERE id = ?').run(JSON.stringify(cleanExportFeeds(body.exportFeeds)), memberId);
       db.prepare('UPDATE team_members SET memberkind = ?, handle = ?, rolelabel = ?, categories = ? WHERE id = ?')
         .run(newKind, newHandle, String(body.roleLabel || '').slice(0, 80) || null, cleanCategories(body.categories), memberId);
