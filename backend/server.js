@@ -34350,17 +34350,21 @@ async function ciGatherSources(account, competitorName, websiteUrl){
     if (q){ const f = await ciFetchPage(q.url, { maxChars: 2000000, timeoutMs: 20000 }); if (f.ok){ const ex = ciFilingExcerpt(f.text); if (ex) add('filing', q.url, `${sec.name} 10-Q filed ${q.date}`, ex); } }
   } else notes.push('No SEC filings found: the company may be private or non-US, so financial and spend figures stay empty unless a search source states them.');
   if (provider){
+    const ind = account.industry || 'this category';
+    const aud = account.audience ? ` for ${String(account.audience).slice(0, 80)}` : '';
     const asks = [
-      ['search', `What has ${competitorName} announced or been reported doing in the last 6 months? Cover press releases, product or offer launches, partnerships, leadership and strategy changes. Give dated, specific items with sources.`],
-      ['search', `How does ${competitorName} advertise and market itself? Cover the media channels it uses (TV, streaming, search, social, direct mail, travel advisors or partners, events, PR), notable campaigns, and any reported advertising spend or media mix. State only what is reported and say when a figure is not public.`]
+      ['Recent activity (web search)', `What has ${competitorName} announced or been reported doing in the last 6 months? Cover press releases, product or offer launches, partnerships, leadership and strategy changes. Give dated, specific items with sources.`],
+      ['Marketing and media (web search)', `How does ${competitorName} advertise and market itself? Cover the media channels it uses (TV, streaming, search, social, direct mail, travel advisors or partners, events, PR), notable campaigns, and any reported advertising spend or media mix. State only what is reported and say when a figure is not public.`],
+      ['Community and reviews (web search)', `What do customers and online communities say about ${competitorName}? Look at Reddit, forums, review and rating sites (for example Tripadvisor, Trustpilot, Google reviews) and recent news comments. Summarize the main themes of praise and complaint, name the site and give the page for each. Say when little is found.`],
+      ['Answer-engine visibility (AI search)', `A buyer asks an AI search assistant about ${ind}${aud}: "best options", "${competitorName} vs alternatives", and "is ${competitorName} worth it". Which brands do answers name, is ${competitorName} among them, and how is it described (strengths, caveats, price position)? Which pages or sources do those answers lean on? State only what you can see, and say if ${competitorName} is rarely mentioned.`],
+      ['Ad libraries and ad examples (web search)', `Is there evidence of ${competitorName}'s current or recent paid ads, for example in the Meta Ad Library, Google Ads Transparency Center, or pages showing its ad creative and offers? Describe the ad themes, offers and formats the pages show, and give the page. Say plainly if the ad libraries cannot be checked from public pages.`]
     ];
-    const reads = await Promise.all(asks.map(async ([kind, q]) => { try { return { q, r: await aicAsk(provider.key, q) }; } catch (e){ return { q, err: e }; } }));
-    reads.forEach((x, i) => {
+    const reads = await Promise.all(asks.map(async ([label, q]) => { try { return { label, q, r: await aicAsk(provider.key, q) }; } catch (e){ return { label, q, err: e }; } }));
+    reads.forEach(x => {
       if (x.r && x.r.text){
-        const label = i === 0 ? 'Recent activity (web search)' : 'Marketing and media (web search)';
         const cited = (x.r.cited || []).slice(0, 6).map(c => c.url).join('\n');
-        add('search', (x.r.cited && x.r.cited[0] && x.r.cited[0].url) || 'search:' + provider.key, label, x.r.text + (cited ? '\n\nCited pages:\n' + cited : ''));
-      } else notes.push('A web search step failed (' + String(x.err && x.err.message || 'no answer').slice(0, 80) + ').');
+        add('search', (x.r.cited && x.r.cited[0] && x.r.cited[0].url) || 'search:' + provider.key, x.label, x.r.text + (cited ? '\n\nCited pages:\n' + cited : ''));
+      } else notes.push('A web search step failed (' + x.label + ': ' + String(x.err && x.err.message || 'no answer').slice(0, 80) + ').');
     });
   } else notes.push('No web-search provider is configured, so recent news and media mix come only from the pages above.');
   return { sources, notes, website: site };
@@ -34374,8 +34378,8 @@ const CI_PROFILE_SCHEMA = (() => {
     mediaMixEstimate: { type: ['object', 'null'], properties: { summary: { type: 'string' }, confidence: { type: 'string', enum: ['low', 'medium', 'high'] }, basis: { type: 'string' }, sources: { type: 'array', items: { type: 'string' } } }, required: ['summary', 'confidence', 'basis', 'sources'] },
     advertisingSpend: { type: ['object', 'null'], properties: { figure: { type: 'string' }, period: { type: 'string' }, sources: { type: 'array', items: { type: 'string' } } }, required: ['figure', 'period', 'sources'] },
     recentActivity: { type: 'array', items: { type: 'object', properties: { date: { type: ['string', 'null'] }, item: { type: 'string' }, sources: { type: 'array', items: { type: 'string' } } }, required: ['date', 'item', 'sources'] } },
-    investorAndFinancial: cited, strengths: cited, weaknessesAndGaps: cited, openQuestions: { type: 'array', items: { type: 'string' } }
-  }, required: ['overview', 'positioning', 'valueProps', 'toneAndMessaging', 'audiences', 'offersAndPricing', 'channelsObserved', 'mediaMixEstimate', 'advertisingSpend', 'recentActivity', 'investorAndFinancial', 'strengths', 'weaknessesAndGaps', 'openQuestions'] };
+    communityVoice: cited, answerEngineVisibility: one, adExamples: cited, investorAndFinancial: cited, strengths: cited, weaknessesAndGaps: cited, openQuestions: { type: 'array', items: { type: 'string' } }
+  }, required: ['overview', 'positioning', 'valueProps', 'toneAndMessaging', 'audiences', 'offersAndPricing', 'channelsObserved', 'mediaMixEstimate', 'advertisingSpend', 'recentActivity', 'communityVoice', 'answerEngineVisibility', 'adExamples', 'investorAndFinancial', 'strengths', 'weaknessesAndGaps', 'openQuestions'] };
 })();
 async function ciBuildProfile(account, competitorName, gathered){
   const src = gathered.sources.map(s => `[${s.id}] (${s.kind}) ${s.title} — ${s.url}\n${s.excerpt}`).join('\n\n=====\n\n');
@@ -34389,13 +34393,16 @@ You may use ONLY the numbered sources below. Rules:
 - advertisingSpend: only a figure a source states, with its period. Otherwise null.
 - mediaMixEstimate is an INFERENCE from the channels the sources show. State the basis in one sentence and set confidence low unless a source gives actual spend or mix. Otherwise null.
 - recentActivity: dated items only when the source gives a date; otherwise date null.
+- communityVoice: themes customers and communities raise (praise and complaints), each citing the review or forum source. Do not invent quotes.
+- answerEngineVisibility: whether and how AI search answers name this competitor for category questions, from the answer-engine source only. Otherwise null.
+- adExamples: ad themes, offers or formats a source actually shows, one item each with its source.
 - Be specific and plain. No marketing fluff, no padding.
 
 SOURCES:
 ${src}
 
 Submit via the competitor_profile tool.`;
-  return await callClaudeForJSON({ model: ANTHROPIC_STANDARD_MODEL, maxTokens: 4000, content: prompt, toolName: 'competitor_profile', toolDescription: 'Submit the sourced competitor profile.', schema: CI_PROFILE_SCHEMA, timeoutMs: 90000 });
+  return await callClaudeForJSON({ model: ANTHROPIC_STANDARD_MODEL, maxTokens: 6000, content: prompt, toolName: 'competitor_profile', toolDescription: 'Submit the sourced competitor profile.', schema: CI_PROFILE_SCHEMA, timeoutMs: 90000 });
 }
 const CI_BATTLE_SCHEMA = { type: 'object', properties: {
   summary: { type: 'string' },
@@ -34423,7 +34430,7 @@ CLIENT (use this as the client's own profile; anything not stated here is unknow
 ${clientCtx}
 
 COMPETITOR PROFILE (built only from public sources; ids refer to the source list):
-${JSON.stringify(profile).slice(0, 14000)}
+${JSON.stringify(profile).slice(0, 18000)}
 
 SOURCE LIST:
 ${srcList}
