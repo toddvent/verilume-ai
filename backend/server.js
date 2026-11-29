@@ -24324,7 +24324,7 @@ function buildTrainTheBrain(accountId){
   const steps = [
     { key: 'company', title: 'Your company', minutes: 3, gain: 'Everything else reads from this: what you sell, who you sell to, and how you look.', items: [
       { label: 'Company profile', done: !!(websiteUrl && (A('assessmentDescription') || A('websiteContextJson') || A('onboardingIndustryCode') || cnt("SELECT COUNT(*) AS n FROM ai_brain_contributions WHERE accountId = ? AND sourceType = 'website_scan'", accountId) > 0)), gain: 'Add your website and the Brain reads it to fill in the profile.', step: 'companyProfile' },
-      { label: 'Competitive positioning', done: yes(A('competitivePositioningApproved')), gain: 'Sets who you are measured against. Ongoing tracking lives in Strategy.', step: 'competitivePositioning' } ] },
+      { label: 'Competitive positioning', done: yes(A('competitivePositioningApproved')), gain: 'Add up to 5 competitors and industry trends, and develop battle briefs. Results appear in Strategy.', step: 'competitivePositioning' } ] },
     { key: 'brand', title: 'Your brand themes', minutes: 4, gain: 'Everything that trains the Brain on your brand: description, product themes, how your website reads, how you sell, corporate goals, style and website examples.', items: [
       { label: 'Brand themes', done: !!(cnt('SELECT COUNT(*) AS n FROM accounts WHERE accountId = ? AND brandDescriptionApproved = 1', accountId) > 0), gain: 'Brand description, product themes, website understanding, how you sell and corporate goals, each as its own theme.', step: 'brandThemes' },
       { label: 'Style guide: colors and fonts', done: yes(A('styleAssetsApproved')), gain: 'Keeps every draft and creative on brand.', step: 'styleAssets' },
