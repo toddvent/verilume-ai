@@ -34291,17 +34291,25 @@ function ciFilingExcerpt(text){
   for (const s of sentences){ if (s.length < 40 || s.length > 600) continue; if (pat.test(s) && (/\$\s?\d|\d+(\.\d+)?\s?%|million|billion/i.test(s) || /advertis|marketing/i.test(s))){ picks.push(s.trim()); len += s.length; if (len > 7000) break; } }
   return picks.join(' ');
 }
+// Finds a competitor's official website from its name (web-search provider), then checks the page opens.
+// Returns a clean https URL or null. Shared by the profile build and the instant lookup on the competitor card.
+async function ciLookupWebsite(account, competitorName){
+  const provider = aicProviders()[0] || null;
+  if (!provider) return null;
+  const r = await aicAsk(provider.key, `What is the official corporate website URL of "${competitorName}" (the brand that competes with ${account.company || 'a company'} in ${account.industry || 'its industry'})? Reply with only the URL.`);
+  let site = null;
+  const m = String(r.text || '').match(/https?:\/\/[^\s)"'<>]+/); if (m) site = ciPublicUrl(m[0]);
+  if (!site && r.cited && r.cited[0]) site = ciPublicUrl(r.cited[0].url);
+  return site || null;
+}
 async function ciGatherSources(account, competitorName, websiteUrl){
   const sources = []; const notes = [];
   const add = (kind, url, title, text) => { if (!text || text.length < 80) return null; const id = 'S' + (sources.length + 1); sources.push({ id, kind, url, title: title || url, fetchedAt: new Date().toISOString(), excerpt: String(text).slice(0, kind === 'filing' ? 7000 : 6000) }); return id; };
   const provider = aicProviders()[0] || null;
   let site = ciPublicUrl(websiteUrl);
   if (!site && provider){
-    try {
-      const r = await aicAsk(provider.key, `What is the official corporate website URL of "${competitorName}" (the brand that competes with ${account.company || 'a company'} in ${account.industry || 'its industry'})? Reply with only the URL.`);
-      const m = String(r.text || '').match(/https?:\/\/[^\s)"'<>]+/); if (m) site = ciPublicUrl(m[0]);
-      if (!site && r.cited && r.cited[0]) site = ciPublicUrl(r.cited[0].url);
-    } catch (e){ notes.push('Could not look up the official website.'); }
+    try { site = await ciLookupWebsite(account, competitorName); }
+    catch (e){ notes.push('Could not look up the official website.'); }
   }
   if (site){
     const home = await ciFetchPage(site);
@@ -42392,6 +42400,22 @@ Submit your response via the campaign_intake_turn tool.`;
         ON CONFLICT(accountId, competitorKey) DO UPDATE SET competitorName=excluded.competitorName, websiteUrl=excluded.websiteUrl, sourcesJson=excluded.sourcesJson, profileJson=excluded.profileJson, sourcesFetchedAt=excluded.sourcesFetchedAt, profileGeneratedAt=excluded.profileGeneratedAt, updatedAt=excluded.updatedAt`)
         .run(accountId, ciKey(competitorName), competitorName, gathered.website || null, JSON.stringify(gathered.sources), JSON.stringify(profile), existing ? (aliasVal(existing, 'battleBriefJson') || null) : null, now, now, null, now);
       return sendJson(res, 200, { ok: true, notes: gathered.notes, profile: ciPublicShape(ciReadRow(accountId, competitorName)) });
+    }
+    if (req.method === 'POST' && parts.length === 4 && parts[0] === 'api' && parts[1] === 'accounts' && parts[3] === 'competitor-website'){
+      const accountId = decodeURIComponent(parts[2]);
+      if (!requireAccount(req, res, accountId)) return;
+      const account = db.prepare('SELECT * FROM accounts WHERE accountId = ?').get(accountId);
+      if (!account) return sendJson(res, 404, { error: 'account not found' });
+      const body = await readBody(req);
+      const competitorName = String(body.competitorName || '').trim().slice(0, 120);
+      if (!competitorName) return sendJson(res, 400, { error: 'competitorName is required' });
+      let site = null, verified = false;
+      try {
+        site = await ciLookupWebsite(account, competitorName);
+        if (site){ const pg = await ciFetchPage(site, { timeoutMs: 8000 }); verified = !!(pg && pg.ok); if (verified && pg.url) site = ciPublicUrl(pg.url) || site; }
+      } catch (e){ return sendJson(res, 200, { ok: false, error: 'Could not look up the website right now.' }); }
+      if (!site) return sendJson(res, 200, { ok: false, error: 'No website was found for ' + competitorName + '. You can add one.' });
+      return sendJson(res, 200, { ok: true, websiteUrl: site, verified });
     }
     if (req.method === 'POST' && parts.length === 4 && parts[0] === 'api' && parts[1] === 'accounts' && parts[3] === 'competitor-placements'){
       const accountId = decodeURIComponent(parts[2]);
