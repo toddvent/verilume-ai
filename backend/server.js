@@ -17788,19 +17788,77 @@ function threeLetterCode(str){
   const clean = String(str || '').replace(/[^A-Za-z]/g, '').toUpperCase();
   return clean ? clean.slice(0, 3) : '';
 }
-// Company Profile > Billing & invoicing. Every field is optional free text; keys outside this list are dropped.
-const BILLING_FIELDS = { legalName: 200, taxId: 40, vatId: 40, mailingAddress: 600, billingAddress: 600, billingSameAsMailing: 5, accountingContact: 120, accountingPhone: 40, invoiceEmail: 200, invoiceCc: 600, poNumber: 80, paymentTerms: 80, remitTo: 600 };
+// Company Profile > Payment profile (billing & invoicing). Validated server-side; the browser applies the same rules before saving.
+const BILLING_COUNTRY_DATA = {"countries":[{"iso":"US","name":"United States","dial":"1","pmin":10,"pmax":10,"postal":"^\\d{5}(-\\d{4})?$","states":"US"},{"iso":"CA","name":"Canada","dial":"1","pmin":10,"pmax":10,"postal":"^[A-Za-z]\\d[A-Za-z][ -]?\\d[A-Za-z]\\d$","states":"CA"},{"iso":"GB","name":"United Kingdom","dial":"44","pmin":9,"pmax":10,"postal":"^[A-Za-z]{1,2}\\d[A-Za-z\\d]?\\s?\\d[A-Za-z]{2}$","states":""},{"iso":"AU","name":"Australia","dial":"61","pmin":9,"pmax":9,"postal":"^\\d{4}$","states":"AU"},{"iso":"NZ","name":"New Zealand","dial":"64","pmin":8,"pmax":10,"postal":"^\\d{4}$","states":""},{"iso":"IE","name":"Ireland","dial":"353","pmin":7,"pmax":9,"postal":"^[A-Za-z]\\d{2}\\s?[A-Za-z\\d]{4}$","states":""},{"iso":"DE","name":"Germany","dial":"49","pmin":10,"pmax":11,"postal":"^\\d{5}$","states":""},{"iso":"FR","name":"France","dial":"33","pmin":9,"pmax":9,"postal":"^\\d{5}$","states":""},{"iso":"ES","name":"Spain","dial":"34","pmin":9,"pmax":9,"postal":"^\\d{5}$","states":""},{"iso":"IT","name":"Italy","dial":"39","pmin":9,"pmax":11,"postal":"^\\d{5}$","states":""},{"iso":"NL","name":"Netherlands","dial":"31","pmin":9,"pmax":9,"postal":"^\\d{4}\\s?[A-Za-z]{2}$","states":""},{"iso":"BE","name":"Belgium","dial":"32","pmin":8,"pmax":9,"postal":"^\\d{4}$","states":""},{"iso":"CH","name":"Switzerland","dial":"41","pmin":9,"pmax":9,"postal":"^\\d{4}$","states":""},{"iso":"AT","name":"Austria","dial":"43","pmin":10,"pmax":13,"postal":"^\\d{4}$","states":""},{"iso":"SE","name":"Sweden","dial":"46","pmin":7,"pmax":10,"postal":"^\\d{3}\\s?\\d{2}$","states":""},{"iso":"NO","name":"Norway","dial":"47","pmin":8,"pmax":8,"postal":"^\\d{4}$","states":""},{"iso":"DK","name":"Denmark","dial":"45","pmin":8,"pmax":8,"postal":"^\\d{4}$","states":""},{"iso":"FI","name":"Finland","dial":"358","pmin":9,"pmax":10,"postal":"^\\d{5}$","states":""},{"iso":"PT","name":"Portugal","dial":"351","pmin":9,"pmax":9,"postal":"^\\d{4}-?\\d{3}$","states":""},{"iso":"PL","name":"Poland","dial":"48","pmin":9,"pmax":9,"postal":"^\\d{2}-?\\d{3}$","states":""},{"iso":"GR","name":"Greece","dial":"30","pmin":10,"pmax":10,"postal":"^\\d{3}\\s?\\d{2}$","states":""},{"iso":"CZ","name":"Czechia","dial":"420","pmin":9,"pmax":9,"postal":"^\\d{3}\\s?\\d{2}$","states":""},{"iso":"HU","name":"Hungary","dial":"36","pmin":8,"pmax":9,"postal":"^\\d{4}$","states":""},{"iso":"RO","name":"Romania","dial":"40","pmin":9,"pmax":9,"postal":"^\\d{6}$","states":""},{"iso":"TR","name":"Turkey","dial":"90","pmin":10,"pmax":10,"postal":"^\\d{5}$","states":""},{"iso":"MX","name":"Mexico","dial":"52","pmin":10,"pmax":10,"postal":"^\\d{5}$","states":""},{"iso":"BR","name":"Brazil","dial":"55","pmin":10,"pmax":11,"postal":"^\\d{5}-?\\d{3}$","states":""},{"iso":"AR","name":"Argentina","dial":"54","pmin":10,"pmax":10,"postal":"^[A-Za-z]?\\d{4}[A-Za-z]{0,3}$","states":""},{"iso":"CL","name":"Chile","dial":"56","pmin":9,"pmax":9,"postal":"^\\d{7}$","states":""},{"iso":"CO","name":"Colombia","dial":"57","pmin":10,"pmax":10,"postal":"^\\d{6}$","states":""},{"iso":"PE","name":"Peru","dial":"51","pmin":9,"pmax":9,"postal":"^\\d{5}$","states":""},{"iso":"JP","name":"Japan","dial":"81","pmin":9,"pmax":10,"postal":"^\\d{3}-?\\d{4}$","states":""},{"iso":"KR","name":"South Korea","dial":"82","pmin":9,"pmax":10,"postal":"^\\d{5}$","states":""},{"iso":"CN","name":"China","dial":"86","pmin":11,"pmax":11,"postal":"^\\d{6}$","states":""},{"iso":"HK","name":"Hong Kong","dial":"852","pmin":8,"pmax":8,"postal":"","states":""},{"iso":"SG","name":"Singapore","dial":"65","pmin":8,"pmax":8,"postal":"^\\d{6}$","states":""},{"iso":"IN","name":"India","dial":"91","pmin":10,"pmax":10,"postal":"^\\d{6}$","states":""},{"iso":"PH","name":"Philippines","dial":"63","pmin":10,"pmax":10,"postal":"^\\d{4}$","states":""},{"iso":"TH","name":"Thailand","dial":"66","pmin":9,"pmax":9,"postal":"^\\d{5}$","states":""},{"iso":"MY","name":"Malaysia","dial":"60","pmin":9,"pmax":10,"postal":"^\\d{5}$","states":""},{"iso":"ID","name":"Indonesia","dial":"62","pmin":9,"pmax":12,"postal":"^\\d{5}$","states":""},{"iso":"VN","name":"Vietnam","dial":"84","pmin":9,"pmax":10,"postal":"^\\d{6}$","states":""},{"iso":"AE","name":"United Arab Emirates","dial":"971","pmin":8,"pmax":9,"postal":"","states":""},{"iso":"SA","name":"Saudi Arabia","dial":"966","pmin":9,"pmax":9,"postal":"^\\d{5}$","states":""},{"iso":"IL","name":"Israel","dial":"972","pmin":8,"pmax":9,"postal":"^\\d{5,7}$","states":""},{"iso":"EG","name":"Egypt","dial":"20","pmin":10,"pmax":10,"postal":"^\\d{5}$","states":""},{"iso":"ZA","name":"South Africa","dial":"27","pmin":9,"pmax":9,"postal":"^\\d{4}$","states":""},{"iso":"NG","name":"Nigeria","dial":"234","pmin":8,"pmax":10,"postal":"^\\d{6}$","states":""},{"iso":"KE","name":"Kenya","dial":"254","pmin":9,"pmax":9,"postal":"^\\d{5}$","states":""}],"states":{"US":["AL","AK","AZ","AR","CA","CO","CT","DE","DC","FL","GA","HI","ID","IL","IN","IA","KS","KY","LA","ME","MD","MA","MI","MN","MS","MO","MT","NE","NV","NH","NJ","NM","NY","NC","ND","OH","OK","OR","PA","RI","SC","SD","TN","TX","UT","VT","VA","WA","WV","WI","WY","PR","GU","VI"],"CA":["AB","BC","MB","NB","NL","NS","NT","NU","ON","PE","QC","SK","YT"],"AU":["ACT","NSW","NT","QLD","SA","TAS","VIC","WA"]}};
+const BILLING_FIELDS = { legalName: 200, taxId: 20, vatId: 24, mailLine1: 120, mailLine2: 120, mailLine3: 120, mailCity: 80, mailState: 40, mailPostal: 16, mailCountry: 2, billSame: 5, billLine1: 120, billLine2: 120, billLine3: 120, billCity: 80, billState: 40, billPostal: 16, billCountry: 2, acctContact: 120, acctPhoneCountry: 2, acctPhone: 20, invoiceEmail: 200, invoiceCc: 800, poNumber: 40, paymentTerms: 30, remitTo: 600 };
+const BILLING_TERMS = ['', 'Due on receipt', 'Net 15', 'Net 30', 'Net 45', 'Net 60', 'Net 90'];
+function validateBilling(b){
+  const errors = {};
+  const C = {}; BILLING_COUNTRY_DATA.countries.forEach(c => { C[c.iso] = c; });
+  const emailOk = e => /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(e);
+  const addr = (pre, label) => {
+    const any = ['Line1','Line2','Line3','City','State','Postal','Country'].some(k => b[pre + k]);
+    if (!any) return;
+    const c = C[b[pre + 'Country']];
+    if (!b[pre + 'Line1'] || b[pre + 'Line1'].length < 3) errors[pre + 'Line1'] = 'Enter the street address (Address 1).';
+    if ((b[pre + 'Line3'] && !b[pre + 'Line2'])) errors[pre + 'Line2'] = 'Fill Address 2 before Address 3, or clear Address 3.';
+    if (!b[pre + 'City'] || b[pre + 'City'].length < 2) errors[pre + 'City'] = 'Enter the city.';
+    if (!c) errors[pre + 'Country'] = 'Choose the country.';
+    else {
+      const st = BILLING_COUNTRY_DATA.states[c.states];
+      if (st && !st.includes(b[pre + 'State'])) errors[pre + 'State'] = 'Choose the state or province.';
+      if (!b[pre + 'Postal']) errors[pre + 'Postal'] = 'Enter the postal code.';
+      else if (c.postal && !new RegExp(c.postal).test(b[pre + 'Postal'])) errors[pre + 'Postal'] = 'That postal code does not match ' + c.name + '.';
+    }
+  };
+  addr('mail'); if (b.billSame !== 'true') addr('bill');
+  if (b.acctPhone || b.acctPhoneCountry){
+    const c = C[b.acctPhoneCountry];
+    if (!c) errors.acctPhoneCountry = 'Choose the country code.';
+    else if (!/^\d+$/.test(b.acctPhone || '') || b.acctPhone.length < c.pmin || b.acctPhone.length > c.pmax) errors.acctPhone = 'A ' + c.name + ' number has ' + (c.pmin === c.pmax ? c.pmin : c.pmin + ' to ' + c.pmax) + ' digits after +' + c.dial + '.';
+  }
+  if (b.invoiceEmail && !emailOk(b.invoiceEmail)) errors.invoiceEmail = 'Enter a valid email address.';
+  if (b.invoiceCc){ const list = b.invoiceCc.split(/[,;\s]+/).filter(Boolean); if (list.length > 10 || list.some(x => !emailOk(x))) errors.invoiceCc = 'Use up to 10 valid email addresses, separated by commas.'; }
+  const usHere = b.mailCountry === 'US' || b.billCountry === 'US' || (!b.mailCountry && !b.billCountry);
+  if (b.taxId && usHere && !/^\d{2}-?\d{7}$/.test(b.taxId)) errors.taxId = 'A U.S. EIN is 9 digits, like 12-3456789.';
+  if (b.vatId && !/^[A-Za-z0-9][A-Za-z0-9 .\-]{3,23}$/.test(b.vatId)) errors.vatId = 'Use 4 to 24 letters, numbers, spaces or dashes.';
+  if (b.poNumber && !/^[A-Za-z0-9][A-Za-z0-9 _\-\/#]{0,39}$/.test(b.poNumber)) errors.poNumber = 'Use letters, numbers, dashes or slashes.';
+  if (!BILLING_TERMS.includes(b.paymentTerms || '')) errors.paymentTerms = 'Choose one of the listed terms.';
+  if (b.legalName && b.legalName.length < 2) errors.legalName = 'Enter the full legal name.';
+  return errors;
+}
 function cleanBilling(input, existingJson){
   let out = {}; try { out = JSON.parse(existingJson || '{}') || {}; } catch (e){ out = {}; }
-  if (!input || typeof input !== 'object') return out;
+  if (!input || typeof input !== 'object') return { out, errors: {} };
   Object.keys(BILLING_FIELDS).forEach(k => {
     if (input[k] === undefined) return;
-    out[k] = k === 'billingSameAsMailing' ? (input[k] ? 'true' : '') : String(input[k] == null ? '' : input[k]).trim().slice(0, BILLING_FIELDS[k]);
+    out[k] = k === 'billSame' ? (input[k] ? 'true' : '') : String(input[k] == null ? '' : input[k]).trim().slice(0, BILLING_FIELDS[k]);
   });
-  return out;
+  if (out.taxId && /^\d{9}$/.test(out.taxId)) out.taxId = out.taxId.slice(0, 2) + '-' + out.taxId.slice(2);
+  if (out.billSame === 'true') ['Line1','Line2','Line3','City','State','Postal','Country'].forEach(k => { out['bill' + k] = out['mail' + k] || ''; });
+  return { out, errors: validateBilling(out) };
 }
+// The 3-letter partner code is calculated from the company name and used by default; an Admin can replace it (see /partner-code).
+function suggestPartnerCode(company){
+  const stop = /^(the|and|of|inc|llc|ltd|co|corp|company)$/i;
+  const w = String(company || '').replace(/&/g, ' ').replace(/[^A-Za-z ]/g, ' ').trim().split(/\s+/).filter(x => x && !stop.test(x));
+  if (!w.length) return '';
+  if (w.length === 1) return w[0].slice(0, 3).toUpperCase();
+  if (w.length === 2) return (w[0][0] + w[1].slice(0, 2)).toUpperCase();
+  return w.map(x => x[0]).join('').slice(0, 3).toUpperCase();
+}
+function effectivePartnerCode(accountId){
+  try {
+    const a = db.prepare('SELECT partnerCode, company FROM accounts WHERE accountId = ?').get(accountId);
+    if (!a) return '';
+    return threeLetterCode(a.partnerCode) || suggestPartnerCode(a.company);
+  } catch (e){ return ''; }
+}
+createTableIfNeeded(`CREATE TABLE IF NOT EXISTS campaign_code_changes (
+  id TEXT PRIMARY KEY, accountId TEXT NOT NULL, campaignId TEXT, oldCode TEXT, newCode TEXT, changedAt TEXT, changedBy TEXT
+)`);
 function generateCampaignCode(accountId, partnerCode, productCode, startDate){
-  const cleanPartner = threeLetterCode(partnerCode);
+  const cleanPartner = threeLetterCode(partnerCode) || effectivePartnerCode(accountId);
   const cleanProduct = threeLetterCode(productCode);
   if (!cleanPartner || !cleanProduct) return null;
   const d = startDate ? new Date(startDate) : new Date();
@@ -24266,11 +24324,11 @@ function buildTrainTheBrain(accountId){
   const steps = [
     { key: 'company', title: 'Your company', minutes: 3, gain: 'Everything else reads from this: what you sell, who you sell to, and how you look.', items: [
       { label: 'Company profile', done: !!(websiteUrl && (A('assessmentDescription') || A('websiteContextJson') || A('onboardingIndustryCode') || cnt("SELECT COUNT(*) AS n FROM ai_brain_contributions WHERE accountId = ? AND sourceType = 'website_scan'", accountId) > 0)), gain: 'Add your website and the Brain reads it to fill in the profile.', step: 'companyProfile' },
+      { label: 'Competitive positioning', done: yes(A('competitivePositioningApproved')), gain: 'Sets who you are measured against. Ongoing tracking lives in Strategy.', step: 'competitivePositioning' } ] },
+    { key: 'brand', title: 'Your brand themes', minutes: 4, gain: 'Everything that trains the Brain on your brand: description, product themes, how your website reads, how you sell, corporate goals, style and website examples.', items: [
+      { label: 'Brand themes', done: !!(cnt('SELECT COUNT(*) AS n FROM accounts WHERE accountId = ? AND brandDescriptionApproved = 1', accountId) > 0), gain: 'Brand description, product themes, website understanding, how you sell and corporate goals, each as its own theme.', step: 'brandThemes' },
       { label: 'Style guide: colors and fonts', done: yes(A('styleAssetsApproved')), gain: 'Keeps every draft and creative on brand.', step: 'styleAssets' },
-      { label: 'Website examples', done: examples > 0, gain: 'Real pages from your site become copy examples.', step: 'websiteExamples' },
-      { label: 'Competitive positioning', done: yes(A('competitivePositioningApproved')), gain: 'Sets who you are measured against. Ongoing tracking lives in Strategy.', step: 'competitivePositioning' },
-      { label: 'Facts the Brain can use', done: (() => { try { return db.prepare("SELECT COUNT(*) AS n FROM brain_facts WHERE accountId = ? AND status = 'active'").get(accountId).n > 0; } catch (e) { return false; } })(), gain: 'Confirmed facts about your brand, products and destinations. Answers to customer questions are written only from these.', step: 'brainFacts' },
-      { label: 'Search keywords', done: (() => { try { return srchKeywordsForAccount(accountId).liveCount > 0; } catch (e) { return false; } })(), gain: 'The queries your customers use. Press releases and website copy are optimized toward them.', step: 'searchKeywords' } ] },
+      { label: 'Website examples', done: examples > 0, gain: 'Real pages from your site become copy examples.', step: 'websiteExamples' } ] },
     { key: 'connections', title: 'Your connections', minutes: 5, gain: 'Connect your ad and analytics accounts once and the Brain learns from your real spend, delivery and traffic every morning.', items: [
       { label: 'Meta ads', done: (() => { try { return !!metaConnectionView(accountId).connected; } catch (e) { return false; } })(), gain: 'Daily spend, impressions, reach and clicks from Facebook and Instagram.', step: 'connectMeta' },
       { label: 'Google Analytics 4', done: (() => { try { return !!googleConnectionView(accountId, 'ga4').connected || rowsOf('account_ga4_daily') > 0; } catch (e) { return false; } })(), gain: 'Daily sessions, engagement and key events by channel.', step: 'connectGa4' },
@@ -37178,6 +37236,8 @@ async function handleRequestInner(req, res) {
         try { record.account.websiteProfileRollup = websiteProfileRollup(record.account.accountId); }
         catch (e){ record.account.websiteProfileRollup = null; }
       }
+      try { if (record.account) record.account.effectivePartnerCode = effectivePartnerCode(accountId); } catch (e){}
+      try { record.account.activeMemberCount = db.prepare("SELECT COUNT(*) AS n FROM team_members WHERE accountId = ? AND (status IS NULL OR status <> 'inactive') AND (memberkind IS NULL OR memberkind NOT IN ('recipient'))").get(accountId).n; } catch (e){}
       try { record.draftAllowance = draftAllowanceFor(accountId); } catch (e){}
       try { record.levelStatus = levelStatusFor(db.prepare('SELECT paidTier, paidTierActivatedAt FROM accounts WHERE accountId = ?').get(accountId)); } catch (e){}
       return sendJson(res, 200, record);
@@ -38039,6 +38099,38 @@ async function handleRequestInner(req, res) {
       }
       db.prepare('UPDATE accounts SET customlib = ? WHERE accountId = ?').run(JSON.stringify(clean), accountId);
       return sendJson(res, 200, { positions: clean });
+    }
+
+    // GET /api/accounts/:id/partner-code?code=ABC — current code and how many Campaign IDs a change would rewrite.
+    // POST /api/accounts/:id/partner-code { partnerCode, confirm:true } — Admin only; rewrites every Campaign ID for this account and logs old/new.
+    if (parts.length === 4 && parts[0] === 'api' && parts[1] === 'accounts' && parts[3] === 'partner-code' && (req.method === 'GET' || req.method === 'POST')){
+      const accountId = decodeURIComponent(parts[2]);
+      if (req.method === 'GET'){
+        if (!requireAccount(req, res, accountId)) return;
+        const n = db.prepare('SELECT COUNT(*) AS n FROM campaigns WHERE accountId = ? AND campaignCode IS NOT NULL').get(accountId).n;
+        return sendJson(res, 200, { partnerCode: effectivePartnerCode(accountId), isDefault: !threeLetterCode((db.prepare('SELECT partnerCode FROM accounts WHERE accountId = ?').get(accountId) || {}).partnerCode), campaignsAffected: n });
+      }
+      if (!requireAdminMember(req, res, accountId)) return;
+      const body = await readBody(req);
+      const newCode = threeLetterCode(body.partnerCode);
+      if (newCode.length !== 3) return sendJson(res, 400, { error: 'The partner code is exactly 3 letters.' });
+      const oldCode = effectivePartnerCode(accountId);
+      const rows = db.prepare('SELECT id, campaignCode FROM campaigns WHERE accountId = ? AND campaignCode IS NOT NULL').all(accountId);
+      if (newCode === oldCode) return sendJson(res, 200, { partnerCode: newCode, campaignsUpdated: 0 });
+      if (body.confirm !== true && rows.length) return sendJson(res, 409, { error: 'Confirm the change: ' + rows.length + ' Campaign ID' + (rows.length === 1 ? '' : 's') + ' will be rewritten.', campaignsAffected: rows.length });
+      const now = new Date().toISOString();
+      const sess = authenticate(req) || {}; const who = sess.memberId || sess.platformuserid || sess.accountId || 'admin';
+      let changed = 0;
+      rows.forEach(r => {
+        const tail = String(r.campaignCode).replace(/^[A-Za-z]{3}-/, '');
+        let code = `${newCode}-${tail}`; let n = 2;
+        while (code !== r.campaignCode && db.prepare('SELECT id FROM campaigns WHERE campaignCode = ? AND id <> ?').get(code, r.id)){ code = `${newCode}-${tail}-${n}`; n += 1; }
+        db.prepare('UPDATE campaigns SET campaignCode = ? WHERE id = ?').run(code, r.id);
+        db.prepare('INSERT INTO campaign_code_changes (id, accountId, campaignId, oldCode, newCode, changedAt, changedBy) VALUES (?, ?, ?, ?, ?, ?, ?)').run(crypto.randomUUID(), accountId, r.id, r.campaignCode, code, now, String(who));
+        changed += 1;
+      });
+      db.prepare('UPDATE accounts SET partnerCode = ? WHERE accountId = ?').run(newCode, accountId);
+      return sendJson(res, 200, { partnerCode: newCode, campaignsUpdated: changed });
     }
 
     // PUT /api/accounts/:id/default-start — { startPage } the page everyone on this account sees first unless they chose their own. Admin only. Empty = Brain Dump.
@@ -39795,6 +39887,14 @@ async function handleRequestInner(req, res) {
       const existing = db.prepare('SELECT * FROM accounts WHERE accountId = ?').get(accountId);
       if (!existing) return sendJson(res, 404, { error: 'account not found' });
       const body = await readBody(req);
+      const billingResult = body.billing !== undefined ? cleanBilling(body.billing, existing.billingJson) : null;
+      if (billingResult && Object.keys(billingResult.errors).length) return sendJson(res, 400, { error: 'Some billing fields need attention.', errors: billingResult.errors });
+      if (body.websiteUrl !== undefined){
+        const w = String(body.websiteUrl || '').trim();
+        let u = null;
+        if (w){ try { const x = new URL(/^https?:\/\//i.test(w) ? w : 'https://' + w); if (x.hostname.includes('.') && x.hostname.length > 3) u = x.origin + (x.pathname !== '/' ? x.pathname : ''); } catch (e){} if (!u) return sendJson(res, 400, { error: 'Enter a valid website address, like yourcompany.com.', errors: { websiteUrl: 'Enter a valid website address, like yourcompany.com.' } }); }
+        try { db.prepare('UPDATE accounts SET websiteUrl = ? WHERE accountId = ?').run(u, accountId); } catch (e){}
+      }
       const merged = {
         // Round 69 — Company name, per direct instruction: editable from
         // the portal's account settings view, same merge-update convention
@@ -39824,10 +39924,9 @@ async function handleRequestInner(req, res) {
         // trusting the frontend's live uppercasing) since this becomes part
         // of every Campaign Code generated for this account.
         // 2026-11-29 — NULL (not '') until a client sets it on the full Company Profile; free-assessment accounts never carry one.
-        partnerCode: body.partnerCode !== undefined
-          ? (String(body.partnerCode || '').replace(/[^A-Za-z]/g, '').toUpperCase().slice(0, 3) || null)
-          : existing.partnerCode,
-        billingJson: body.billing !== undefined ? JSON.stringify(cleanBilling(body.billing, existing.billingJson)) : existing.billingJson,
+        // Changing the code rewrites Campaign IDs, so it only happens through POST /api/accounts/:id/partner-code (Admin, confirmed).
+        partnerCode: existing.partnerCode,
+        billingJson: billingResult ? JSON.stringify(billingResult.out) : existing.billingJson,
         // 2026-09-15 — Corporate Goals, same merge-update convention as
         // productsServices above: free text, only overwritten when this
         // call actually sent a value.
