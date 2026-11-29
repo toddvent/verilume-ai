@@ -26389,6 +26389,9 @@ function base64url(input){
 const TWILIO_ACCOUNT_SID = process.env.TWILIO_ACCOUNT_SID || '';
 const TWILIO_AUTH_TOKEN = process.env.TWILIO_AUTH_TOKEN || '';
 const TWILIO_VERIFY_SERVICE_SID = process.env.TWILIO_VERIFY_SERVICE_SID || '';
+// 2026-11-29 — optional override of the name in the text. Unset by default, so the Verify service's own Friendly name ("Verilume AI Brain") is used.
+// Set TWILIO_VERIFY_FRIENDLY_NAME to send a different name with every verification. Text in parentheses is stripped.
+const TWILIO_VERIFY_FRIENDLY_NAME = String(process.env.TWILIO_VERIFY_FRIENDLY_NAME || '').replace(/\(.*?\)/g, '').trim().slice(0, 30);
 const TWILIO_CONFIGURED = !!(TWILIO_ACCOUNT_SID && TWILIO_AUTH_TOKEN && TWILIO_VERIFY_SERVICE_SID);
 
 function twilioAuthHeader(){
@@ -26437,7 +26440,7 @@ async function sendVerificationCode(phone){
     const resp = await fetch(`https://verify.twilio.com/v2/Services/${encodeURIComponent(TWILIO_VERIFY_SERVICE_SID)}/Verifications`, {
       method: 'POST',
       headers: { 'Authorization': twilioAuthHeader(), 'Content-Type': 'application/x-www-form-urlencoded' },
-      body: new URLSearchParams({ To: toE164(phone) || phone, Channel: 'sms' })
+      body: new URLSearchParams(Object.assign({ To: toE164(phone) || phone, Channel: 'sms' }, TWILIO_VERIFY_FRIENDLY_NAME ? { CustomFriendlyName: TWILIO_VERIFY_FRIENDLY_NAME } : {}))
     });
     const data = await resp.json().catch(() => ({}));
     if (!resp.ok) throw new Error((data && data.message) || `Twilio Verify responded ${resp.status}`);
