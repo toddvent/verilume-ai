@@ -204,17 +204,8 @@ Example sentences in this voice:
       ACCOUNT_ID
     );
 
-  const industryTrendsText = `${INDUSTRY} — Industry Trends
-
-Note: this is Claude reasoning from known category patterns, not a live market-research pull — treat it as a starting hypothesis to sanity-check against real data, not a sourced claim.
-
-Category shape: Luxury and expedition cruise brands serving Gen X, Baby Boomer, and Silent Generation travelers (skewing high-net-worth and wealthy) are increasingly judged less on any single voyage and more on the consistency of the experience across the whole journey — from the first search result through the post-voyage relationship.
-
-What's shifting: expectations set by direct-to-consumer luxury travel brands now travel across categories — response speed on booking questions, personalization of shore excursions, and follow-through after the voyage are compared against the best experience a traveler has had anywhere, not just against other cruise lines.
-
-Where this account's own Media/CX scorecard fits: use the Promise-Delivery Map placement (Dashboard, module 01) alongside this read — a brand strong on Media (as this one is, on Creative Visuals) but weaker on CX in the high-touch booking and delivery layers is especially exposed, since national luxury-travel buyers in this space compare on delivery, not just reach.
-
-Open question this doesn't resolve: which named competitors are actually setting the comparison bar for this account's customers — see Direct Competitors below.`;
+  // Left empty on purpose: Industry Trends is only ever filled by a live, sourced search.
+  const industryTrendsText = '';
 
   // Real, named competitors — established ultra-luxury/expedition cruise
   // lines Atlas Ocean Voyages actually competes against for the same

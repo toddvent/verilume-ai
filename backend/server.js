@@ -42721,7 +42721,8 @@ Submit your response via the campaign_intake_turn tool.`;
       if (!provider) return sendJson(res, 200, { ok: false, error: 'No web-search provider is configured, so a researched read of industry trends is not available.' });
       let text = '', cited = [];
       try {
-        const r = await aicAsk(provider.key, `Summarize the current trends shaping the ${account.industry || 'travel'} industry that matter for marketing and product planning at ${account.company || 'a company'} over the next 12 months: consumer demand, pricing, channels and media costs, technology, regulation. Be specific, dated where possible, and note when something is a forecast rather than reported.`);
+        const trendQ = `Summarize the current trends shaping the ${account.industry || 'travel'} industry that matter for marketing and product planning at ${account.company || 'a company'} over the next 12 months: consumer demand, pricing, channels and media costs, technology, regulation. Be specific, dated where possible, and note when something is a forecast rather than reported.`;
+        let r = null; for (let n = 0; n < 3 && !r; n++){ try { r = await aicAsk(provider.key, trendQ); } catch (e){ if (!/HTTP 429|rate limit/i.test(String(e && e.message)) || n === 2) throw e; await new Promise(w => setTimeout(w, 4000 * (n + 1))); } }
         text = String(r.text || '').trim(); cited = (r.cited || []).slice(0, 8).map(c => ({ url: c.url, title: c.title || c.url }));
       } catch (e){ return sendJson(res, 502, { ok: false, error: 'Trend research failed: ' + String(e && e.message || e).slice(0, 200) }); }
       if (!text) return sendJson(res, 200, { ok: false, error: 'The search returned no answer.' });
