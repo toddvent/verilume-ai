@@ -40509,7 +40509,7 @@ async function handleRequestInner(req, res) {
         global.__ttbCache = global.__ttbCache || new Map();
         const fresh = new URL(req.url, 'http://x').searchParams.get('fresh') === '1';
         const hit = global.__ttbCache.get(accountId);
-        if (!fresh && hit && Date.now() - hit.t < 20000) return sendJson(res, 200, hit.v);
+        if (!fresh && hit && Date.now() - hit.t < 120000) return sendJson(res, 200, hit.v);
         const v = buildTrainTheBrain(accountId);
         global.__ttbCache.set(accountId, { t: Date.now(), v });
         return sendJson(res, 200, v);
