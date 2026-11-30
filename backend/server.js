@@ -98,7 +98,7 @@ const path = require('path');
 // any DATABASE_URL question. If a request's logs don't show this exact
 // line, the crash-fix deploy hasn't actually taken effect yet, no matter
 // what the deploy dashboard says.
-console.log('[server.js] BUILD MARKER: 2026-11-25-r115-platform-docs-library (also check GET /api/health -> buildStamp)');
+console.log('[server.js] BUILD MARKER: 2026-11-30-brand-docs-diag (also check GET /api/health -> buildStamp)');
 const crypto = require('crypto');
 const fs = require('fs');
 const { spawn } = require('child_process');
@@ -34726,7 +34726,7 @@ function ciBattleBriefPdf(account, row, logoPng){
   return Buffer.concat(parts);
 }
 
-let VLDOCS = null; try { VLDOCS = require('./vl-docs.js'); } catch (e){ console.log('[docs] vl-docs.js not loaded, using the basic PDF layout: ' + String(e && e.message).slice(0, 120)); }
+let VLDOCS = null, VLDOCS_ERR = ''; try { VLDOCS = require('./vl-docs.js'); } catch (e){ VLDOCS_ERR = String(e && e.message || e).slice(0, 140); console.log('[docs] vl-docs.js not loaded, using the basic PDF layout: ' + VLDOCS_ERR); }
 const VL_VOICE = () => (VLDOCS ? '\n\n' + VLDOCS.VOICE_RULES : '');
 // Turns researched text into a structured consulting-style document (answer first, action titles, bold lead-ins), then checks it against the voice rules.
 async function vlConsultingDoc(account, text, industry, kind){
@@ -36062,7 +36062,7 @@ async function handleRequestInner(req, res) {
         dbReachable, dbMs, ...(dbError ? { dbError } : {}),
         queues: { claude: aiQueues.anthropic.snapshot(), openai: aiQueues.openai.snapshot(), xai: aiQueues.xai.snapshot(), gemini: aiQueues.gemini.snapshot(), voice: voiceQueue.snapshot() },
         dbHost: (() => { try { return process.env.DATABASE_URL ? new URL(process.env.DATABASE_URL).hostname : null; } catch (e){ return 'unparseable DATABASE_URL'; } })(),
-        buildStamp: '2026-11-25-r115-platform-docs-library',
+        buildStamp: '2026-11-30-brand-docs-diag', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || null },
         interviewWeeklyCap: INTERVIEW_WEEKLY_CAP,
         xaiPrModel: (process.env.XAI_PR_MODEL || '').trim() || null,
         // 2026-09-27 — which vendor integrations this running instance has
@@ -42760,7 +42760,7 @@ Submit your response via the campaign_intake_turn tool.`;
       let logo = null; try { const m = /^data:image\/png;base64,([A-Za-z0-9+\/=]+)$/.exec(String(body.logoPng || '')); if (m && m[1].length < 1500000) logo = Buffer.from(m[1], 'base64'); } catch (e){}
       const d = body.updated && !isNaN(new Date(body.updated)) ? new Date(body.updated) : new Date();
       const updatedTxt = d.toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' }); const indName = String(body.industry || account.industry || '').slice(0, 80);
-      let pdf = null;
+      let pdf = null; let layoutNote = VLDOCS ? (VLDOCS.available() ? '' : 'pdf library missing') : ('vl-docs.js not loaded: ' + VLDOCS_ERR);
       if (VLDOCS && VLDOCS.available()){
         try {
           const cdoc = await vlConsultingDoc(account, ciCleanTrendText(text), indName, 'industry trends review');
@@ -42769,11 +42769,11 @@ Submit your response via the campaign_intake_turn tool.`;
             'Information is provided as is, without warranty of accuracy, completeness or fitness for a particular purpose. Verify material facts against the cited sources before relying on them.',
             'Third-party names, marks and content referenced here belong to their respective owners and are cited for identification and commentary only. Verilume is not affiliated with or endorsed by them.',
             'Copyright ' + new Date().getFullYear() + ' Verilume. All rights reserved. Prepared for ' + (account.company || 'the client') + ' for internal planning use. Do not reproduce or redistribute without permission.'] });
-        } catch (e){ console.log('[docs] branded PDF failed, using basic layout: ' + String(e && e.message).slice(0, 200)); pdf = null; }
+        } catch (e){ layoutNote = 'branded build failed: ' + String(e && e.message || e).slice(0, 120); console.log('[docs] branded PDF failed, using basic layout: ' + layoutNote); pdf = null; }
       }
       if (!pdf){ try { pdf = ciTrendsPdf(account, { industry: indName, updated: updatedTxt, text }, logo); } catch (e){ return sendJson(res, 500, { error: 'Could not build the PDF.' }); } }
       const slug = String(body.industry || account.industry || 'industry').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40) || 'industry';
-      res.writeHead(200, { 'Content-Type': 'application/pdf', 'Content-Disposition': `attachment; filename="${slug}-review.pdf"` });
+      res.writeHead(200, { 'Content-Type': 'application/pdf', 'Content-Disposition': `attachment; filename="${slug}-review.pdf"`, 'X-VL-Layout': pdf && !layoutNote ? 'branded' : ('basic: ' + (layoutNote || 'unknown').replace(/[^\x20-\x7e]/g, ' ').slice(0, 140)), 'Access-Control-Expose-Headers': 'X-VL-Layout' });
       return res.end(pdf);
     }
 

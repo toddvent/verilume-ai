@@ -9964,7 +9964,7 @@ window.ctDownloadTrendsPdf=async function(){
     var b=await r.blob(),u=URL.createObjectURL(b),a=document.createElement("a");
     a.href=u;a.download=String(state.industry||"industry").toLowerCase().replace(/[^a-z0-9]+/g,"-").replace(/^-|-$/g,"")+"-review.pdf";
     document.body.appendChild(a);a.click();a.remove();setTimeout(function(){URL.revokeObjectURL(u)},4e3);
-    if(st)st.textContent="PDF downloaded.";
+    var lay=r.headers.get("X-VL-Layout")||"";if(st)st.textContent=lay&&lay!=="branded"?"PDF downloaded, but in the basic layout ("+lay+")":"PDF downloaded.";
   }catch(e){if(st)st.textContent="Could not reach the backend to build the PDF."}
 };
 (function(){var ta=document.getElementById("ctIndustryTrendsText");if(ta)ta.addEventListener("blur",function(){var c=window.ctCleanMd(ta.value);if(c!==ta.value){ta.value=c;try{state.positioning.industryTrendsText=c}catch(e){}}})})();
