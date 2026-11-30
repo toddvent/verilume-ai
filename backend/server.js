@@ -98,7 +98,7 @@ const path = require('path');
 // any DATABASE_URL question. If a request's logs don't show this exact
 // line, the crash-fix deploy hasn't actually taken effect yet, no matter
 // what the deploy dashboard says.
-console.log('[server.js] BUILD MARKER: 2026-11-30-brand-docs-competitor (also check GET /api/health -> buildStamp)');
+console.log('[server.js] BUILD MARKER: 2026-11-30-saved-docs (also check GET /api/health -> buildStamp)');
 const crypto = require('crypto');
 const fs = require('fs');
 const { spawn } = require('child_process');
@@ -34209,6 +34209,40 @@ ensureColumn('competitor_profiles', 'placementsJson', 'TEXT');
 ensureColumn('competitor_profiles', 'placementsGeneratedAt', 'TEXT');
 ensureColumn('competitor_profiles', 'trendJson', 'TEXT');
 ensureColumn('competitor_profiles', 'trendGeneratedAt', 'TEXT');
+
+// Saved documents (2026-11-30): every branded PDF is stored on the account so it can be reopened without regenerating (and without another AI pass).
+createTableIfNeeded(`
+  CREATE TABLE IF NOT EXISTS account_documents (
+    docId TEXT PRIMARY KEY,
+    accountId TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    refKey TEXT NOT NULL,
+    title TEXT,
+    filename TEXT,
+    pdfB64 TEXT,
+    bytes INTEGER,
+    sourceHash TEXT,
+    createdAt TEXT NOT NULL
+  );
+`);
+ensureColumn('accounts', 'industryTrendsUpdatedAt', 'TEXT');
+function docHash(x){ return crypto.createHash('sha1').update(typeof x === 'string' ? x : JSON.stringify(x)).digest('hex'); }
+function docSave(accountId, kind, refKey, title, filename, buf, hash){
+  try {
+    const id = 'doc_' + crypto.randomBytes(8).toString('hex');
+    db.prepare('INSERT INTO account_documents (docId, accountId, kind, refKey, title, filename, pdfB64, bytes, sourceHash, createdAt) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').run(id, accountId, kind, refKey, title, filename, buf.toString('base64'), buf.length, hash, new Date().toISOString());
+    const old = db.prepare('SELECT docId FROM account_documents WHERE accountId = ? AND kind = ? AND refKey = ? ORDER BY createdAt DESC').all(accountId, kind, refKey).slice(8);
+    old.forEach(o => db.prepare('DELETE FROM account_documents WHERE docId = ?').run(aliasVal(o, 'docId')));
+    return id;
+  } catch (e){ console.log('[docs] could not save PDF to the account: ' + String(e && e.message || e).slice(0, 140)); return null; }
+}
+function docFind(accountId, kind, refKey, hash){
+  try { const r = db.prepare('SELECT * FROM account_documents WHERE accountId = ? AND kind = ? AND refKey = ? AND sourceHash = ? ORDER BY createdAt DESC').get(accountId, kind, refKey, hash); return r ? { id: aliasVal(r, 'docId'), buf: Buffer.from(aliasVal(r, 'pdfB64') || '', 'base64'), createdAt: aliasVal(r, 'createdAt') } : null; } catch (e){ return null; }
+}
+function docSendPdf(res, buf, filename, extra){
+  res.writeHead(200, Object.assign({ 'Content-Type': 'application/pdf', 'Content-Disposition': `attachment; filename="${filename}"`, 'Access-Control-Expose-Headers': 'X-VL-Layout, X-VL-Saved' }, extra || {}));
+  return res.end(buf);
+}
 const CI_UA = process.env.CI_FETCH_USER_AGENT || 'Mozilla/5.0 (compatible; VerilumeResearch/1.0; +https://verilume.ai)';
 function ciKey(name){ return String(name || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim(); }
 function ciPublicUrl(u){
@@ -36124,7 +36158,7 @@ async function handleRequestInner(req, res) {
         dbReachable, dbMs, ...(dbError ? { dbError } : {}),
         queues: { claude: aiQueues.anthropic.snapshot(), openai: aiQueues.openai.snapshot(), xai: aiQueues.xai.snapshot(), gemini: aiQueues.gemini.snapshot(), voice: voiceQueue.snapshot() },
         dbHost: (() => { try { return process.env.DATABASE_URL ? new URL(process.env.DATABASE_URL).hostname : null; } catch (e){ return 'unparseable DATABASE_URL'; } })(),
-        buildStamp: '2026-11-30-brand-docs-competitor', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
+        buildStamp: '2026-11-30-saved-docs', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
         interviewWeeklyCap: INTERVIEW_WEEKLY_CAP,
         xaiPrModel: (process.env.XAI_PR_MODEL || '').trim() || null,
         // 2026-09-27 — which vendor integrations this running instance has
@@ -42787,10 +42821,13 @@ Submit your response via the campaign_intake_turn tool.`;
       const row = ciReadRow(accountId, String(body.competitorName || '').trim());
       if (!row || !row.battleBrief) return sendJson(res, 400, { error: 'Generate the Battle Brief for this competitor first.' });
       let logo = null; try { const m = /^data:image\/png;base64,([A-Za-z0-9+\/=]+)$/.exec(String(body.logoPng || '')); if (m && m[1].length < 1500000) logo = Buffer.from(m[1], 'base64'); } catch (e){}
+      const hashB = docHash({ v: 1, b: row.battleBrief, p: row.profile && row.profile.mediaMixEstimate, s: (row.sources || []).map(x => x.url), c: account.company });
+      const slugB = ciKey(row.competitorName).replace(/\s+/g, '-') || 'competitor';
+      if (!body.regenerate){ const hit = docFind(accountId, 'battle_brief', ciKey(row.competitorName), hashB); if (hit && hit.buf.length) return docSendPdf(res, hit.buf, `battle-brief-${slugB}.pdf`, { 'X-VL-Layout': 'branded', 'X-VL-Saved': 'reused' }); }
       let pdf = null, layoutNote = '';
       if (VLDOCS && VLDOCS.available()){ try { pdf = await VLDOCS.renderPdf(ciBattleDoc(account, row), { eyebrow: 'Competitive battle brief', runningTitle: 'Battle brief: ' + row.competitorName, updated: row.battleGeneratedAt && !isNaN(new Date(row.battleGeneratedAt)) ? new Date(row.battleGeneratedAt).toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' }) : '', client: account.company || '', notices: CI_DOC_NOTICES() }); } catch (e){ layoutNote = 'branded build failed: ' + String(e && e.message || e).slice(0, 120); console.log('[docs] battle brief branded PDF failed: ' + layoutNote); pdf = null; } } else layoutNote = VLDOCS ? 'pdf library missing' : 'vl-docs.js not loaded';
       if (!pdf){ try { pdf = ciBattleBriefPdf(account, row, logo); } catch (e){ return sendJson(res, 500, { error: 'Could not build the PDF.' }); } }
-      const slug = ciKey(row.competitorName).replace(/\s+/g, '-') || 'competitor';
+      const slug = slugB; if (pdf && !layoutNote) docSave(accountId, 'battle_brief', ciKey(row.competitorName), 'Battle brief: ' + row.competitorName, `battle-brief-${slug}.pdf`, pdf, hashB);
       res.writeHead(200, { 'Content-Type': 'application/pdf', 'Content-Disposition': `attachment; filename="battle-brief-${slug}.pdf"`, 'X-VL-Layout': layoutNote ? 'basic: ' + layoutNote.replace(/[^\x20-\x7e]/g, ' ') : 'branded', 'Access-Control-Expose-Headers': 'X-VL-Layout' });
       return res.end(pdf);
     }
@@ -42803,8 +42840,11 @@ Submit your response via the campaign_intake_turn tool.`;
       const row = ciReadRow(accountId, String(body.competitorName || '').trim());
       if (!row || !row.profile) return sendJson(res, 400, { error: 'Build the sourced profile for this competitor first.' });
       if (!VLDOCS || !VLDOCS.available()) return sendJson(res, 500, { error: 'The document layout is not available on the server right now.' });
+      const hashP = docHash({ v: 1, p: row.profile, t: row.trend, s: (row.sources || []).map(x => x.url), c: account.company });
+      const slugP = ciKey(row.competitorName).replace(/\s+/g, '-') || 'competitor';
+      if (!body.regenerate){ const hit = docFind(accountId, 'competitor_profile', ciKey(row.competitorName), hashP); if (hit && hit.buf.length) return docSendPdf(res, hit.buf, `competitor-profile-${slugP}.pdf`, { 'X-VL-Saved': 'reused' }); }
       let pdf; try { pdf = await VLDOCS.renderPdf(ciProfileDoc(account, row), { eyebrow: 'Competitor profile', runningTitle: 'Competitor profile: ' + row.competitorName, updated: row.profileGeneratedAt && !isNaN(new Date(row.profileGeneratedAt)) ? new Date(row.profileGeneratedAt).toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' }) : '', client: account.company || '', notices: CI_DOC_NOTICES() }); } catch (e){ console.log('[docs] profile PDF failed: ' + String(e && e.message || e).slice(0, 160)); return sendJson(res, 500, { error: 'Could not build the PDF.' }); }
-      const slug = ciKey(row.competitorName).replace(/\s+/g, '-') || 'competitor';
+      const slug = slugP; docSave(accountId, 'competitor_profile', ciKey(row.competitorName), 'Competitor profile: ' + row.competitorName, `competitor-profile-${slug}.pdf`, pdf, hashP);
       res.writeHead(200, { 'Content-Type': 'application/pdf', 'Content-Disposition': `attachment; filename="competitor-profile-${slug}.pdf"` });
       return res.end(pdf);
     }
@@ -42827,6 +42867,29 @@ Submit your response via the campaign_intake_turn tool.`;
       return sendJson(res, 200, { ok: true, text, cited, competitorMoves: recent, provider: provider.key });
     }
 
+    if (req.method === 'POST' && parts.length === 4 && parts[0] === 'api' && parts[1] === 'accounts' && parts[3] === 'industry-trends-save'){
+      const accountId = decodeURIComponent(parts[2]);
+      if (!requireAccount(req, res, accountId)) return;
+      const body = await readBody(req);
+      const text = String(body.text || '').slice(0, 60000).trim();
+      if (text.length < 40) return sendJson(res, 400, { error: 'There is no Industry Trends text to save.' });
+      const now = new Date().toISOString();
+      db.prepare('UPDATE accounts SET industryTrendsText = ?, industryTrendsUpdatedAt = ? WHERE accountId = ?').run(text, now, accountId);
+      return sendJson(res, 200, { ok: true, savedAt: now });
+    }
+    if (req.method === 'GET' && parts.length === 4 && parts[0] === 'api' && parts[1] === 'accounts' && parts[3] === 'documents'){
+      const accountId = decodeURIComponent(parts[2]);
+      if (!requireAccount(req, res, accountId)) return;
+      const rows = db.prepare('SELECT docId, kind, refKey, title, filename, bytes, createdAt FROM account_documents WHERE accountId = ? ORDER BY createdAt DESC').all(accountId);
+      return sendJson(res, 200, { documents: rows.map(r => ({ id: aliasVal(r, 'docId'), kind: aliasVal(r, 'kind'), refKey: aliasVal(r, 'refKey'), title: aliasVal(r, 'title'), filename: aliasVal(r, 'filename'), bytes: Number(aliasVal(r, 'bytes')) || 0, createdAt: aliasVal(r, 'createdAt') })) });
+    }
+    if (req.method === 'GET' && parts.length === 5 && parts[0] === 'api' && parts[1] === 'accounts' && parts[3] === 'documents'){
+      const accountId = decodeURIComponent(parts[2]);
+      if (!requireAccount(req, res, accountId)) return;
+      const r = db.prepare('SELECT * FROM account_documents WHERE accountId = ? AND docId = ?').get(accountId, decodeURIComponent(parts[4]));
+      if (!r) return sendJson(res, 404, { error: 'document not found' });
+      return docSendPdf(res, Buffer.from(aliasVal(r, 'pdfB64') || '', 'base64'), String(aliasVal(r, 'filename') || 'document.pdf').replace(/[^\\w.\\-]/g, '_'));
+    }
     if (req.method === 'POST' && parts.length === 4 && parts[0] === 'api' && parts[1] === 'accounts' && parts[3] === 'industry-trends-pdf'){
       const accountId = decodeURIComponent(parts[2]);
       if (!requireAccount(req, res, accountId)) return;
@@ -42838,6 +42901,9 @@ Submit your response via the campaign_intake_turn tool.`;
       let logo = null; try { const m = /^data:image\/png;base64,([A-Za-z0-9+\/=]+)$/.exec(String(body.logoPng || '')); if (m && m[1].length < 1500000) logo = Buffer.from(m[1], 'base64'); } catch (e){}
       const d = body.updated && !isNaN(new Date(body.updated)) ? new Date(body.updated) : new Date();
       const updatedTxt = d.toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' }); const indName = String(body.industry || account.industry || '').slice(0, 80);
+      const hashT = docHash({ v: 1, t: text, i: indName, c: account.company });
+      const slugT = String(body.industry || account.industry || 'industry').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40) || 'industry';
+      if (!body.regenerate){ const hit = docFind(accountId, 'industry_trends', 'industry', hashT); if (hit && hit.buf.length) return docSendPdf(res, hit.buf, `${slugT}-review.pdf`, { 'X-VL-Layout': 'branded', 'X-VL-Saved': 'reused' }); }
       let pdf = null; let layoutNote = VLDOCS ? (VLDOCS.available() ? '' : ('pdf library missing: ' + (VLDOCS.error ? VLDOCS.error() : ''))) : ('vl-docs.js not loaded: ' + VLDOCS_ERR);
       if (VLDOCS && VLDOCS.available()){
         try {
@@ -42850,7 +42916,7 @@ Submit your response via the campaign_intake_turn tool.`;
         } catch (e){ layoutNote = 'branded build failed: ' + String(e && e.message || e).slice(0, 120); console.log('[docs] branded PDF failed, using basic layout: ' + layoutNote); pdf = null; }
       }
       if (!pdf){ try { pdf = ciTrendsPdf(account, { industry: indName, updated: updatedTxt, text }, logo); } catch (e){ return sendJson(res, 500, { error: 'Could not build the PDF.' }); } }
-      const slug = String(body.industry || account.industry || 'industry').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40) || 'industry';
+      const slug = slugT; if (pdf && !layoutNote) docSave(accountId, 'industry_trends', 'industry', (indName || 'Industry') + ' review', `${slug}-review.pdf`, pdf, hashT);
       res.writeHead(200, { 'Content-Type': 'application/pdf', 'Content-Disposition': `attachment; filename="${slug}-review.pdf"`, 'X-VL-Layout': pdf && !layoutNote ? 'branded' : ('basic: ' + (layoutNote || 'unknown').replace(/[^\x20-\x7e]/g, ' ').slice(0, 140)), 'Access-Control-Expose-Headers': 'X-VL-Layout' });
       return res.end(pdf);
     }
