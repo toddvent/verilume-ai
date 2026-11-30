@@ -36062,7 +36062,7 @@ async function handleRequestInner(req, res) {
         dbReachable, dbMs, ...(dbError ? { dbError } : {}),
         queues: { claude: aiQueues.anthropic.snapshot(), openai: aiQueues.openai.snapshot(), xai: aiQueues.xai.snapshot(), gemini: aiQueues.gemini.snapshot(), voice: voiceQueue.snapshot() },
         dbHost: (() => { try { return process.env.DATABASE_URL ? new URL(process.env.DATABASE_URL).hostname : null; } catch (e){ return 'unparseable DATABASE_URL'; } })(),
-        buildStamp: '2026-11-30-brand-docs-diag', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || null },
+        buildStamp: '2026-11-30-brand-docs-diag', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
         interviewWeeklyCap: INTERVIEW_WEEKLY_CAP,
         xaiPrModel: (process.env.XAI_PR_MODEL || '').trim() || null,
         // 2026-09-27 — which vendor integrations this running instance has
@@ -42760,7 +42760,7 @@ Submit your response via the campaign_intake_turn tool.`;
       let logo = null; try { const m = /^data:image\/png;base64,([A-Za-z0-9+\/=]+)$/.exec(String(body.logoPng || '')); if (m && m[1].length < 1500000) logo = Buffer.from(m[1], 'base64'); } catch (e){}
       const d = body.updated && !isNaN(new Date(body.updated)) ? new Date(body.updated) : new Date();
       const updatedTxt = d.toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' }); const indName = String(body.industry || account.industry || '').slice(0, 80);
-      let pdf = null; let layoutNote = VLDOCS ? (VLDOCS.available() ? '' : 'pdf library missing') : ('vl-docs.js not loaded: ' + VLDOCS_ERR);
+      let pdf = null; let layoutNote = VLDOCS ? (VLDOCS.available() ? '' : ('pdf library missing: ' + (VLDOCS.error ? VLDOCS.error() : ''))) : ('vl-docs.js not loaded: ' + VLDOCS_ERR);
       if (VLDOCS && VLDOCS.available()){
         try {
           const cdoc = await vlConsultingDoc(account, ciCleanTrendText(text), indName, 'industry trends review');
