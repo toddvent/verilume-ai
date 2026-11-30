@@ -98,7 +98,7 @@ const path = require('path');
 // any DATABASE_URL question. If a request's logs don't show this exact
 // line, the crash-fix deploy hasn't actually taken effect yet, no matter
 // what the deploy dashboard says.
-console.log('[server.js] BUILD MARKER: 2026-12-01-brand-themes (also check GET /api/health -> buildStamp)');
+console.log('[server.js] BUILD MARKER: 2026-12-01-brand-groups (also check GET /api/health -> buildStamp)');
 const crypto = require('crypto');
 const fs = require('fs');
 const { spawn } = require('child_process');
@@ -24457,17 +24457,17 @@ function buildTrainTheBrain(accountId){
       { label: 'Corporate goals: your 3-year business growth plan', done: String(A('corporateGoals') || '').trim().length >= 20, gain: 'Where the business is going over three years, year by year. The Brain weighs every campaign, forecast and recommendation against it.', step: 'corporateGoals' },
       { label: 'Competitive positioning', done: yes(A('competitivePositioningApproved')), gain: 'Add up to 5 competitors and industry trends, and develop battle briefs. Results appear in Strategy.', step: 'competitivePositioning' } ] },
     { key: 'brand', title: 'Brand themes', minutes: 4, gain: 'Everything that trains the Brain on your brand: style guide, brand description, products, how your website reads, and website examples.', items: [
-      { label: 'Style guide: voice, colors and fonts', done: yes(A('styleAssetsApproved')), gain: 'Keeps every draft and creative on brand. Start here if you have a brand guide to upload.', step: 'styleAssets' },
-      { label: 'Brand themes', done: !!(cnt('SELECT COUNT(*) AS n FROM accounts WHERE accountId = ? AND brandDescriptionApproved = 1', accountId) > 0), gain: 'Style guide, brand description, products and website understanding, each as its own tab.', step: 'brandThemes' },
+      { label: 'Style guide: voice, colors, fonts and sample writings', done: yes(A('styleAssetsApproved')) && yes(A('voiceApproved')), gain: samples ? `Keeps every draft and creative on brand. ${samples} sample writing${samples === 1 ? '' : 's'} on file. Start here if you have a brand guide to upload.` : 'Keeps every draft and creative on brand. Upload your brand guide, approve the voice, set colors and fonts, and add two or three sample writings.', step: 'styleAssets' },
+      { label: 'Brand description', done: !!(cnt('SELECT COUNT(*) AS n FROM accounts WHERE accountId = ? AND brandDescriptionApproved = 1', accountId) > 0), gain: 'How you describe the brand. Refresh it from your website, company answers and style guide, then approve it.', step: 'brandDescription' },
+      { label: 'Products', done: cnt('SELECT COUNT(*) AS n FROM account_products WHERE accountId = ?', accountId) > 0, gain: 'Each product line that needs its own targeting, with price point, demographic profile and persona.', step: 'productThemes' },
+      { label: 'Website understanding', done: cnt("SELECT COUNT(*) AS n FROM ai_brain_contributions WHERE accountId = ? AND sourceType = 'website_scan'", accountId) > 0, gain: 'Your site is checked monthly. Changes to prices, products and messaging are recorded here.', step: 'websiteUnderstanding' },
       { label: 'Website examples', done: examples > 0, gain: 'Real pages from your site become copy examples.', step: 'websiteExamples' } ] },
     { key: 'connections', title: 'Connections', minutes: 5, gain: 'Connect your ad and analytics accounts once and the Brain learns from your real spend, delivery and traffic every morning.', items: [
       { label: 'Meta ads', done: (() => { try { return !!metaConnectionView(accountId).connected; } catch (e) { return false; } })(), gain: 'Daily spend, impressions, reach and clicks from Facebook and Instagram.', step: 'connectMeta' },
       { label: 'Google Analytics 4', done: (() => { try { return !!googleConnectionView(accountId, 'ga4').connected || rowsOf('account_ga4_daily') > 0; } catch (e) { return false; } })(), gain: 'Daily sessions, engagement and key events by channel.', step: 'connectGa4' },
       { label: 'Google Ads', done: (() => { try { return !!googleConnectionView(accountId, 'ads').connected; } catch (e) { return false; } })(), gain: 'Daily spend, clicks and conversions by campaign, including Performance Max.', step: 'connectGoogleAds' },
       { label: 'Snowflake, The Trade Desk and other partners', done: integrationDone, gain: 'Guided setup for warehouse, programmatic and listening partners.', step: 'partnerIntegrations' } ] },
-    { key: 'voice', title: 'Voice', minutes: 6, gain: 'Lets the Brain write and score copy the way you sound.', items: [
-      { label: 'Sample writings (two or three is enough)', done: samples >= 1, gain: samples ? `${samples} on file.` : 'Drop in an email, a brochure page or a speech.', step: 'brandWritingSamples' },
-      { label: 'Approve the brand voice guide', done: yes(A('voiceApproved')), gain: 'The Brain drafts it from your samples; you approve it.', step: 'voice' },
+    { key: 'voice', title: 'Voice', minutes: 4, gain: 'How your press releases and campaign lists are written. The brand voice guide itself is under Brand themes.', items: [
       { label: 'PR Voice: how your press releases are written', done: (() => { try { return Number(db.prepare("SELECT COUNT(*) AS n FROM account_pr_profile WHERE accountId = ? AND status = 'approved'").get(accountId).n) > 0; } catch (e){ return false; } })(), gain: 'Scan your news page once. Verilume writes down how your releases open, are organized, quote and close. You approve it, and press release drafts follow it.', step: 'prStyleProfile' },
       { label: 'Product Groups and Creative Focus Groups', done: (() => { try { const ok = k => { const r = db.prepare('SELECT valuesJson FROM account_taxonomies WHERE accountId = ? AND taxonomyKey = ?').get(accountId, k); try { return !!(r && JSON.parse(r.valuesJson).length); } catch (e){ return false; } }; return ok('productGroup') && ok('creativeMarket'); } catch (e){ return false; } })(), gain: 'The lists every campaign, calendar entry and report rolls up to.', step: 'taxonomy' },
       { label: 'Marketing Calendar Bulk Upload', done: (() => { try { return Number(db.prepare('SELECT COUNT(*) AS n FROM channel_planning_details WHERE campaignId IN (SELECT id FROM campaigns WHERE accountId = ?)').get(accountId).n) > 0; } catch (e){ return false; } })(), gain: 'Past campaigns and plan lines in bulk, so the calendar and Analysis start with history.', step: 'calendarUpload' } ] },
@@ -36330,7 +36330,7 @@ async function handleRequestInner(req, res) {
         dbReachable, dbMs, ...(dbError ? { dbError } : {}),
         queues: { claude: aiQueues.anthropic.snapshot(), openai: aiQueues.openai.snapshot(), xai: aiQueues.xai.snapshot(), gemini: aiQueues.gemini.snapshot(), voice: voiceQueue.snapshot() },
         dbHost: (() => { try { return process.env.DATABASE_URL ? new URL(process.env.DATABASE_URL).hostname : null; } catch (e){ return 'unparseable DATABASE_URL'; } })(),
-        buildStamp: '2026-12-01-brand-themes', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
+        buildStamp: '2026-12-01-brand-groups', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
         interviewWeeklyCap: INTERVIEW_WEEKLY_CAP,
         xaiPrModel: (process.env.XAI_PR_MODEL || '').trim() || null,
         // 2026-09-27 — which vendor integrations this running instance has
