@@ -98,7 +98,7 @@ const path = require('path');
 // any DATABASE_URL question. If a request's logs don't show this exact
 // line, the crash-fix deploy hasn't actually taken effect yet, no matter
 // what the deploy dashboard says.
-console.log('[server.js] BUILD MARKER: 2026-11-30-edgar-ttb (also check GET /api/health -> buildStamp)');
+console.log('[server.js] BUILD MARKER: 2026-11-30-company-steps (also check GET /api/health -> buildStamp)');
 const crypto = require('crypto');
 const fs = require('fs');
 const { spawn } = require('child_process');
@@ -24449,13 +24449,15 @@ function buildTrainTheBrain(accountId){
     return out;
   })();
   const steps = [
-    { key: 'company', title: 'Your company', minutes: 3, gain: 'Everything else reads from this: what you sell, who you sell to, and how you look.', items: [
+    { key: 'company', title: 'Your company', minutes: 3, gain: 'Everything else reads from this: what you sell, who you sell to, how you sell, and where the business is going.', items: [
       { label: 'Company profile', done: !!(websiteUrl && (A('assessmentDescription') || A('websiteContextJson') || A('onboardingIndustryCode') || cnt("SELECT COUNT(*) AS n FROM ai_brain_contributions WHERE accountId = ? AND sourceType = 'website_scan'", accountId) > 0)), gain: 'Add your website and the Brain reads it to fill in the profile.', step: 'companyProfile' },
       { label: 'Audience and wealth tier (from your assessment)', done: geoAud.gens.length > 0 && geoAud.tiers.length > 0, gain: (geoAud.gens.length || geoAud.tiers.length) ? `Generations: ${geoAud.gens.join(', ') || 'not set'}. Wealth tiers: ${geoAud.tiers.join(', ') || 'not set'}. Every plan, forecast and draft starts from these answers.` : 'Carried over from the assessment. Confirm who you sell to and their wealth tier so every plan starts from the right audience.', step: 'companyProfile' },
       { label: 'Where your customers live (GEO)', done: geoAud.bookings > 0 || geoAud.custRows > 0, rows: geoAud.bookings || geoAud.custRows, gain: geoAud.top.length ? `Customers by geography from your uploaded files. Largest markets so far: ${geoAud.top.join(', ')}. Markets you own are the ones where your customer density, relative to population, runs well above your own average (a penetration index of 150 or more). This uses only your customers and population, no competitor data.` : 'Upload a transaction or customer file that includes where each customer lives. The Brain maps your customers by market, finds the markets you own from your customer density relative to population, and uses them for geo tests and look-alike markets.', step: 'bulkUpload' },
+      { label: 'How you sell', done: (() => { try { const j = JSON.parse(A('onboardingSurveyJson') || '{}'); const c = j.core || j; return !!(c.primaryTransactionPath && c.thirdPartyCloses); } catch (e){ return false; } })(), gain: 'How a purchase gets completed and whether a partner closes it. Shapes copy, media planning and analysis.', step: 'howYouSell' },
+      { label: 'Corporate goals: your 3-year business growth plan', done: String(A('corporateGoals') || '').trim().length >= 20, gain: 'Where the business is going over three years, year by year. The Brain weighs every campaign, forecast and recommendation against it.', step: 'corporateGoals' },
       { label: 'Competitive positioning', done: yes(A('competitivePositioningApproved')), gain: 'Add up to 5 competitors and industry trends, and develop battle briefs. Results appear in Strategy.', step: 'competitivePositioning' } ] },
-    { key: 'brand', title: 'Your brand themes', minutes: 4, gain: 'Everything that trains the Brain on your brand: description, product themes, how your website reads, how you sell, corporate goals, style and website examples.', items: [
-      { label: 'Brand themes', done: !!(cnt('SELECT COUNT(*) AS n FROM accounts WHERE accountId = ? AND brandDescriptionApproved = 1', accountId) > 0), gain: 'Brand description, product themes, website understanding, how you sell and corporate goals, each as its own theme.', step: 'brandThemes' },
+    { key: 'brand', title: 'Your brand themes', minutes: 4, gain: 'Everything that trains the Brain on your brand: description, product themes, how your website reads, style and website examples.', items: [
+      { label: 'Brand themes', done: !!(cnt('SELECT COUNT(*) AS n FROM accounts WHERE accountId = ? AND brandDescriptionApproved = 1', accountId) > 0), gain: 'Brand description, product themes, website understanding and writing style digest, each as its own theme.', step: 'brandThemes' },
       { label: 'Style guide: colors and fonts', done: yes(A('styleAssetsApproved')), gain: 'Keeps every draft and creative on brand.', step: 'styleAssets' },
       { label: 'Website examples', done: examples > 0, gain: 'Real pages from your site become copy examples.', step: 'websiteExamples' } ] },
     { key: 'connections', title: 'Your connections', minutes: 5, gain: 'Connect your ad and analytics accounts once and the Brain learns from your real spend, delivery and traffic every morning.', items: [
@@ -36209,7 +36211,7 @@ async function handleRequestInner(req, res) {
         dbReachable, dbMs, ...(dbError ? { dbError } : {}),
         queues: { claude: aiQueues.anthropic.snapshot(), openai: aiQueues.openai.snapshot(), xai: aiQueues.xai.snapshot(), gemini: aiQueues.gemini.snapshot(), voice: voiceQueue.snapshot() },
         dbHost: (() => { try { return process.env.DATABASE_URL ? new URL(process.env.DATABASE_URL).hostname : null; } catch (e){ return 'unparseable DATABASE_URL'; } })(),
-        buildStamp: '2026-11-30-edgar-ttb', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
+        buildStamp: '2026-11-30-company-steps', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
         interviewWeeklyCap: INTERVIEW_WEEKLY_CAP,
         xaiPrModel: (process.env.XAI_PR_MODEL || '').trim() || null,
         // 2026-09-27 — which vendor integrations this running instance has
@@ -38180,7 +38182,7 @@ async function handleRequestInner(req, res) {
       if (body.qualityTag != null && !AI_BRAIN_QUALITY_TAGS.includes(body.qualityTag)) return sendJson(res, 400, { error: `qualityTag must be one of: ${AI_BRAIN_QUALITY_TAGS.join(', ')}, or omitted` });
       const now = new Date().toISOString();
       const reason = (body.reason || '').trim() || null;
-      const decidedBy = (body.decidedBy || '').trim() || null;
+      const decidedBy = (brainLessonActor(req, accountId) || {}).name || null;
       // qualityTag (2026-09-12, ledger open-question 4 closed): a human's
       // editorial "perfect/ok/needs_review" read, purely informational —
       // never auto-decides anything, independent of status. COALESCE keeps
@@ -38241,7 +38243,7 @@ async function handleRequestInner(req, res) {
       if (body.qualityRating != null && !(Number.isInteger(body.qualityRating) && body.qualityRating >= 1 && body.qualityRating <= 5)) return sendJson(res, 400, { error: 'qualityRating must be an integer 1-5, or omitted' });
       const now = new Date().toISOString();
       const reason = (body.reason || '').trim() || null;
-      const decidedBy = (body.decidedBy || '').trim() || null;
+      const decidedBy = (brainLessonActor(req, accountId) || {}).name || null;
       // qualityTag (2026-09-12, ledger open-question 4 closed): a human's
       // editorial "perfect/ok/needs_review" read, purely informational —
       // never auto-decides anything, independent of status. COALESCE keeps
@@ -38390,7 +38392,7 @@ async function handleRequestInner(req, res) {
       if (body.qualityRating != null && !(Number.isInteger(body.qualityRating) && body.qualityRating >= 1 && body.qualityRating <= 5)) return sendJson(res, 400, { error: 'qualityRating must be an integer 1-5, or omitted' });
       const now = new Date().toISOString();
       const reason = (body.reason || '').trim() || null;
-      const decidedBy = (body.decidedBy || '').trim() || null;
+      const decidedBy = (brainLessonActor(req, accountId) || {}).name || null;
       // qualityTag (2026-09-12, ledger open-question 4 closed): a human's
       // editorial "perfect/ok/needs_review" read, purely informational —
       // never auto-decides anything, independent of status. COALESCE keeps
@@ -38462,7 +38464,7 @@ async function handleRequestInner(req, res) {
       if (body.qualityTag != null && !AI_BRAIN_QUALITY_TAGS.includes(body.qualityTag)) return sendJson(res, 400, { error: `qualityTag must be one of: ${AI_BRAIN_QUALITY_TAGS.join(', ')}, or omitted` });
       const now = new Date().toISOString();
       const reason = (body.reason || '').trim() || null;
-      const decidedBy = (body.decidedBy || '').trim() || null;
+      const decidedBy = (brainLessonActor(req, accountId) || {}).name || null;
       // qualityTag (2026-09-12, ledger open-question 4 closed): a human's
       // editorial "perfect/ok/needs_review" read, purely informational —
       // never auto-decides anything, independent of status. COALESCE keeps
@@ -38574,7 +38576,7 @@ async function handleRequestInner(req, res) {
       if (body.qualityTag != null && !AI_BRAIN_QUALITY_TAGS.includes(body.qualityTag)) return sendJson(res, 400, { error: `qualityTag must be one of: ${AI_BRAIN_QUALITY_TAGS.join(', ')}, or omitted` });
       const now = new Date().toISOString();
       const reason = (body.reason || '').trim() || null;
-      const decidedBy = (body.decidedBy || '').trim() || null;
+      const decidedBy = (brainLessonActor(req, accountId) || {}).name || null;
       // qualityTag (2026-09-12, ledger open-question 4 closed): a human's
       // editorial "perfect/ok/needs_review" read, purely informational —
       // never auto-decides anything, independent of status. COALESCE keeps
@@ -50297,7 +50299,7 @@ Write 1-3 concrete, specific observations as a single short paragraph (this is a
       if (body.qualityTag != null && !AI_BRAIN_QUALITY_TAGS.includes(body.qualityTag)) return sendJson(res, 400, { error: `qualityTag must be one of: ${AI_BRAIN_QUALITY_TAGS.join(', ')}, or omitted` });
       const now = new Date().toISOString();
       const reason = (body.reason || '').trim() || null;
-      const decidedBy = (body.decidedBy || '').trim() || null;
+      const decidedBy = (brainLessonActor(req, accountId) || {}).name || null;
       const qualityTagInput = AI_BRAIN_QUALITY_TAGS.includes(body.qualityTag) ? body.qualityTag : null;
       db.prepare(`UPDATE ai_brain_contributions SET status = ?, reason = ?, decidedBy = ?, decidedAt = ?, qualityTag = COALESCE(?, qualityTag) WHERE id = ?`)
         .run(body.status, reason, decidedBy, now, qualityTagInput, contributionId);
@@ -50413,7 +50415,7 @@ Write 1-3 concrete, specific observations as a single short paragraph (this is a
       }
       const now = new Date().toISOString();
       const reason = (body.reason || '').trim() || null;
-      const decidedBy = (body.decidedBy || '').trim() || null;
+      const decidedBy = (brainLessonActor(req, accountId) || {}).name || null;
       const qualityTagInput = AI_BRAIN_QUALITY_TAGS.includes(body.qualityTag) ? body.qualityTag : null;
       if (body.status === 'applied'){
         db.prepare(`UPDATE ai_brain_contributions SET status = ?, reason = ?, decidedBy = ?, decidedAt = ?, qualityTag = COALESCE(?, qualityTag), scopeType = ?, scopeValue = ? WHERE id = ?`)
@@ -55722,7 +55724,7 @@ Write 1-3 concrete, specific observations as a single short paragraph (this is a
       if (body.status === 'removed' && !(body.reason || '').trim()) return sendJson(res, 400, { error: 'a reason is required when marking an estimate removed' });
       const now = new Date().toISOString();
       const reason = (body.reason || '').trim() || null;
-      const decidedBy = (body.decidedBy || '').trim() || null;
+      const decidedBy = (brainLessonActor(req, accountId) || {}).name || null;
       db.prepare(`INSERT INTO mmm_adstock_lag_decisions (accountId, category, status, reason, decidedBy, decidedAt) VALUES (?,?,?,?,?,?)
         ON CONFLICT(accountId, category) DO UPDATE SET status = excluded.status, reason = excluded.reason, decidedBy = excluded.decidedBy, decidedAt = excluded.decidedAt`)
         .run(accountId, body.category, body.status, reason, decidedBy, now);
