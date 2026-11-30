@@ -98,7 +98,7 @@ const path = require('path');
 // any DATABASE_URL question. If a request's logs don't show this exact
 // line, the crash-fix deploy hasn't actually taken effect yet, no matter
 // what the deploy dashboard says.
-console.log('[server.js] BUILD MARKER: 2026-11-30-brand-docs-diag (also check GET /api/health -> buildStamp)');
+console.log('[server.js] BUILD MARKER: 2026-11-30-brand-docs-competitor (also check GET /api/health -> buildStamp)');
 const crypto = require('crypto');
 const fs = require('fs');
 const { spawn } = require('child_process');
@@ -34740,6 +34740,68 @@ async function vlConsultingDoc(account, text, industry, kind){
   }
   return doc;
 }
+
+// Competitor documents (Battle Brief and Sourced Profile) rendered through the Verilume document standard. Content is mapped straight from the saved, sourced JSON, so nothing is rewritten or added.
+function ciDocParts(row){
+  const srcs = (row.sources || []).filter(x => x && /^https?:\/\//i.test(x.url || ''));
+  const idx = {}; srcs.forEach((x, i) => { idx[x.id] = i + 1; });
+  const cite = a => { const n = (a || []).map(id => idx[id]).filter(Boolean); return n.length ? ' (Source' + (n.length > 1 ? 's' : '') + ' ' + n.join(', ') + ')' : ''; };
+  const splitLead = (t, fb) => { t = String(t || '').trim(); const m = /^(.{8,80}?[:.])\s+(\S[\s\S]*)$/.exec(t); return m ? { lead: m[1], text: m[2] } : { lead: fb, text: t }; };
+  return { srcs, cite, splitLead, srcUrls: srcs.map(x => x.url) };
+}
+function ciBattleDoc(account, row){
+  const b = row.battleBrief || {}, p = row.profile || {}; const P = ciDocParts(row); const co = account.company || 'the client'; const comp = row.competitorName || 'the competitor';
+  const sections = [];
+  const pts = (heading, arr) => { if (arr && arr.length) sections.push({ heading, bullets: arr.map(x => ({ lead: x.point, text: String(x.evidence || '') + P.cite(x.sources) })) }); };
+  pts('Where ' + co + ' holds the advantage over ' + comp, b.whereWeWin);
+  pts('Where ' + comp + ' holds the advantage over ' + co, b.whereTheyWin);
+  if ((b.differentiation || []).length) sections.push({ heading: co + ' can separate from ' + comp + ' in these ways', bullets: b.differentiation.map(d => P.splitLead(d, 'Differentiate.')) });
+  if ((b.messagingAngles || []).length) sections.push({ heading: 'These messaging angles are worth testing against ' + comp, bullets: b.messagingAngles.map(a => ({ lead: a.angle, text: 'Example line: "' + a.sampleLine + '"' })) });
+  if (b.mediaImplications) sections.push({ heading: 'What this means for media planning', bullets: [{ lead: 'Media implication.', text: b.mediaImplications }] });
+  const mm = p.mediaMixEstimate; if (mm && mm.summary) sections.push({ heading: 'How ' + comp + ' appears to spend its media (estimate)', bullets: [{ lead: 'Estimated mix, ' + mm.confidence + ' confidence.', text: mm.summary + ' Basis: ' + mm.basis + P.cite(mm.sources) }] });
+  if ((b.watchList || []).length) sections.push({ heading: 'Watch these signals over the next quarter', bullets: b.watchList.map(w => P.splitLead(w, 'Watch.')) });
+  const first = String(b.summary || '').split(/(?<=[.!?])\s+/);
+  const exec = [{ lead: 'The read.', text: b.summary || '' }]; if (b.confidenceNote) exec.push({ lead: 'Confidence.', text: b.confidenceNote });
+  return { title: comp + ': competitive battle brief', subtitle: 'Prepared for ' + co + (account.industry ? ' in ' + account.industry : ''), executiveSummary: exec, sections,
+    implications: (b.counterMoves || []).map(m => ({ lead: m.move, text: (m.horizon ? (m.horizon === 'near term' ? 'Near term. ' : 'Longer term. ') : '') + m.why })),
+    bottomLine: first[0] || '', sources: P.srcUrls };
+}
+function ciProfileDoc(account, row){
+  const t = row.profile || {}; const P = ciDocParts(row); const co = account.company || 'the client'; const comp = row.competitorName || 'the competitor';
+  const one = o => (o && o.text) ? o.text + P.cite(o.sources) : '';
+  const list = (heading, arr) => (arr && arr.length) ? { heading, bullets: arr.map(x => P.splitLead(x.text + P.cite(x.sources), 'Finding.')) } : null;
+  const sections = [];
+  const add = x => { if (x) sections.push(x); };
+  if (one(t.positioning)) add({ heading: 'How ' + comp + ' positions itself in the market', bullets: [{ lead: 'Positioning.', text: one(t.positioning) }] });
+  add(list('The value propositions ' + comp + ' leads with', t.valueProps));
+  if (one(t.toneAndMessaging)) add({ heading: 'The tone and messaging ' + comp + ' uses with customers', bullets: [{ lead: 'Tone and messaging.', text: one(t.toneAndMessaging) }] });
+  add(list('The audiences ' + comp + ' appears to target', t.audiences));
+  add(list('Offers and pricing ' + comp + ' puts in front of buyers', t.offersAndPricing));
+  if ((t.channelsObserved || []).length) add({ heading: 'The channels where ' + comp + ' is visible', bullets: t.channelsObserved.map(c => ({ lead: c.channel + '.', text: c.evidence + P.cite(c.sources) })) });
+  const mm = t.mediaMixEstimate; const spend = t.advertisingSpend && t.advertisingSpend.figure;
+  if ((mm && mm.summary) || spend){ const bl = []; if (mm && mm.summary) bl.push({ lead: 'Estimated mix, ' + mm.confidence + ' confidence.', text: mm.summary + ' Basis: ' + mm.basis + P.cite(mm.sources) }); bl.push({ lead: 'Reported advertising spend.', text: spend ? t.advertisingSpend.figure + ' (' + t.advertisingSpend.period + ')' + P.cite(t.advertisingSpend.sources) : 'Not stated in any source found.' }); add({ heading: 'What ' + comp + ' spends on media, as far as sources show', bullets: bl }); }
+  if ((t.recentActivity || []).length) add({ heading: 'Recent moves by ' + comp + ' worth tracking', bullets: t.recentActivity.map(a => ({ lead: (a.date ? a.date : 'Recent') + '.', text: a.item + P.cite(a.sources) })) });
+  add(list('What customers and reviewers say about ' + comp, t.communityVoice));
+  if (one(t.answerEngineVisibility)) add({ heading: 'How visible ' + comp + ' is in AI search answers', bullets: [{ lead: 'Answer-engine visibility.', text: one(t.answerEngineVisibility) }] });
+  add(list('Ad examples ' + comp + ' has run', t.adExamples));
+  add(list('Investor and financial facts on ' + comp, t.investorAndFinancial));
+  const tr = row.trend;
+  if (tr){ const yrs = (tr.years || []).map(y => { const f = [['revenue', 'Revenue'], ['marketingAndSales', 'Marketing and sales'], ['guestsOrPassengers', 'Guests or passengers'], ['capacityOrOccupancy', 'Capacity or occupancy'], ['pricingOrYield', 'Pricing or yield'], ['channelMix', 'Channel mix'], ['ebitda', 'EBITDA']].filter(([k]) => y[k]).map(([k, l]) => l + ' ' + y[k]).join('; '); return { lead: y.year + (y.period ? ' (' + y.period + ')' : '') + '.', text: (f || 'No figures reported in the documents found.') + P.cite(y.sources) }; });
+    const bl = []; if (tr.direction) bl.push({ lead: 'Direction.', text: tr.direction }); (tr.strategyShifts || []).forEach(x => bl.push(P.splitLead(x.text + P.cite(x.sources), 'Strategy shift.'))); yrs.forEach(y => bl.push(y));
+    if (bl.length) add({ heading: 'The multi-year trend in ' + comp + ' investor documents', bullets: bl }); }
+  add(list('Strengths ' + comp + ' can rely on', t.strengths));
+  add(list('Weaknesses and gaps ' + co + ' can use', t.weaknessesAndGaps));
+  if ((t.openQuestions || []).length) add({ heading: 'Questions the public sources did not answer', bullets: t.openQuestions.map(q => P.splitLead(q, 'Open question.')) });
+  const exec = []; if (one(t.overview)) exec.push({ lead: 'Overview.', text: one(t.overview) });
+  const st = (t.strengths || [])[0], wk = (t.weaknessesAndGaps || [])[0];
+  if (st) exec.push({ lead: 'Strongest asset.', text: st.text + P.cite(st.sources) }); if (wk) exec.push({ lead: 'Clearest gap.', text: wk.text + P.cite(wk.sources) });
+  exec.push({ lead: 'Evidence base.', text: 'Built from ' + P.srcs.length + ' public source' + (P.srcs.length === 1 ? '' : 's') + '. Statements without a source are left out.' });
+  return { title: comp + ': competitor profile', subtitle: 'Prepared for ' + co + (account.industry ? ' in ' + account.industry : ''), executiveSummary: exec, sections, implications: [], bottomLine: '', sources: P.srcUrls };
+}
+const CI_DOC_NOTICES = () => ['This document compiles publicly available information and AI-assisted analysis. It is research support, not legal, financial, investment or professional advice. Media-mix and spend figures marked as estimates are inferences, not reported results.',
+  'Information is provided as is, without warranty of accuracy, completeness or fitness for a particular purpose. Verify material facts against the cited sources before relying on them.',
+  'Third-party names, marks and content referenced here belong to their respective owners and are cited for identification and commentary only. Verilume is not affiliated with or endorsed by them.',
+  'Copyright ' + new Date().getFullYear() + ' Verilume. All rights reserved. Do not reproduce or redistribute without permission.'];
 function ciCleanTrendText(s){
   return String(s == null ? '' : s).replace(/\r/g, '').replace(/\*\*([^*]+)\*\*/g, '$1').replace(/__([^_]+)__/g, '$1').replace(/\*\*/g, '').replace(/(^|\n)\s{0,3}#{1,6}\s*/g, '$1##').replace(/\[\d{1,2}\](\[\d{1,2}\])*/g, '').replace(/[ \t]+([.,;:])/g, '$1').replace(/[ \t]{2,}/g, ' ');
 }
@@ -36062,7 +36124,7 @@ async function handleRequestInner(req, res) {
         dbReachable, dbMs, ...(dbError ? { dbError } : {}),
         queues: { claude: aiQueues.anthropic.snapshot(), openai: aiQueues.openai.snapshot(), xai: aiQueues.xai.snapshot(), gemini: aiQueues.gemini.snapshot(), voice: voiceQueue.snapshot() },
         dbHost: (() => { try { return process.env.DATABASE_URL ? new URL(process.env.DATABASE_URL).hostname : null; } catch (e){ return 'unparseable DATABASE_URL'; } })(),
-        buildStamp: '2026-11-30-brand-docs-diag', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
+        buildStamp: '2026-11-30-brand-docs-competitor', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
         interviewWeeklyCap: INTERVIEW_WEEKLY_CAP,
         xaiPrModel: (process.env.XAI_PR_MODEL || '').trim() || null,
         // 2026-09-27 — which vendor integrations this running instance has
@@ -42725,9 +42787,25 @@ Submit your response via the campaign_intake_turn tool.`;
       const row = ciReadRow(accountId, String(body.competitorName || '').trim());
       if (!row || !row.battleBrief) return sendJson(res, 400, { error: 'Generate the Battle Brief for this competitor first.' });
       let logo = null; try { const m = /^data:image\/png;base64,([A-Za-z0-9+\/=]+)$/.exec(String(body.logoPng || '')); if (m && m[1].length < 1500000) logo = Buffer.from(m[1], 'base64'); } catch (e){}
-      let pdf; try { pdf = ciBattleBriefPdf(account, row, logo); } catch (e){ return sendJson(res, 500, { error: 'Could not build the PDF.' }); }
+      let pdf = null, layoutNote = '';
+      if (VLDOCS && VLDOCS.available()){ try { pdf = await VLDOCS.renderPdf(ciBattleDoc(account, row), { eyebrow: 'Competitive battle brief', runningTitle: 'Battle brief: ' + row.competitorName, updated: row.battleGeneratedAt && !isNaN(new Date(row.battleGeneratedAt)) ? new Date(row.battleGeneratedAt).toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' }) : '', client: account.company || '', notices: CI_DOC_NOTICES() }); } catch (e){ layoutNote = 'branded build failed: ' + String(e && e.message || e).slice(0, 120); console.log('[docs] battle brief branded PDF failed: ' + layoutNote); pdf = null; } } else layoutNote = VLDOCS ? 'pdf library missing' : 'vl-docs.js not loaded';
+      if (!pdf){ try { pdf = ciBattleBriefPdf(account, row, logo); } catch (e){ return sendJson(res, 500, { error: 'Could not build the PDF.' }); } }
       const slug = ciKey(row.competitorName).replace(/\s+/g, '-') || 'competitor';
-      res.writeHead(200, { 'Content-Type': 'application/pdf', 'Content-Disposition': `attachment; filename="battle-brief-${slug}.pdf"` });
+      res.writeHead(200, { 'Content-Type': 'application/pdf', 'Content-Disposition': `attachment; filename="battle-brief-${slug}.pdf"`, 'X-VL-Layout': layoutNote ? 'basic: ' + layoutNote.replace(/[^\x20-\x7e]/g, ' ') : 'branded', 'Access-Control-Expose-Headers': 'X-VL-Layout' });
+      return res.end(pdf);
+    }
+    if (req.method === 'POST' && parts.length === 4 && parts[0] === 'api' && parts[1] === 'accounts' && parts[3] === 'competitor-profile-pdf'){
+      const accountId = decodeURIComponent(parts[2]);
+      if (!requireAccount(req, res, accountId)) return;
+      const account = db.prepare('SELECT * FROM accounts WHERE accountId = ?').get(accountId);
+      if (!account) return sendJson(res, 404, { error: 'account not found' });
+      const body = await readBody(req);
+      const row = ciReadRow(accountId, String(body.competitorName || '').trim());
+      if (!row || !row.profile) return sendJson(res, 400, { error: 'Build the sourced profile for this competitor first.' });
+      if (!VLDOCS || !VLDOCS.available()) return sendJson(res, 500, { error: 'The document layout is not available on the server right now.' });
+      let pdf; try { pdf = await VLDOCS.renderPdf(ciProfileDoc(account, row), { eyebrow: 'Competitor profile', runningTitle: 'Competitor profile: ' + row.competitorName, updated: row.profileGeneratedAt && !isNaN(new Date(row.profileGeneratedAt)) ? new Date(row.profileGeneratedAt).toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' }) : '', client: account.company || '', notices: CI_DOC_NOTICES() }); } catch (e){ console.log('[docs] profile PDF failed: ' + String(e && e.message || e).slice(0, 160)); return sendJson(res, 500, { error: 'Could not build the PDF.' }); }
+      const slug = ciKey(row.competitorName).replace(/\s+/g, '-') || 'competitor';
+      res.writeHead(200, { 'Content-Type': 'application/pdf', 'Content-Disposition': `attachment; filename="competitor-profile-${slug}.pdf"` });
       return res.end(pdf);
     }
     if (req.method === 'POST' && parts.length === 4 && parts[0] === 'api' && parts[1] === 'accounts' && parts[3] === 'industry-trends'){

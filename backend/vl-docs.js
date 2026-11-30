@@ -47,7 +47,7 @@ function sanitize(doc){
 }
 
 function renderPdf(rawDoc, opts){
-  const o = opts || {};
+  const o = Object.assign({}, opts || {}); ['eyebrow', 'runningTitle', 'updated', 'client'].forEach(k => { if (o[k]) o[k] = String(o[k]).replace(/\s*[—–]\s*/g, ', '); });
   return new Promise((resolve, reject) => {
     if (!PDFDocument) return reject(new Error('pdfkit is not installed'));
     try {
@@ -80,7 +80,7 @@ function renderPdf(rawDoc, opts){
       doc.moveDown(0.8); doc.save().moveTo(ML, doc.y).lineTo(ML + CW, doc.y).lineWidth(1.5).strokeColor(C.gold).stroke().restore(); doc.moveDown(1.1);
       // ---- Executive summary
       if (d.executiveSummary.length){
-        const size = 10; let boxH = 36; d.executiveSummary.forEach(x => { boxH += mixedHeight(x.lead, x.text, CW - 48, size) + 4; });
+        const size = 10; let boxH = 44; d.executiveSummary.forEach(x => { boxH += mixedHeight(x.lead, x.text, CW - 48, size) + 8; });
         ensure(Math.min(boxH, 300)); const y0 = doc.y;
         doc.save().rect(ML, y0, CW, boxH).fill(C.dim).restore();
         doc.font('B').fontSize(11).fillColor(C.navy).text('Executive summary', ML + 16, y0 + 14, { width: CW - 32 }); doc.moveDown(0.5);
