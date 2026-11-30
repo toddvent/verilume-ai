@@ -98,7 +98,7 @@ const path = require('path');
 // any DATABASE_URL question. If a request's logs don't show this exact
 // line, the crash-fix deploy hasn't actually taken effect yet, no matter
 // what the deploy dashboard says.
-console.log('[server.js] BUILD MARKER: 2026-12-01-voice-folded (also check GET /api/health -> buildStamp)');
+console.log('[server.js] BUILD MARKER: 2026-12-01-how-you-sell (also check GET /api/health -> buildStamp)');
 const crypto = require('crypto');
 const fs = require('fs');
 const { spawn } = require('child_process');
@@ -7611,6 +7611,9 @@ ensureColumn('accounts', 'accountAddressGeocodedAt', 'TEXT');
 const ONBOARDING_CORE_QUESTIONS = [
   { key: 'primaryTransactionPath', label: 'Primary path to transaction', type: 'select',
     options: ['Call center', 'E-commerce / website', 'Retail / storefront', 'Field sales', 'Third-party channel partner'] },
+  { key: 'transactionChannels', label: 'Transaction channels, each with an estimated share of total sales', type: 'json' },
+  { key: 'callCenter', label: 'Call center hours, time zones and offshore use', type: 'json' },
+  { key: 'measurement', label: 'How well each way of measuring performance is integrated (1 to 5)', type: 'json' },
   { key: 'thirdPartyCloses', label: 'Does a third party (agent, dealer, advisor) close the transaction?', type: 'select',
     options: ['Yes, and we can trace it back to our marketing', 'Yes, but we cannot trace it back', 'No — we close direct'] },
   { key: 'averageOrderValue', label: 'Average order value ($)', type: 'number' },
@@ -7646,6 +7649,42 @@ const ONBOARDING_CORE_QUESTIONS = [
 // GET /api/onboarding-survey-modules and the industryCode validation branch
 // in the POST handler below keep working without a code change there too.
 const ONBOARDING_INDUSTRY_MODULES = [];
+// How you sell (2026-12-01): channel shares, call center schedule and measurement ratings are stored as small JSON values on the survey.
+const HYS_CHANNELS = ['Call center', 'E-commerce / website', 'App', 'Retail / storefront', 'Field sales', 'Third-party channel partner'];
+const HYS_METHODS = ['phone', 'digital', 'matchback', 'models', 'matchMarket', 'custSurvey', 'webSurvey'];
+function sanitizeHowYouSell(core, sent){
+  if ('transactionChannels' in sent){
+    const arr = Array.isArray(sent.transactionChannels) ? sent.transactionChannels : [];
+    core.transactionChannels = arr.filter(x => x && HYS_CHANNELS.includes(x.channel)).slice(0, HYS_CHANNELS.length).map(x => { const n = Number(x.pct); return { channel: x.channel, pct: (x.pct === '' || x.pct == null || !isFinite(n)) ? '' : Math.max(0, Math.min(100, Math.round(n * 10) / 10)) }; });
+  }
+  if ('callCenter' in sent){
+    const c = sent.callCenter && typeof sent.callCenter === 'object' ? sent.callCenter : {};
+    const days = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
+    const t = v => /^\d{2}:\d{2}$/.test(String(v || '')) ? String(v) : '';
+    const hours = {};
+    days.forEach(d => { const h = (c.hours || {})[d] || {}; hours[d] = { closed: !!h.closed, open: t(h.open), close: t(h.close) }; });
+    const zones = ['Eastern', 'Central', 'Mountain', 'Pacific', 'Alaska', 'Hawaii', 'Other'];
+    core.callCenter = { hours, timeZones: (Array.isArray(c.timeZones) ? c.timeZones : []).filter(z => zones.includes(z)), otherZone: String(c.otherZone || '').slice(0, 80), offshore: ['Yes', 'No'].includes(c.offshore) ? c.offshore : '' };
+  }
+  if ('measurement' in sent){
+    const m = sent.measurement && typeof sent.measurement === 'object' ? sent.measurement : {};
+    const out = {};
+    HYS_METHODS.forEach(k => { const n = Number(m[k]); if (m[k] != null && m[k] !== '' && isFinite(n) && n >= 0 && n <= 5) out[k] = Math.round(n); });
+    core.measurement = out;
+  }
+}
+function howYouSellSummary(c){
+  const tc = Array.isArray(c.transactionChannels) ? c.transactionChannels : [];
+  const chans = tc.map(x => x.channel + (x.pct !== '' && x.pct != null ? ` (${x.pct}% of sales)` : '')).join(', ') || c.primaryTransactionPath || '';
+  const ccx = c.callCenter, bits = [];
+  if (chans) bits.push('Transaction channels: ' + chans);
+  if (ccx && tc.some(x => x.channel === 'Call center')){ const z = [].concat(ccx.timeZones || [], ccx.otherZone ? [ccx.otherZone] : []).join(', '); bits.push('Call center' + (z ? ' time zones: ' + z : '') + (ccx.offshore ? '; offshore call center service: ' + ccx.offshore : '')); }
+  if (c.thirdPartyCloses) bits.push('Third party closes the sale: ' + c.thirdPartyCloses);
+  const mm = c.measurement || {}, labels = { phone: 'call reporting to transaction phone number', digital: 'e-commerce and app conversions tied to customer ID', matchback: 'address, phone or email match backs', models: 'media models', matchMarket: 'match market testing', custSurvey: 'customer surveys', webSurvey: 'website surveys' };
+  const used = HYS_METHODS.filter(k => mm[k] > 0).map(k => `${labels[k]} (${mm[k]}/5 integrated)`);
+  if (used.length) bits.push('Performance is measured with ' + used.join(', '));
+  return bits.join('. ');
+}
 function getOnboardingSurvey(accountId){
   const account = db.prepare('SELECT onboardingSurveyJson, onboardingIndustryCode, onboardingIndustryAnswersJson FROM accounts WHERE accountId = ?').get(accountId);
   let core = {};
@@ -24453,7 +24492,7 @@ function buildTrainTheBrain(accountId){
       { label: 'Company profile', done: !!(websiteUrl && (A('assessmentDescription') || A('websiteContextJson') || A('onboardingIndustryCode') || cnt("SELECT COUNT(*) AS n FROM ai_brain_contributions WHERE accountId = ? AND sourceType = 'website_scan'", accountId) > 0)), gain: 'Add your website and the Brain reads it to fill in the profile.', step: 'companyProfile' },
       { label: 'Audience and wealth tier (from your assessment)', done: geoAud.gens.length > 0 && geoAud.tiers.length > 0, gain: (geoAud.gens.length || geoAud.tiers.length) ? `Generations: ${geoAud.gens.join(', ') || 'not set'}. Wealth tiers: ${geoAud.tiers.join(', ') || 'not set'}. Every plan, forecast and draft starts from these answers.` : 'Carried over from the assessment. Confirm who you sell to and their wealth tier so every plan starts from the right audience.', step: 'companyProfile' },
       { label: 'Where your customers live (GEO)', done: geoAud.bookings > 0 || geoAud.custRows > 0, rows: geoAud.bookings || geoAud.custRows, gain: geoAud.top.length ? `Customers by geography from your uploaded files. Largest markets so far: ${geoAud.top.join(', ')}. Markets you own are the ones where your customer density, relative to population, runs well above your own average (a penetration index of 150 or more). This uses only your customers and population, no competitor data.` : 'Upload a transaction or customer file that includes where each customer lives. The Brain maps your customers by market, finds the markets you own from your customer density relative to population, and uses them for geo tests and look-alike markets.', step: 'bulkUpload' },
-      { label: 'How you sell', done: (() => { try { const j = JSON.parse(A('onboardingSurveyJson') || '{}'); const c = j.core || j; return !!(c.primaryTransactionPath && c.thirdPartyCloses); } catch (e){ return false; } })(), gain: 'How a purchase gets completed and whether a partner closes it. Shapes copy, media planning and analysis.', step: 'howYouSell' },
+      { label: 'How you sell', done: (() => { try { const j = JSON.parse(A('onboardingSurveyJson') || '{}'); const c = j.core || j; return !!(((Array.isArray(c.transactionChannels) && c.transactionChannels.length) || c.primaryTransactionPath) && c.thirdPartyCloses); } catch (e){ return false; } })(), gain: 'Where purchases happen and their share of sales, call center hours, whether a partner closes, and how well you can measure results. Shapes copy, media planning and analysis.', step: 'howYouSell' },
       { label: 'Corporate goals: your 3-year business growth plan', done: String(A('corporateGoals') || '').trim().length >= 20, gain: 'Where the business is going over three years, year by year. The Brain weighs every campaign, forecast and recommendation against it.', step: 'corporateGoals' },
       { label: 'Competitive positioning', done: yes(A('competitivePositioningApproved')), gain: 'Add up to 5 competitors and industry trends, and develop battle briefs. Results appear in Strategy.', step: 'competitivePositioning' } ] },
     { key: 'brand', title: 'Brand themes', minutes: 4, gain: 'Everything that trains the Brain on your brand: style guide, brand description, products, how your website reads, press release voice and website examples.', items: [
@@ -24487,8 +24526,7 @@ function buildTrainTheBrain(accountId){
       { label: 'Marketing Calendar Bulk Upload', done: (() => { try { return Number(db.prepare('SELECT COUNT(*) AS n FROM channel_planning_details WHERE campaignId IN (SELECT id FROM campaigns WHERE accountId = ?)').get(accountId).n) > 0; } catch (e){ return false; } })(), gain: 'Past campaigns and plan lines in bulk, so the calendar and Analysis start with history.', step: 'calendarUpload' },
       { label: 'Annual plan: baseline and targets', done: rowsOf('account_annual_plan') > 0, rows: rowsOf('account_annual_plan'), gain: 'What the year is calibrated on and what you aim for.', step: 'mediaplan' },
       { label: 'Prior-year results', done: rowsOf('account_year_results') > 0, rows: rowsOf('account_year_results'), gain: 'Last year\'s spend and results the plan is compared with.', step: 'yearResults' },
-      { label: 'Active channels', done: (() => { try { const a = db.prepare('SELECT activeChannels FROM accounts WHERE accountId = ?').get(accountId); return !!(a && a.activeChannels && String(a.activeChannels).trim()); } catch (e) { return false; } })(), gain: 'Only the channels you switch on are offered on Campaign Creation and recommended on the Media Plan.', step: 'activeChannels' },
-      { label: 'Channel products (Meta, Google, Yahoo, programmatic, magazines, direct mail)', done: (() => { try { const a = db.prepare('SELECT activeChannelProducts FROM accounts WHERE accountId = ?').get(accountId); return !!(a && a.activeChannelProducts && String(a.activeChannelProducts).trim() && a.activeChannelProducts !== '{}'); } catch (e) { return false; } })(), gain: 'Switch on the ad products you actually buy. Recommendations only use what is on.', step: 'channelProducts' },
+      { label: 'Active channels', done: (() => { try { const a = db.prepare('SELECT activeChannels FROM accounts WHERE accountId = ?').get(accountId); return !!(a && a.activeChannels && String(a.activeChannels).trim()); } catch (e) { return false; } })(), gain: 'Switch on the channels, and the ad products inside them, that you actually buy. Only those are offered on Campaign Creation and recommended on the Media Plan.', step: 'activeChannels' },
       { label: 'Non-working media', done: (() => { try { return db.prepare('SELECT nonWorkingMediaJson FROM media_plans WHERE accountId = ?').all(accountId).some(r => { try { const j = JSON.parse(r.nonWorkingMediaJson || '[]'); return Array.isArray(j) && j.length > 0; } catch (e) { return false; } }); } catch (e) { return false; } })(), gain: 'Agency, analytics, production and licence spend, kept apart from channel media.', step: 'nonWorkingMedia' },
       { label: 'Demand fulfillment assumptions', done: rowsOf('account_demand_fulfillment') > 0, rows: rowsOf('account_demand_fulfillment'), gain: 'How demand grows with website traffic.', step: 'demandFulfillment' },
       { label: 'Marketable audience sizes', done: rowsOf('account_marketable_sizes') > 0, rows: rowsOf('account_marketable_sizes'), gain: 'Direct mail and email list counts by audience.', step: 'marketableSizes' },
@@ -36329,7 +36367,7 @@ async function handleRequestInner(req, res) {
         dbReachable, dbMs, ...(dbError ? { dbError } : {}),
         queues: { claude: aiQueues.anthropic.snapshot(), openai: aiQueues.openai.snapshot(), xai: aiQueues.xai.snapshot(), gemini: aiQueues.gemini.snapshot(), voice: voiceQueue.snapshot() },
         dbHost: (() => { try { return process.env.DATABASE_URL ? new URL(process.env.DATABASE_URL).hostname : null; } catch (e){ return 'unparseable DATABASE_URL'; } })(),
-        buildStamp: '2026-12-01-voice-folded', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
+        buildStamp: '2026-12-01-how-you-sell', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
         interviewWeeklyCap: INTERVIEW_WEEKLY_CAP,
         xaiPrModel: (process.env.XAI_PR_MODEL || '').trim() || null,
         // 2026-09-27 — which vendor integrations this running instance has
@@ -39064,7 +39102,7 @@ async function handleRequestInner(req, res) {
       let web = null; try { web = websiteContextRollup(accountId); } catch (e){}
       if (web) add('What the website says', websiteSnapshotText(web), 1500);
       const prods = productsPromptBlock(accountId); if (prods) add('Products', prods, 2200); else add('Products and services', g('productsServices'), 800);
-      try { const j = JSON.parse(g('onboardingSurveyJson') || '{}'); const c = j.core || j; add('How the company sells', [c.primaryTransactionPath && ('Path to purchase: ' + c.primaryTransactionPath), c.thirdPartyCloses && ('Partner closes the sale: ' + c.thirdPartyCloses)].filter(Boolean).join('. '), 400); } catch (e){}
+      try { const j = JSON.parse(g('onboardingSurveyJson') || '{}'); const c = j.core || j; add('How the company sells', howYouSellSummary(c), 700); } catch (e){}
       add('3-year business growth plan', g('corporateGoals'), 1500);
       add('Brand voice guide', g('voiceGuideText'), 1200);
       add('Style notes from the style guide', [g('styleNotes'), g('logoUsageNotes')].filter(Boolean).join('\n'), 1200);
@@ -49866,6 +49904,7 @@ Write 2-4 sentences telling the Copywriter team the shape of this campaign — w
       const core = body.core && typeof body.core === 'object' ? Object.assign({}, existing.core, body.core) : existing.core;
       const validKeys = new Set(ONBOARDING_CORE_QUESTIONS.map(q => q.key));
       Object.keys(core).forEach(k => { if (!validKeys.has(k)) delete core[k]; });
+      if (body.core && typeof body.core === 'object') sanitizeHowYouSell(core, body.core);
       let industryCode = existing.industryCode;
       if (body.industryCode !== undefined){
         if (body.industryCode === null || body.industryCode === ''){ industryCode = null; }
