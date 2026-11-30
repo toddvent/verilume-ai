@@ -98,7 +98,7 @@ const path = require('path');
 // any DATABASE_URL question. If a request's logs don't show this exact
 // line, the crash-fix deploy hasn't actually taken effect yet, no matter
 // what the deploy dashboard says.
-console.log('[server.js] BUILD MARKER: 2026-12-01-how-you-sell (also check GET /api/health -> buildStamp)');
+console.log('[server.js] BUILD MARKER: 2026-12-01-blank-competitor-text (also check GET /api/health -> buildStamp)');
 const crypto = require('crypto');
 const fs = require('fs');
 const { spawn } = require('child_process');
@@ -36367,7 +36367,7 @@ async function handleRequestInner(req, res) {
         dbReachable, dbMs, ...(dbError ? { dbError } : {}),
         queues: { claude: aiQueues.anthropic.snapshot(), openai: aiQueues.openai.snapshot(), xai: aiQueues.xai.snapshot(), gemini: aiQueues.gemini.snapshot(), voice: voiceQueue.snapshot() },
         dbHost: (() => { try { return process.env.DATABASE_URL ? new URL(process.env.DATABASE_URL).hostname : null; } catch (e){ return 'unparseable DATABASE_URL'; } })(),
-        buildStamp: '2026-12-01-how-you-sell', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
+        buildStamp: '2026-12-01-blank-competitor-text', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
         interviewWeeklyCap: INTERVIEW_WEEKLY_CAP,
         xaiPrModel: (process.env.XAI_PR_MODEL || '').trim() || null,
         // 2026-09-27 — which vendor integrations this running instance has
@@ -57405,6 +57405,34 @@ if (require.main === module) {
   setTimeout(enforceRlsOnPublicTables, 5000);
   try { startModelWatch(); } catch (e){ console.error('[model-watch] could not start:', e && e.message); }
   try { startWebsiteMonitor(); } catch (e){ console.error('[website-monitor] could not start:', e && e.message); }
+  // One-time cleanup: earlier builds saved templated "Claude reasoning from
+  // known category patterns" trends text and templated competitor notes into
+  // account records. Those must never display, so blank them (idempotent).
+  try {
+    const CANNED_TRENDS = /Claude reasoning from known category patterns|What's shifting: expectations set by direct-to-consumer/i;
+    const CANNED_NOTE = /\blikely competes with .{0,120} for the same .{0,80} customer|\(reasoning only, not a sourced claim/i;
+    const rows = db.prepare('SELECT accountId, industryTrendsText, competitorsJson FROM accounts').all();
+    let fixed = 0;
+    rows.forEach(r => {
+      const id = aliasVal(r, 'accountId');
+      const t = aliasVal(r, 'industryTrendsText') || '';
+      const cj = aliasVal(r, 'competitorsJson') || '';
+      let nt = t, ncj = cj;
+      if (CANNED_TRENDS.test(t)) nt = '';
+      if (cj){
+        try {
+          const arr = JSON.parse(cj);
+          if (Array.isArray(arr)){
+            let ch = false;
+            arr.forEach(c => { if (!c) return; ['note', 'positioningText'].forEach(k => { if (typeof c[k] === 'string' && CANNED_NOTE.test(c[k])){ c[k] = ''; ch = true; } }); });
+            if (ch) ncj = JSON.stringify(arr);
+          }
+        } catch (e){}
+      }
+      if (nt !== t || ncj !== cj){ db.prepare('UPDATE accounts SET industryTrendsText = ?, competitorsJson = ? WHERE accountId = ?').run(nt, ncj, id); fixed++; }
+    });
+    if (fixed) console.log('[cleanup] cleared templated competitor text on ' + fixed + ' account(s)');
+  } catch (e){ console.error('[cleanup] templated text purge failed:', e && e.message); }
   try { startMmmSchedule(); } catch (e){ console.error('[mmm-schedule] could not start:', e && e.message); }
   try { startGa4DailySchedule(); } catch (e){ console.error('[ga4-daily] could not start:', e && e.message); }
   try { startMetaDailySchedule(); } catch (e){ console.error('[meta-daily] could not start:', e && e.message); }
