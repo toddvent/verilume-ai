@@ -98,7 +98,7 @@ const path = require('path');
 // any DATABASE_URL question. If a request's logs don't show this exact
 // line, the crash-fix deploy hasn't actually taken effect yet, no matter
 // what the deploy dashboard says.
-console.log('[server.js] BUILD MARKER: 2026-11-30-saved-docs (also check GET /api/health -> buildStamp)');
+console.log('[server.js] BUILD MARKER: 2026-11-30-edgar-ttb (also check GET /api/health -> buildStamp)');
 const crypto = require('crypto');
 const fs = require('fs');
 const { spawn } = require('child_process');
@@ -21855,7 +21855,7 @@ function vizExportCard(accountId, title, chart, data, extra){
   const cell = v => v == null ? '' : chart.kind === 'money' ? { kind: 'money', v } : chart.kind === 'int' ? { kind: 'int', v } : Math.round(v * 100) / 100;
   const rows = chart.labels.map((l, i) => [l].concat(chart.series.map(s => cell(s.values[i]))));
   return { title: title || 'Chart', fileSlug: (String(title || 'chart').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'chart').slice(0, 60), summary: extra.sentence || '',
-    context: [['Account', accountId], ['Period', extra.period || ''], ['Source', 'Verilume Visualize'], ['Generated', new Date().toISOString().slice(0, 10)]].filter(r => r[1]),
+    context: [['Account', accountId], ['Period', extra.period || ''], ['Generated', new Date().toISOString().slice(0, 10)]].filter(r => r[1]),
     tables: [{ name: 'Chart data', columns: cols, rows }], notes: (extra.notes || []).concat(chart.note ? [chart.note] : []) };
 }
 async function vizSendFile(res, accountId, format, chart, data, title, extra){
@@ -21939,8 +21939,11 @@ function cardToPdf(x, chart){
   const put = (text, xx, size, bold) => { pages[pages.length - 1].push(`BT /${bold ? 'F2' : 'F1'} ${size} Tf ${xx.toFixed(1)} ${y.toFixed(1)} Td (${esc(text)}) Tj ET`); };
   const line = (text, size, bold, gap) => { if (y < M + size) newPage(); put(text, M, size, bold); y -= size + (gap == null ? 4 : gap); };
   const wrap = (text, width, size) => { const per = Math.max(4, Math.floor(width / (size * 0.5))); const words = clean(text).split(/\s+/); const out = []; let cur = ''; words.forEach(w => { while (w.length > per){ if (cur){ out.push(cur); cur = ''; } out.push(w.slice(0, per)); w = w.slice(per); } if ((cur + ' ' + w).trim().length > per){ out.push(cur); cur = w; } else cur = (cur + ' ' + w).trim(); }); if (cur) out.push(cur); return out.length ? out : ['']; };
+  // Client-facing: only the client's own name appears. No Verilume branding, and no internal account id.
+  let clientName = ''; try { const ar = (x.context || []).find(r => r[0] === 'Account'); if (ar){ const a = db.prepare('SELECT company FROM accounts WHERE accountId = ?').get(ar[1]); clientName = String((a && aliasVal(a, 'company')) || '').trim(); } } catch (e){}
+  if (clientName) line(clientName.toUpperCase(), 9, true, 6);
   line(x.title, 18, true, 8);
-  x.context.forEach(([k, v]) => line(`${k}: ${v}`, 9, false, 3));
+  x.context.filter(r => r[0] !== 'Account' && !/verilume/i.test(String(r[1]))).forEach(([k, v]) => line(`${k}: ${v}`, 9, false, 3));
   if (chart && x.summary) wrap(x.summary, W - 2 * M, 10).forEach(l => line(l, 10, false, 3));
   y -= 8;
   if (chart && chart.series && chart.series.length && chart.labels && chart.labels.length && chart.type !== 'table'){
@@ -24434,9 +24437,22 @@ function buildTrainTheBrain(accountId){
   const team = cnt('SELECT COUNT(*) AS n FROM team_members WHERE accountId = ?', accountId);
   const rowsOf = t => cnt(`SELECT COUNT(*) AS n FROM ${t} WHERE accountId = ?`, accountId);
   const yes = v => !!(v && v !== '0' && v !== 0);
+  const geoAud = (() => {
+    const listOf = v => { try { const j = JSON.parse(v); if (Array.isArray(j)) return j.filter(Boolean).map(String); } catch (e){} return String(v || '').split(/[;,]/).map(x => x.trim()).filter(Boolean); };
+    const out = { gens: listOf(A('audience')), tiers: listOf(A('wealth')), bookings: 0, custRows: 0, top: [] };
+    try {
+      const rows = db.prepare("SELECT guestState AS st, COUNT(DISTINCT bookingCode) AS n FROM account_guest_bookings WHERE accountId = ? AND guestState IS NOT NULL AND guestState <> '' GROUP BY guestState ORDER BY n DESC").all(accountId);
+      const tot = rows.reduce((a, r) => a + Number(aliasVal(r, 'n') || 0), 0); out.bookings = cnt('SELECT COUNT(DISTINCT bookingCode) AS n FROM account_guest_bookings WHERE accountId = ?', accountId);
+      out.top = rows.slice(0, 3).map(r => `${aliasVal(r, 'st')} ${tot ? Math.round(Number(aliasVal(r, 'n')) / tot * 100) : 0}%`);
+    } catch (e){}
+    out.custRows = cnt('SELECT COUNT(*) AS n FROM market_customer_rows WHERE marketUploadId IN (SELECT id FROM market_customer_uploads WHERE accountId = ?)', accountId);
+    return out;
+  })();
   const steps = [
     { key: 'company', title: 'Your company', minutes: 3, gain: 'Everything else reads from this: what you sell, who you sell to, and how you look.', items: [
       { label: 'Company profile', done: !!(websiteUrl && (A('assessmentDescription') || A('websiteContextJson') || A('onboardingIndustryCode') || cnt("SELECT COUNT(*) AS n FROM ai_brain_contributions WHERE accountId = ? AND sourceType = 'website_scan'", accountId) > 0)), gain: 'Add your website and the Brain reads it to fill in the profile.', step: 'companyProfile' },
+      { label: 'Audience and wealth tier (from your assessment)', done: geoAud.gens.length > 0 && geoAud.tiers.length > 0, gain: (geoAud.gens.length || geoAud.tiers.length) ? `Generations: ${geoAud.gens.join(', ') || 'not set'}. Wealth tiers: ${geoAud.tiers.join(', ') || 'not set'}. Every plan, forecast and draft starts from these answers.` : 'Carried over from the assessment. Confirm who you sell to and their wealth tier so every plan starts from the right audience.', step: 'companyProfile' },
+      { label: 'Where your customers live (GEO)', done: geoAud.bookings > 0 || geoAud.custRows > 0, rows: geoAud.bookings || geoAud.custRows, gain: geoAud.top.length ? `Customers by geography from your uploaded files. Largest markets so far: ${geoAud.top.join(', ')}. Markets where your customers are concentrated are candidates for markets you own, and the Brain checks them first when it plans geo tests.` : 'Upload a transaction or customer file that includes where each customer lives. The Brain maps your customers by market, finds the markets you own, and uses them for geo tests and for finding look-alike markets.', step: 'bulkUpload' },
       { label: 'Competitive positioning', done: yes(A('competitivePositioningApproved')), gain: 'Add up to 5 competitors and industry trends, and develop battle briefs. Results appear in Strategy.', step: 'competitivePositioning' } ] },
     { key: 'brand', title: 'Your brand themes', minutes: 4, gain: 'Everything that trains the Brain on your brand: description, product themes, how your website reads, how you sell, corporate goals, style and website examples.', items: [
       { label: 'Brand themes', done: !!(cnt('SELECT COUNT(*) AS n FROM accounts WHERE accountId = ? AND brandDescriptionApproved = 1', accountId) > 0), gain: 'Brand description, product themes, website understanding, how you sell and corporate goals, each as its own theme.', step: 'brandThemes' },
@@ -34343,6 +34359,37 @@ function ciIrExcerpt(text){
   for (const s of sentences){ if (s.length < 50 || s.length > 700) continue; if (pat.test(s) && (/\d/.test(s) || /advertis|marketing|travel advis|distribution|brand/i.test(s))){ picks.push(s.trim()); len += s.length; if (len > 9000) break; } }
   return picks.join(' ');
 }
+// SEC EDGAR structured financial data (XBRL "company facts"): exact annual figures for the last three fiscal years, no document parsing.
+async function ciSecFacts(cik){
+  try {
+    const url = `https://data.sec.gov/api/xbrl/companyfacts/CIK${String(cik).padStart(10, '0')}.json`;
+    const r = await ciFetchPage(url, { json: true, maxChars: 60000000, timeoutMs: 40000, userAgent: process.env.SEC_USER_AGENT || 'Verilume Research research@verilume.ai' });
+    if (!r.ok) return null;
+    const j = JSON.parse(r.text); const facts = j.facts || {};
+    const METRICS = [['revenue', 'Revenue', ['Revenues', 'RevenueFromContractWithCustomerExcludingAssessedTax', 'RevenueFromContractWithCustomerIncludingAssessedTax', 'SalesRevenueNet', 'Revenue']],
+      ['advertising', 'Advertising expense', ['AdvertisingExpense', 'MarketingAndAdvertisingExpense', 'AdvertisingAndPromotionExpense']],
+      ['sellingMarketing', 'Selling and marketing expense', ['SellingAndMarketingExpense', 'SellingExpense']],
+      ['operatingIncome', 'Operating income', ['OperatingIncomeLoss', 'ProfitLossFromOperatingActivities']],
+      ['netIncome', 'Net income', ['NetIncomeLoss', 'ProfitLoss']]];
+    const byFy = {};
+    METRICS.forEach(([key, , concepts]) => {
+      for (const ns of ['us-gaap', 'ifrs-full']){
+        for (const c of concepts){
+          const u = facts[ns] && facts[ns][c] && facts[ns][c].units; if (!u) continue;
+          const arr = u.USD || u[Object.keys(u).find(k => /^[A-Z]{3}$/.test(k))]; const cur = u.USD ? 'USD' : Object.keys(u).find(k => /^[A-Z]{3}$/.test(k)); if (!arr) continue;
+          const best = {};
+          arr.forEach(e => { if (!/^(10-K|20-F|40-F)/.test(e.form || '') || e.fp !== 'FY' || !e.end || !e.start) return; const d = (new Date(e.end) - new Date(e.start)) / 86400000; if (d < 340 || d > 380) return; const y = String(e.end).slice(0, 4); if (!best[y] || String(e.filed) > String(best[y].filed)) best[y] = e; });
+          if (Object.keys(best).length){ Object.keys(best).forEach(y => { (byFy[y] = byFy[y] || { year: y }); byFy[y][key] = { v: best[y].val, cur, concept: c, end: best[y].end, filed: best[y].filed }; }); return; }
+        }
+      }
+    });
+    const years = Object.values(byFy).filter(y => y.revenue || y.advertising || y.netIncome).sort((a, b) => b.year.localeCompare(a.year)).slice(0, 3).reverse();
+    if (!years.length) return null;
+    const money = (v, cur) => { const a = Math.abs(v); const sym = cur === 'USD' ? '$' : cur + ' '; return (v < 0 ? '-' : '') + sym + (a >= 1e9 ? (a / 1e9).toFixed(2) + ' billion' : a >= 1e6 ? (a / 1e6).toFixed(1) + ' million' : a.toLocaleString('en-US')); };
+    const text = 'Structured annual financial data reported by the company to the SEC (XBRL), as filed:\n' + years.map(y => `Fiscal year ending ${(y.revenue || y.advertising || y.netIncome).end}: ` + METRICS.filter(([k]) => y[k]).map(([k, label]) => `${label} ${money(y[k].v, y[k].cur)}`).join('; ')).join('\n');
+    return { url, name: j.entityName || '', years: years.map(y => ({ year: y.year, revenue: y.revenue ? money(y.revenue.v, y.revenue.cur) : null, advertising: y.advertising ? money(y.advertising.v, y.advertising.cur) : null, sellingMarketing: y.sellingMarketing ? money(y.sellingMarketing.v, y.sellingMarketing.cur) : null, operatingIncome: y.operatingIncome ? money(y.operatingIncome.v, y.operatingIncome.cur) : null, netIncome: y.netIncome ? money(y.netIncome.v, y.netIncome.cur) : null })), text };
+  } catch (e){ console.log('[ci] SEC structured data failed: ' + String(e && e.message || e).slice(0, 120)); return null; }
+}
 // SEC EDGAR: public companies only. Returns { cik, name, ticker, filings: [{form, date, url}] } or null.
 let ciSecTickers = null, ciSecTickersAt = 0;
 async function ciSecLookup(name){
@@ -34405,7 +34452,7 @@ async function ciLookupWebsite(account, competitorName){
   return site || null;
 }
 async function ciGatherSources(account, competitorName, websiteUrl){
-  const sources = []; const notes = []; let irDocs = [];
+  const sources = []; const notes = []; let irDocs = []; let secFacts = null;
   const add = (kind, url, title, text) => { if (!text || text.length < 80) return null; const id = 'S' + (sources.length + 1); sources.push({ id, kind, url, title: title || url, fetchedAt: new Date().toISOString(), excerpt: String(text).slice(0, kind === 'filing' ? 7000 : 6000) }); return id; };
   const provider = aicProviders()[0] || null;
   let site = ciPublicUrl(websiteUrl);
@@ -34443,6 +34490,7 @@ async function ciGatherSources(account, competitorName, websiteUrl){
       if (f.ok){ const ex = ciFilingExcerpt(f.text); if (ex) add('filing', tenK.url, `${sec.name} ${tenK.form} filed ${tenK.date}`, ex); else notes.push('The latest annual filing had no marketing passages to read.'); }
       else notes.push('The latest SEC annual filing could not be read (' + (f.error || 'unknown') + ').');
     }
+    try { secFacts = await ciSecFacts(sec.cik); if (secFacts) add('filing', secFacts.url, `${sec.name} structured financial data, SEC EDGAR`, secFacts.text); } catch (e){}
     const q = sec.filings.find(f => f.form === '10-Q');
     if (q){ const f = await ciFetchPage(q.url, { maxChars: 2000000, timeoutMs: 20000 }); if (f.ok){ const ex = ciFilingExcerpt(f.text); if (ex) add('filing', q.url, `${sec.name} 10-Q filed ${q.date}`, ex); } }
   } else notes.push('No SEC filings found: the company may be private or non-US, so financial and spend figures stay empty unless a search source states them.');
@@ -34464,7 +34512,7 @@ async function ciGatherSources(account, competitorName, websiteUrl){
       } else notes.push('A web search step failed (' + x.label + ': ' + String(x.err && x.err.message || 'no answer').slice(0, 80) + ').');
     });
   } else notes.push('No web-search provider is configured, so recent news and media mix come only from the pages above.');
-  return { sources, notes, website: site, irDocs };
+  return { sources, notes, website: site, irDocs, secFacts };
 }
 const CI_PROFILE_SCHEMA = (() => {
   const cited = { type: 'array', items: { type: 'object', properties: { text: { type: 'string' }, sources: { type: 'array', items: { type: 'string' } } }, required: ['text', 'sources'] } };
@@ -34540,11 +34588,14 @@ function ciPickTrendDocs(irDocs){
 }
 async function ciBuildTrend(account, competitorName, row){
   const picks = ciPickTrendDocs(row.profile && row.profile.irDocs);
-  if (!picks.length) return { none: true, error: 'No annual or quarterly investor documents were found for ' + competitorName + '.' };
+  const sf = row.profile && row.profile.secFacts;
+  if (!picks.length && !sf) return { none: true, error: 'No annual or quarterly investor documents were found for ' + competitorName + '.' };
   const reads = [];
   for (let i = 0; i < picks.length; i += 2){ const batch = picks.slice(i, i + 2); reads.push(...await Promise.all(batch.map(async p => ({ p, r: await ciFetchPdfText(p.url, { maxPages: 120, timeoutMs: 60000, maxBytes: 40 * 1024 * 1024 }) })))); }
   const sources = []; const failed = [];
   reads.forEach(({ p, r }) => { if (!r.ok){ failed.push(p.label + ' (' + r.error + ')'); return; } const ex = ciTrendExcerpt(r.text); if (!ex){ failed.push(p.label + ' (no commercial passages found)'); return; } sources.push({ id: 'T' + (sources.length + 1), kind: p.kind === 'annual' ? 'annual report' : 'quarterly report', year: p.year, url: p.url, title: p.label, excerpt: ex }); });
+  if (sf && sf.text) sources.unshift({ id: 'T0', kind: 'SEC structured data', year: (sf.years && sf.years.length ? sf.years[sf.years.length - 1].year : ''), url: sf.url, title: 'SEC EDGAR structured financial data' + (sf.name ? ' for ' + sf.name : ''), excerpt: sf.text });
+  sources.forEach((x, i) => { x.id = 'T' + (i + 1); });
   if (!sources.length) return { none: true, error: 'The investor documents could not be read this time. ' + (failed.length ? 'Try again shortly.' : '') };
   const src = sources.map(s => `[${s.id}] (${s.kind}, ${s.year}) ${s.title}\n${s.excerpt}`).join('\n\n=====\n\n');
   const prompt = `You are analysing the multi-year trend of a competitor, ${competitorName}, from its own investor documents, for a strategist at ${account.company || 'the client'} (${account.industry || 'industry not set'}).
@@ -36158,7 +36209,7 @@ async function handleRequestInner(req, res) {
         dbReachable, dbMs, ...(dbError ? { dbError } : {}),
         queues: { claude: aiQueues.anthropic.snapshot(), openai: aiQueues.openai.snapshot(), xai: aiQueues.xai.snapshot(), gemini: aiQueues.gemini.snapshot(), voice: voiceQueue.snapshot() },
         dbHost: (() => { try { return process.env.DATABASE_URL ? new URL(process.env.DATABASE_URL).hostname : null; } catch (e){ return 'unparseable DATABASE_URL'; } })(),
-        buildStamp: '2026-11-30-saved-docs', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
+        buildStamp: '2026-11-30-edgar-ttb', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
         interviewWeeklyCap: INTERVIEW_WEEKLY_CAP,
         xaiPrModel: (process.env.XAI_PR_MODEL || '').trim() || null,
         // 2026-09-27 — which vendor integrations this running instance has
@@ -42721,7 +42772,7 @@ Submit your response via the campaign_intake_turn tool.`;
       try {
         gathered = await ciGatherSources(account, competitorName, body.websiteUrl);
         if (!gathered.sources.length) return sendJson(res, 200, { ok: false, error: 'No public sources could be read for ' + competitorName + '. Check the website address and try again.', notes: [] });
-        profile = await ciBuildProfile(account, competitorName, gathered); profile.irDocs = gathered.irDocs || [];
+        profile = await ciBuildProfile(account, competitorName, gathered); profile.irDocs = gathered.irDocs || []; profile.secFacts = gathered.secFacts ? { url: gathered.secFacts.url, name: gathered.secFacts.name, years: gathered.secFacts.years, text: gathered.secFacts.text } : null;
       } catch (e){ return sendJson(res, 502, { ok: false, error: 'Profile research failed: ' + String(e && e.message || e).slice(0, 200) }); }
       const now = new Date().toISOString();
       const existing = db.prepare('SELECT battleBriefJson FROM competitor_profiles WHERE accountId = ? AND competitorKey = ?').get(accountId, ciKey(competitorName));
