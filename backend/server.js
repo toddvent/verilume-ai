@@ -98,7 +98,7 @@ const path = require('path');
 // any DATABASE_URL question. If a request's logs don't show this exact
 // line, the crash-fix deploy hasn't actually taken effect yet, no matter
 // what the deploy dashboard says.
-console.log('[server.js] BUILD MARKER: 2026-11-30-company-steps (also check GET /api/health -> buildStamp)');
+console.log('[server.js] BUILD MARKER: 2026-12-01-brand-themes (also check GET /api/health -> buildStamp)');
 const crypto = require('crypto');
 const fs = require('fs');
 const { spawn } = require('child_process');
@@ -5576,7 +5576,7 @@ function brandVoiceCriticalMessagesContext(account, extra){
       }
     }
   } catch (e){ /* malformed or missing revenue/transactions data — fall through without it */ }
-  if (account.productsServices) lines.push(`Products & Services: ${String(account.productsServices).slice(0, 800)}`);
+  { const pb = account.accountId ? productsPromptBlock(account.accountId) : ''; if (pb) lines.push(pb); else if (account.productsServices) lines.push(`Products & Services: ${String(account.productsServices).slice(0, 800)}`); }
   let brandKeywords = null, productKeywords = null;
   try {
     const parsed = account.brandKeywordsJson ? JSON.parse(account.brandKeywordsJson) : null;
@@ -24449,29 +24449,29 @@ function buildTrainTheBrain(accountId){
     return out;
   })();
   const steps = [
-    { key: 'company', title: 'Your company', minutes: 3, gain: 'Everything else reads from this: what you sell, who you sell to, how you sell, and where the business is going.', items: [
+    { key: 'company', title: 'Company', minutes: 3, gain: 'Everything else reads from this: what you sell, who you sell to, how you sell, and where the business is going.', items: [
       { label: 'Company profile', done: !!(websiteUrl && (A('assessmentDescription') || A('websiteContextJson') || A('onboardingIndustryCode') || cnt("SELECT COUNT(*) AS n FROM ai_brain_contributions WHERE accountId = ? AND sourceType = 'website_scan'", accountId) > 0)), gain: 'Add your website and the Brain reads it to fill in the profile.', step: 'companyProfile' },
       { label: 'Audience and wealth tier (from your assessment)', done: geoAud.gens.length > 0 && geoAud.tiers.length > 0, gain: (geoAud.gens.length || geoAud.tiers.length) ? `Generations: ${geoAud.gens.join(', ') || 'not set'}. Wealth tiers: ${geoAud.tiers.join(', ') || 'not set'}. Every plan, forecast and draft starts from these answers.` : 'Carried over from the assessment. Confirm who you sell to and their wealth tier so every plan starts from the right audience.', step: 'companyProfile' },
       { label: 'Where your customers live (GEO)', done: geoAud.bookings > 0 || geoAud.custRows > 0, rows: geoAud.bookings || geoAud.custRows, gain: geoAud.top.length ? `Customers by geography from your uploaded files. Largest markets so far: ${geoAud.top.join(', ')}. Markets you own are the ones where your customer density, relative to population, runs well above your own average (a penetration index of 150 or more). This uses only your customers and population, no competitor data.` : 'Upload a transaction or customer file that includes where each customer lives. The Brain maps your customers by market, finds the markets you own from your customer density relative to population, and uses them for geo tests and look-alike markets.', step: 'bulkUpload' },
       { label: 'How you sell', done: (() => { try { const j = JSON.parse(A('onboardingSurveyJson') || '{}'); const c = j.core || j; return !!(c.primaryTransactionPath && c.thirdPartyCloses); } catch (e){ return false; } })(), gain: 'How a purchase gets completed and whether a partner closes it. Shapes copy, media planning and analysis.', step: 'howYouSell' },
       { label: 'Corporate goals: your 3-year business growth plan', done: String(A('corporateGoals') || '').trim().length >= 20, gain: 'Where the business is going over three years, year by year. The Brain weighs every campaign, forecast and recommendation against it.', step: 'corporateGoals' },
       { label: 'Competitive positioning', done: yes(A('competitivePositioningApproved')), gain: 'Add up to 5 competitors and industry trends, and develop battle briefs. Results appear in Strategy.', step: 'competitivePositioning' } ] },
-    { key: 'brand', title: 'Your brand themes', minutes: 4, gain: 'Everything that trains the Brain on your brand: description, product themes, how your website reads, style and website examples.', items: [
-      { label: 'Brand themes', done: !!(cnt('SELECT COUNT(*) AS n FROM accounts WHERE accountId = ? AND brandDescriptionApproved = 1', accountId) > 0), gain: 'Brand description, product themes, website understanding and writing style digest, each as its own theme.', step: 'brandThemes' },
-      { label: 'Style guide: colors and fonts', done: yes(A('styleAssetsApproved')), gain: 'Keeps every draft and creative on brand.', step: 'styleAssets' },
+    { key: 'brand', title: 'Brand themes', minutes: 4, gain: 'Everything that trains the Brain on your brand: style guide, brand description, products, how your website reads, and website examples.', items: [
+      { label: 'Style guide: voice, colors and fonts', done: yes(A('styleAssetsApproved')), gain: 'Keeps every draft and creative on brand. Start here if you have a brand guide to upload.', step: 'styleAssets' },
+      { label: 'Brand themes', done: !!(cnt('SELECT COUNT(*) AS n FROM accounts WHERE accountId = ? AND brandDescriptionApproved = 1', accountId) > 0), gain: 'Style guide, brand description, products and website understanding, each as its own tab.', step: 'brandThemes' },
       { label: 'Website examples', done: examples > 0, gain: 'Real pages from your site become copy examples.', step: 'websiteExamples' } ] },
-    { key: 'connections', title: 'Your connections', minutes: 5, gain: 'Connect your ad and analytics accounts once and the Brain learns from your real spend, delivery and traffic every morning.', items: [
+    { key: 'connections', title: 'Connections', minutes: 5, gain: 'Connect your ad and analytics accounts once and the Brain learns from your real spend, delivery and traffic every morning.', items: [
       { label: 'Meta ads', done: (() => { try { return !!metaConnectionView(accountId).connected; } catch (e) { return false; } })(), gain: 'Daily spend, impressions, reach and clicks from Facebook and Instagram.', step: 'connectMeta' },
       { label: 'Google Analytics 4', done: (() => { try { return !!googleConnectionView(accountId, 'ga4').connected || rowsOf('account_ga4_daily') > 0; } catch (e) { return false; } })(), gain: 'Daily sessions, engagement and key events by channel.', step: 'connectGa4' },
       { label: 'Google Ads', done: (() => { try { return !!googleConnectionView(accountId, 'ads').connected; } catch (e) { return false; } })(), gain: 'Daily spend, clicks and conversions by campaign, including Performance Max.', step: 'connectGoogleAds' },
       { label: 'Snowflake, The Trade Desk and other partners', done: integrationDone, gain: 'Guided setup for warehouse, programmatic and listening partners.', step: 'partnerIntegrations' } ] },
-    { key: 'voice', title: 'Your voice', minutes: 6, gain: 'Lets the Brain write and score copy the way you sound.', items: [
+    { key: 'voice', title: 'Voice', minutes: 6, gain: 'Lets the Brain write and score copy the way you sound.', items: [
       { label: 'Sample writings (two or three is enough)', done: samples >= 1, gain: samples ? `${samples} on file.` : 'Drop in an email, a brochure page or a speech.', step: 'brandWritingSamples' },
       { label: 'Approve the brand voice guide', done: yes(A('voiceApproved')), gain: 'The Brain drafts it from your samples; you approve it.', step: 'voice' },
       { label: 'PR Voice: how your press releases are written', done: (() => { try { return Number(db.prepare("SELECT COUNT(*) AS n FROM account_pr_profile WHERE accountId = ? AND status = 'approved'").get(accountId).n) > 0; } catch (e){ return false; } })(), gain: 'Scan your news page once. Verilume writes down how your releases open, are organized, quote and close. You approve it, and press release drafts follow it.', step: 'prStyleProfile' },
       { label: 'Product Groups and Creative Focus Groups', done: (() => { try { const ok = k => { const r = db.prepare('SELECT valuesJson FROM account_taxonomies WHERE accountId = ? AND taxonomyKey = ?').get(accountId, k); try { return !!(r && JSON.parse(r.valuesJson).length); } catch (e){ return false; } }; return ok('productGroup') && ok('creativeMarket'); } catch (e){ return false; } })(), gain: 'The lists every campaign, calendar entry and report rolls up to.', step: 'taxonomy' },
       { label: 'Marketing Calendar Bulk Upload', done: (() => { try { return Number(db.prepare('SELECT COUNT(*) AS n FROM channel_planning_details WHERE campaignId IN (SELECT id FROM campaigns WHERE accountId = ?)').get(accountId).n) > 0; } catch (e){ return false; } })(), gain: 'Past campaigns and plan lines in bulk, so the calendar and Analysis start with history.', step: 'calendarUpload' } ] },
-    { key: 'numbers', title: 'Your numbers', minutes: 8, gain: 'Turns on the forecast, the story and the weekly Brain Dump.', items: [
+    { key: 'numbers', title: 'Numbers', minutes: 8, gain: 'Turns on the forecast, the story and the weekly Brain Dump.', items: [
       { label: 'Marketing budget upload', done: budgetDone, gain: 'Gives the forecast a spend plan to test.', step: 'marketingBudgetUpload', stepArg: 'configuration' },
       { label: 'Transactions or booking file', done: txnDone, gain: 'Lets the forecast learn from what actually sold.', step: 'bulkUpload' },
       { label: 'Website users by month', done: rowsOf('account_website_users_monthly') > 0, rows: rowsOf('account_website_users_monthly'), gain: 'Sets the reach and cost per website user the forecast starts from.', step: 'websiteUsers' },
@@ -24485,7 +24485,7 @@ function buildTrainTheBrain(accountId){
       { label: 'Master UTM configuration', done: (() => { try { const a = db.prepare('SELECT utmMasterElementsJson FROM accounts WHERE accountId = ?').get(accountId); const j = a && a.utmMasterElementsJson ? JSON.parse(a.utmMasterElementsJson) : []; return Array.isArray(j) && j.length > 0; } catch (e) { return false; } })(), gain: 'One tracking-link standard for every campaign: up to 8 elements, plus Contact ID and GCLID.', step: 'utmConfig' },
       { label: 'MMM data inputs', done: rowsOf('mmm_inputs') > 0, rows: rowsOf('mmm_inputs'), gain: 'Period-by-period spend, delivery and outcomes by category, ready for media mix modeling.', step: 'mmmInputs' } ] },
 
-    { key: 'plan', title: 'Your plan', minutes: 4, gain: 'Gives the forecast the targets and costs it needs to test a plan.', items: [
+    { key: 'plan', title: 'Plan', minutes: 4, gain: 'Gives the forecast the targets and costs it needs to test a plan.', items: [
       { label: 'Annual plan: baseline and targets', done: rowsOf('account_annual_plan') > 0, rows: rowsOf('account_annual_plan'), gain: 'What the year is calibrated on and what you aim for.', step: 'mediaplan' },
       { label: 'Prior-year results', done: rowsOf('account_year_results') > 0, rows: rowsOf('account_year_results'), gain: 'Last year\'s spend and results the plan is compared with.', step: 'yearResults' },
       { label: 'Active channels', done: (() => { try { const a = db.prepare('SELECT activeChannels FROM accounts WHERE accountId = ?').get(accountId); return !!(a && a.activeChannels && String(a.activeChannels).trim()); } catch (e) { return false; } })(), gain: 'Only the channels you switch on are offered on Campaign Creation and recommended on the Media Plan.', step: 'activeChannels' },
@@ -24496,7 +24496,7 @@ function buildTrainTheBrain(accountId){
       { label: 'Direct mail cost per piece', done: rowsOf('account_dm_cost_per_piece') + rowsOf('account_dm_format_cost') > 0, rows: rowsOf('account_dm_cost_per_piece') + rowsOf('account_dm_format_cost'), gain: 'Turns audience size into a direct mail budget.', step: 'dmCost' },
       { label: 'Rate card minimums and magazine rates', done: rowsOf('account_magazine_cost') > 0, rows: rowsOf('account_magazine_cost'), gain: 'Your negotiated print rates by title and format.', step: 'magazineCost' },
       { label: 'Marketing Loop stage rules', done: (() => { try { return db.prepare("SELECT COUNT(*) AS n FROM channel_planning_details WHERE campaignId IN (SELECT id FROM campaigns WHERE accountId = ?) AND detailsJson LIKE '%\"stageSource\":\"rule\"%'").get(accountId).n > 0; } catch (e) { return false; } })(), gain: 'Sets each plan line\'s loop stage from its channel and audience.', step: 'loopRules' } ] },
-    { key: 'team', title: 'Your team', minutes: 2, gain: 'Everyone works from the same picture and can comment in the Brain Dump.', items: [
+    { key: 'team', title: 'Team', minutes: 2, gain: 'Everyone works from the same picture and can comment in the Brain Dump.', items: [
       { label: 'Team and org chart', done: team >= 2, gain: team ? `${team} on the chart.` : 'Add the people who use this account.', step: 'team' } ] }
   ];
   steps.forEach(st => { st.done = st.items.every(i => i.done); st.doneCount = st.items.filter(i => i.done).length; });
@@ -34244,6 +34244,125 @@ createTableIfNeeded(`
   );
 `);
 ensureColumn('accounts', 'industryTrendsUpdatedAt', 'TEXT');
+
+// Products (2026-12-01): one row per product line that needs its own targeting (different customers, price points).
+createTableIfNeeded(`
+  CREATE TABLE IF NOT EXISTS account_products (
+    productId TEXT PRIMARY KEY,
+    accountId TEXT NOT NULL,
+    title TEXT NOT NULL,
+    titleKey TEXT NOT NULL,
+    description TEXT,
+    avgPrice TEXT,
+    demographicText TEXT,
+    demographicFile TEXT,
+    personaText TEXT,
+    personaFile TEXT,
+    sortOrder INTEGER,
+    createdAt TEXT NOT NULL,
+    updatedAt TEXT
+  );
+`);
+// Website changes (2026-12-01): what moved between one website scan and the next.
+createTableIfNeeded(`
+  CREATE TABLE IF NOT EXISTS website_change_log (
+    changeId TEXT PRIMARY KEY,
+    accountId TEXT NOT NULL,
+    contributionId TEXT NOT NULL,
+    previousId TEXT,
+    summary TEXT,
+    changesJson TEXT,
+    runKind TEXT,
+    createdAt TEXT NOT NULL
+  );
+`);
+function productShape(r){
+  return { id: aliasVal(r, 'productId'), title: aliasVal(r, 'title'), description: aliasVal(r, 'description') || '', avgPrice: aliasVal(r, 'avgPrice') || '', demographicText: aliasVal(r, 'demographicText') || '', demographicFile: aliasVal(r, 'demographicFile') || '', personaText: aliasVal(r, 'personaText') || '', personaFile: aliasVal(r, 'personaFile') || '', updatedAt: aliasVal(r, 'updatedAt') || aliasVal(r, 'createdAt') };
+}
+function listAccountProducts(accountId){
+  try { return db.prepare('SELECT * FROM account_products WHERE accountId = ? ORDER BY sortOrder, createdAt').all(accountId).map(productShape); } catch (e){ return []; }
+}
+function productsPromptBlock(accountId){
+  const list = listAccountProducts(accountId);
+  if (!list.length) return '';
+  return 'Product lines (each is targeted separately; use the matching one when writing or planning):\n' + list.slice(0, 12).map(p => `- ${p.title}${p.avgPrice ? ` (average price ${String(p.avgPrice).slice(0, 40)})` : ''}: ${String(p.description || '').slice(0, 300)}${p.demographicText ? ` Who buys: ${String(p.demographicText).slice(0, 300)}` : ''}${p.personaText ? ` Persona: ${String(p.personaText).slice(0, 300)}` : ''}`).join('\n');
+}
+const WEBSITE_KEEP_RUNS = 3;
+const WEBSITE_RUN_DAYS = 30;
+const WEBSITE_CHANGE_SCHEMA = { type: 'object', properties: { summary: { type: 'string', description: 'One or two plain sentences on what changed. Say "No meaningful change" if nothing did.' }, changes: { type: 'array', items: { type: 'object', properties: { kind: { type: 'string', enum: ['price', 'product_added', 'product_removed', 'offer', 'messaging', 'other'] }, detail: { type: 'string' } }, required: ['kind', 'detail'] } } }, required: ['summary', 'changes'] };
+function websiteSnapshotText(c){
+  if (!c) return '';
+  const sd = (c.structuredData || []).map(x => `${x.name || ''} ${x.price != null ? x.price + ' ' + (x.priceCurrency || '') : ''}`.trim()).filter(Boolean);
+  return [`Title: ${c.title || ''}`, `Description: ${c.metaDescription || ''}`, `Headings: ${(c.headings || []).join(' | ')}`, `Products and prices in page data: ${sd.join('; ') || 'none'}`, `Page text: ${String(c.excerpt || '')}`].join('\n');
+}
+async function describeWebsiteChange(prev, next){
+  if (!prev) return { summary: 'First scan on file. Later runs will show what changed.', changes: [] };
+  const a = websiteSnapshotText(prev), b = websiteSnapshotText(next);
+  if (a === b) return { summary: 'No meaningful change since the previous scan.', changes: [] };
+  try {
+    const out = await callClaudeForJSON({ model: ANTHROPIC_STANDARD_MODEL, maxTokens: 900, timeoutMs: 40000, toolName: 'website_change', toolDescription: 'Submit what changed on the website between two scans.', schema: WEBSITE_CHANGE_SCHEMA,
+      content: `Compare two scans of the same company website. List only changes a marketer would care about: price changes (say old and new), products or offers added or removed, and shifts in headline messaging. Do not invent anything the text does not show. If a scan only covers the home page, say changes are limited to it.\n\nPREVIOUS SCAN:\n${a}\n\nNEW SCAN:\n${b}\n\nSubmit via the website_change tool.` });
+    return { summary: String(out.summary || '').slice(0, 600), changes: (out.changes || []).slice(0, 12) };
+  } catch (e){
+    const ha = new Set(prev.headings || []), hb = new Set(next.headings || []);
+    const added = [...hb].filter(h => !ha.has(h)).slice(0, 5), gone = [...ha].filter(h => !hb.has(h)).slice(0, 5);
+    const changes = added.map(h => ({ kind: 'messaging', detail: `New heading: ${h}` })).concat(gone.map(h => ({ kind: 'messaging', detail: `Heading no longer shown: ${h}` })));
+    return { summary: changes.length ? 'Page headings changed (detailed comparison unavailable this time).' : 'Wording changed slightly (detailed comparison unavailable this time).', changes };
+  }
+}
+function pruneWebsiteRuns(accountId){
+  const rows = getWebsiteScanContributions(accountId);
+  if (rows.length <= WEBSITE_KEEP_RUNS) return 0;
+  const keep = rows.slice(0, WEBSITE_KEEP_RUNS), drop = rows.slice(WEBSITE_KEEP_RUNS);
+  const droppedApplied = drop.some(r => aliasVal(r, 'status') === 'applied');
+  if (droppedApplied && !keep.some(r => aliasVal(r, 'status') === 'applied')){
+    try { db.prepare("UPDATE ai_brain_contributions SET status = 'applied', decidedAt = ? WHERE id = ?").run(new Date().toISOString(), aliasVal(keep[0], 'id')); } catch (e){}
+  }
+  drop.forEach(r => {
+    const id = aliasVal(r, 'id');
+    try { db.prepare('DELETE FROM ai_brain_contribution_log WHERE contributionId = ?').run(id); } catch (e){}
+    try { db.prepare('DELETE FROM website_change_log WHERE contributionId = ?').run(id); } catch (e){}
+    try { db.prepare('DELETE FROM ai_brain_contributions WHERE id = ?').run(id); } catch (e){}
+  });
+  return drop.length;
+}
+async function runWebsiteScanWithChanges(accountId, url, trigger){
+  const prevRow = getWebsiteScanContributions(accountId)[0];
+  let prev = null;
+  try { prev = prevRow ? JSON.parse(aliasVal(prevRow, 'contentJson')) : null; } catch (e){ prev = null; }
+  const context = await fetchAndExtractPage(url);
+  const contributionId = createWebsiteScanContribution(accountId, context);
+  const diff = await describeWebsiteChange(prev, context);
+  try { db.prepare('INSERT INTO website_change_log (changeId, accountId, contributionId, previousId, summary, changesJson, runKind, createdAt) VALUES (?,?,?,?,?,?,?,?)').run(generateId('WCH'), accountId, contributionId, prevRow ? aliasVal(prevRow, 'id') : null, diff.summary, JSON.stringify(diff.changes), trigger || 'manual', new Date().toISOString()); } catch (e){ console.warn('[website-monitor] change log failed:', e && e.message); }
+  pruneWebsiteRuns(accountId);
+  return { context, contributionId, diff };
+}
+let websiteMonitorTimer = null;
+function startWebsiteMonitor(){
+  if (websiteMonitorTimer) return;
+  const tick = async () => {
+    try {
+      const accts = db.prepare("SELECT accountId, websiteUrl FROM accounts WHERE websiteUrl IS NOT NULL AND websiteUrl <> ''").all();
+      let ran = 0;
+      for (const a of accts){
+        if (ran >= 4) break;
+        const accountId = aliasVal(a, 'accountId'), url = String(aliasVal(a, 'websiteUrl') || '').trim();
+        if (!url) continue;
+        const last = getWebsiteScanContributions(accountId)[0];
+        const lastAt = last ? new Date(aliasVal(last, 'createdAt')).getTime() : 0;
+        if (last && Date.now() - lastAt < WEBSITE_RUN_DAYS * 86400000) continue;
+        if (!last) continue; // no first scan yet: the account owner starts it; monthly runs begin after that
+        ran++;
+        try { await runWebsiteScanWithChanges(accountId, url, 'monthly'); }
+        catch (e){
+          try { db.prepare('INSERT INTO website_change_log (changeId, accountId, contributionId, previousId, summary, changesJson, runKind, createdAt) VALUES (?,?,?,?,?,?,?,?)').run(generateId('WCH'), accountId, 'failed-' + Date.now(), null, 'Monthly check could not read the site: ' + String(e && e.message || e).slice(0, 220), '[]', 'monthly-failed', new Date().toISOString()); } catch (e2){}
+        }
+      }
+    } catch (e){ console.error('[website-monitor]', e && e.message); }
+  };
+  setTimeout(tick, 150 * 1000);
+  websiteMonitorTimer = setInterval(tick, 6 * 60 * 60 * 1000);
+}
 function docHash(x){ return crypto.createHash('sha1').update(typeof x === 'string' ? x : JSON.stringify(x)).digest('hex'); }
 function docSave(accountId, kind, refKey, title, filename, buf, hash){
   try {
@@ -36211,7 +36330,7 @@ async function handleRequestInner(req, res) {
         dbReachable, dbMs, ...(dbError ? { dbError } : {}),
         queues: { claude: aiQueues.anthropic.snapshot(), openai: aiQueues.openai.snapshot(), xai: aiQueues.xai.snapshot(), gemini: aiQueues.gemini.snapshot(), voice: voiceQueue.snapshot() },
         dbHost: (() => { try { return process.env.DATABASE_URL ? new URL(process.env.DATABASE_URL).hostname : null; } catch (e){ return 'unparseable DATABASE_URL'; } })(),
-        buildStamp: '2026-11-30-company-steps', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
+        buildStamp: '2026-12-01-brand-themes', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
         interviewWeeklyCap: INTERVIEW_WEEKLY_CAP,
         xaiPrModel: (process.env.XAI_PR_MODEL || '').trim() || null,
         // 2026-09-27 — which vendor integrations this running instance has
@@ -38129,14 +38248,79 @@ async function handleRequestInner(req, res) {
       if (!account) return sendJson(res, 404, { error: 'account not found' });
       const url = (account.websiteUrl || '').trim();
       if (!url) return sendJson(res, 400, { error: 'This account has no website URL on file — add one under Company Profile first.' });
-      let context;
+      let ran;
       try {
-        context = await fetchAndExtractPage(url);
+        ran = await runWebsiteScanWithChanges(accountId, url, 'manual');
       } catch (e){
         return sendJson(res, 502, { error: `${e.message} Try again, or check the URL on file under Company Profile.` });
       }
-      const contributionId = createWebsiteScanContribution(accountId, context);
-      return sendJson(res, 200, { ...context, contributionId, status: 'reference' });
+      return sendJson(res, 200, { ...ran.context, contributionId: ran.contributionId, status: 'reference', changeSummary: ran.diff.summary });
+    }
+
+    // Website changes: last runs, what changed, and when the next monthly check is due.
+    if (req.method === 'GET' && parts.length === 4 && parts[0] === 'api' && parts[1] === 'accounts' && parts[3] === 'website-changes'){
+      const accountId = decodeURIComponent(parts[2]);
+      if (!requireAccount(req, res, accountId)) return;
+      const runs = getWebsiteScanContributions(accountId).slice(0, WEBSITE_KEEP_RUNS).map(r => {
+        const id = aliasVal(r, 'id');
+        let ch = null;
+        try { ch = db.prepare('SELECT summary, changesJson, runKind FROM website_change_log WHERE contributionId = ?').get(id); } catch (e){}
+        let changes = [];
+        try { changes = ch ? JSON.parse(aliasVal(ch, 'changesJson') || '[]') : []; } catch (e){}
+        return { id, at: aliasVal(r, 'createdAt'), status: aliasVal(r, 'status'), trigger: ch ? aliasVal(ch, 'runKind') : null, summary: ch ? aliasVal(ch, 'summary') : null, changes };
+      });
+      let lastFail = null;
+      try { const f = db.prepare("SELECT summary, createdAt FROM website_change_log WHERE accountId = ? AND runKind = 'monthly-failed' ORDER BY createdAt DESC LIMIT 1").get(accountId); if (f && (!runs[0] || new Date(aliasVal(f, 'createdAt')) > new Date(runs[0].at))) lastFail = { at: aliasVal(f, 'createdAt'), message: aliasVal(f, 'summary') }; } catch (e){}
+      const nextDue = runs[0] ? new Date(new Date(runs[0].at).getTime() + WEBSITE_RUN_DAYS * 86400000).toISOString() : null;
+      return sendJson(res, 200, { runs, keep: WEBSITE_KEEP_RUNS, nextDue, lastFail });
+    }
+    // Products: one row per product line.
+    if (parts.length >= 4 && parts[0] === 'api' && parts[1] === 'accounts' && parts[3] === 'products'){
+      const accountId = decodeURIComponent(parts[2]);
+      if (!requireAccount(req, res, accountId)) return;
+      if (req.method === 'GET' && parts.length === 4) return sendJson(res, 200, { products: listAccountProducts(accountId) });
+      if (req.method === 'POST' && parts.length === 5 && parts[4] === 'extract'){
+        const body = await readBody(req);
+        const decoded = body.dataUrl ? decodeDataUrlBuffer(body.dataUrl) : null;
+        if (!decoded) return sendJson(res, 400, { error: 'dataUrl could not be decoded' });
+        const fn = String(body.fileName || '').toLowerCase(), mime = String(body.mimeType || decoded.mimeType || '').toLowerCase();
+        let text = null;
+        try {
+          if (mime.includes('wordprocessingml') || fn.endsWith('.docx')) text = ((await mammoth.extractRawText({ buffer: decoded.buffer })) || {}).value;
+          else if (mime.includes('pdf') || fn.endsWith('.pdf')) text = ((await pdfParse(decoded.buffer)) || {}).text;
+          else if (fn.endsWith('.txt') || fn.endsWith('.md') || mime.startsWith('text/')) text = decoded.buffer.toString('utf8');
+        } catch (e){ text = null; }
+        if (!text || !text.trim()) return sendJson(res, 200, { extracted: false, reason: fn.endsWith('.doc') ? 'Older .doc files cannot be read. Save it as .docx or .pdf and try again.' : 'No text could be read from this file.' });
+        return sendJson(res, 200, { extracted: true, text: text.trim().slice(0, 6000) });
+      }
+      if (req.method === 'POST' && parts.length === 4){
+        const b = await readBody(req);
+        const title = String(b.title || '').trim().slice(0, 120);
+        if (!title) return sendJson(res, 400, { error: 'Give the product a title.' });
+        const key = title.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+        const clip = (v, n) => String(v == null ? '' : v).slice(0, n);
+        const now = new Date().toISOString();
+        const id = String(b.id || '').trim();
+        const dup = listAccountProducts(accountId).find(p => String(p.title).toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim() === key && p.id !== id);
+        if (dup) return sendJson(res, 409, { error: 'A product with this title is already on file. Titles are used to pick the product in campaigns, so each one must be different.' });
+        if (id){
+          const ex = db.prepare('SELECT productId FROM account_products WHERE productId = ? AND accountId = ?').get(id, accountId);
+          if (!ex) return sendJson(res, 404, { error: 'product not found' });
+          db.prepare('UPDATE account_products SET title = ?, titleKey = ?, description = ?, avgPrice = ?, demographicText = ?, demographicFile = ?, personaText = ?, personaFile = ?, updatedAt = ? WHERE productId = ? AND accountId = ?')
+            .run(title, key, clip(b.description, 3000), clip(b.avgPrice, 60), clip(b.demographicText, 6000), clip(b.demographicFile, 200), clip(b.personaText, 6000), clip(b.personaFile, 200), now, id, accountId);
+          return sendJson(res, 200, { ok: true, id });
+        }
+        const n = Number((db.prepare('SELECT COUNT(*) AS n FROM account_products WHERE accountId = ?').get(accountId) || {}).n || 0);
+        if (n >= 30) return sendJson(res, 400, { error: 'This account already has 30 products. Remove one before adding another.' });
+        const nid = generateId('PRD');
+        db.prepare('INSERT INTO account_products (productId, accountId, title, titleKey, description, avgPrice, demographicText, demographicFile, personaText, personaFile, sortOrder, createdAt, updatedAt) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)')
+          .run(nid, accountId, title, key, clip(b.description, 3000), clip(b.avgPrice, 60), clip(b.demographicText, 6000), clip(b.demographicFile, 200), clip(b.personaText, 6000), clip(b.personaFile, 200), n, now, now);
+        return sendJson(res, 200, { ok: true, id: nid });
+      }
+      if (req.method === 'DELETE' && parts.length === 5){
+        db.prepare('DELETE FROM account_products WHERE productId = ? AND accountId = ?').run(decodeURIComponent(parts[4]), accountId);
+        return sendJson(res, 200, { ok: true });
+      }
     }
 
     // GET /api/accounts/:id/website-context-decisions — 2026-09-12, AI
@@ -38866,6 +39050,35 @@ async function handleRequestInner(req, res) {
       db.prepare('UPDATE accounts SET assessmentDescription = ?, brandDescriptionApproved = ?, brandDescriptionFeedbackJson = ? WHERE accountId = ?')
         .run(nextDescription, nextApproved, JSON.stringify(feedbackHistory), accountId);
       return sendJson(res, 200, { saved: true, description: nextDescription, approved: !!nextApproved, feedback: feedbackHistory });
+    }
+
+    // POST /api/accounts/:id/brand-description/refresh: drafts a new description from everything on file (nothing is saved until the user keeps it).
+    if (req.method === 'POST' && parts.length === 5 && parts[0] === 'api' && parts[1] === 'accounts' && parts[3] === 'brand-description' && parts[4] === 'refresh'){
+      const accountId = decodeURIComponent(parts[2]);
+      if (!requireAccount(req, res, accountId)) return;
+      const a = db.prepare('SELECT * FROM accounts WHERE accountId = ?').get(accountId);
+      if (!a) return sendJson(res, 404, { error: 'account not found' });
+      const g = (k) => { const v = aliasVal(a, k); return v == null ? '' : String(v).trim(); };
+      const used = [], parts2 = [];
+      const add = (label, text, max) => { const t = String(text || '').trim(); if (t){ used.push(label); parts2.push(`${label}:\n${t.slice(0, max || 1200)}`); } };
+      add('Company', [g('company'), g('industry') && ('Industry: ' + g('industry')), g('footprint') && ('Footprint: ' + g('footprint')), g('audience') && ('Audience: ' + g('audience')), g('wealth') && ('Wealth tier: ' + g('wealth'))].filter(Boolean).join('. '), 500);
+      let web = null; try { web = websiteContextRollup(accountId); } catch (e){}
+      if (web) add('What the website says', websiteSnapshotText(web), 1500);
+      const prods = productsPromptBlock(accountId); if (prods) add('Products', prods, 2200); else add('Products and services', g('productsServices'), 800);
+      try { const j = JSON.parse(g('onboardingSurveyJson') || '{}'); const c = j.core || j; add('How the company sells', [c.primaryTransactionPath && ('Path to purchase: ' + c.primaryTransactionPath), c.thirdPartyCloses && ('Partner closes the sale: ' + c.thirdPartyCloses)].filter(Boolean).join('. '), 400); } catch (e){}
+      add('3-year business growth plan', g('corporateGoals'), 1500);
+      add('Brand voice guide', g('voiceGuideText'), 1200);
+      add('Style notes from the style guide', [g('styleNotes'), g('logoUsageNotes')].filter(Boolean).join('\n'), 1200);
+      add('Current description (keep what is still true)', g('assessmentDescription'), 1500);
+      if (parts2.length < 2) return sendJson(res, 400, { error: 'There is not enough on file yet. Add your website under Company, then try again.' });
+      try {
+        const out = await callClaudeForJSON({ model: ANTHROPIC_STANDARD_MODEL, maxTokens: 900, timeoutMs: 60000, toolName: 'brand_description', toolDescription: 'Submit the refreshed brand description.',
+          schema: { type: 'object', properties: { description: { type: 'string', description: 'One to two paragraphs, plain and specific, written the way the company would say it. No claims that are not in the material.' } }, required: ['description'] },
+          content: `Write a fresh brand description for this company in one or two paragraphs. Use only the material below. Where the current description and newer material disagree, prefer the newer material. Match the voice guide if one is given. Do not invent facts, prices or awards.\n\n${parts2.join('\n\n')}\n\nSubmit via the brand_description tool.` });
+        return sendJson(res, 200, { description: String(out.description || '').trim(), used });
+      } catch (e){
+        return sendJson(res, 502, { error: 'Could not draft a description right now. Try again in a minute.' });
+      }
     }
 
     // POST /api/accounts/:id/voice — round 18, Brand Foundations (Voice).
@@ -57153,6 +57366,7 @@ if (require.main === module) {
   server.listen(PORT, () => { console.log(`CXMedia.AI demo backend listening on http://localhost:${PORT}`); setTimeout(enforceRlsEverywhere, 20000); setInterval(enforceRlsEverywhere, 10 * 60 * 1000); });
   setTimeout(enforceRlsOnPublicTables, 5000);
   try { startModelWatch(); } catch (e){ console.error('[model-watch] could not start:', e && e.message); }
+  try { startWebsiteMonitor(); } catch (e){ console.error('[website-monitor] could not start:', e && e.message); }
   try { startMmmSchedule(); } catch (e){ console.error('[mmm-schedule] could not start:', e && e.message); }
   try { startGa4DailySchedule(); } catch (e){ console.error('[ga4-daily] could not start:', e && e.message); }
   try { startMetaDailySchedule(); } catch (e){ console.error('[meta-daily] could not start:', e && e.message); }
