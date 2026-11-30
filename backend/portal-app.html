@@ -4850,7 +4850,7 @@ textarea.prc-copy-ta:focus{outline:2px solid var(--accent,#1f3a5f);outline-offse
         <p>Researches current trends with a live web search and adds what your named competitors have been doing. Sources are listed under the draft. Without a web-search connection it falls back to a plainly labelled starting hypothesis.</p>
         <div class="btn-row" style="margin-bottom:12px;">
           <button type="button" class="btn-ghost" id="ctTrendsBtn" onclick="generateIndustryTrendsDraft()">Research trends →</button>
-          <button type="button" class="btn-primary" id="ctTrendsPdfBtn" onclick="ctDownloadTrendsPdf()">Download PDF</button> <button type="button" class="btn-ghost" onclick="ctExportTrends()">Export branded document</button>
+          <button type="button" class="btn-primary" id="ctTrendsPdfBtn" onclick="ctDownloadTrendsPdf()">Download PDF</button>
           <span class="hint" id="ctTrendsStatus"></span>
         </div>
         <div class="hint" id="ctSavedDocs" style="margin:6px 0 10px;"></div>
@@ -9884,68 +9884,7 @@ window.ctCleanMd=function(s){
   });
   return out.join("\n").replace(/\n{3,}/g,"\n\n");
 };
-window.ctExportTrends=function(){
-  var ta=document.getElementById("ctIndustryTrendsText");
-  var raw=window.ctCleanMd(ta?ta.value:"").trim();
-  if(!raw){var st=document.getElementById("ctTrendsStatus");if(st)st.textContent="Nothing to export yet. Run Research trends first.";return;}
-  var esc=function(x){return String(x).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;");};
-  var lines=raw.split("\n"),title="Industry Trends",body=[],sources=[],mode="body";
-  var i=0;while(i<lines.length&&lines[i].trim()==="")i++;
-  if(i<lines.length&&!/^\s*[-*•]\s/.test(lines[i])&&lines[i].length<140){title=lines[i].trim();i++;}
-  var inList=false,prevBlank=true;
-  var close=function(){if(inList){body.push("</ul>");inList=false;}};
-  var cite=function(t){return esc(t).replace(/\[(\d{1,2})\]/g,'<sup class="c">[$1]</sup>');};
-  for(;i<lines.length;i++){
-    var ln=lines[i],tr=ln.trim();
-    if(/^sources:?$/i.test(tr)){mode="src";close();continue;}
-    if(mode==="src"){var m=/^\s*[-*•]\s*(\S.*)$/.exec(ln);if(m)sources.push(m[1].trim());continue;}
-    if(tr===""){close();prevBlank=true;continue;}
-    var b=/^\s*[-*•]\s+(.*)$/.exec(ln);
-    if(b){
-      if(!inList){body.push("<ul>");inList=true;}
-      var t=b[1],lead="",rest=t;
-      var lm=/^([A-Z][^.:]{0,40}:)\s+(.*)$/.exec(t)||/^(.{8,150}?[.!?])(\s+.*)?$/.exec(t);
-      if(lm&&lm[2]!==undefined&&!/\[\d+\]$/.test(lm[1])){lead=lm[1];rest=lm[2]||"";}
-      body.push("<li>"+(lead?"<strong>"+cite(lead)+"</strong> ":"")+cite(rest.trim())+"</li>");
-      prevBlank=false;continue;
-    }
-    close();
-    var next=lines[i+1]!==undefined?lines[i+1].trim():"";
-    if(prevBlank&&tr.length<70&&!/[.:;]$/.test(tr)&&!/\[\d+\]/.test(tr)&&(next===""||/^\s*[-*•]\s/.test(lines[i+1]||""))){body.push("<h2>"+esc(tr)+"</h2>");}
-    else body.push("<p>"+cite(tr)+"</p>");
-    prevBlank=false;
-  }
-  close();
-  var company=(window.state&&state.company)||"";
-  var d=new Date();var ds=d.toLocaleDateString(undefined,{year:"numeric",month:"long",day:"numeric"});
-  var yr=d.getFullYear();
-  var srcHtml=sources.length?'<h2>Sources</h2><ol class="src">'+sources.map(function(s){return "<li>"+(/^https?:\/\//i.test(s)?'<a href="'+esc(s)+'">'+esc(s)+'</a>':esc(s))+"</li>";}).join("")+"</ol>":"";
-  var disc='<div class="disc"><h3>Important notices</h3>'
-   +'<p><strong>Copyright.</strong> &copy; '+yr+' Verilume. All rights reserved. This report is prepared for the named recipient’s internal business use. Do not copy, redistribute or publish it without written permission.</p>'
-   +'<p><strong>Third-party sources.</strong> Bracketed numbers refer to the sources listed above. Source material is summarized in our own words and is not reproduced. All third-party names, publications, brands and trademarks belong to their respective owners, and no affiliation with or endorsement by them is implied. Refer to the original sources for full context and their own terms of use.</p>'
-   +'<p><strong>AI-assisted research.</strong> This report was produced with AI-assisted web research and may contain errors, omissions or out-of-date information. Review it, and confirm important facts with the cited sources, before relying on it.</p>'
-   +'<p><strong>Forecasts and figures.</strong> Projections, market sizes and growth rates are third-party estimates. They are not guarantees of future results and are not Verilume forecasts.</p>'
-   +'<p><strong>No professional advice.</strong> This report is for general information and planning. It is not legal, financial, tax or investment advice.</p></div>';
-  var css='@page{size:Letter;margin:0.8in 0.8in 0.9in}*{box-sizing:border-box}body{margin:0;font-family:Calibri,"Segoe UI",Arial,sans-serif;color:#1F2937;font-size:11pt;line-height:1.5;background:#fff}'
-   +'.bar{position:sticky;top:0;background:#14213D;color:#fff;padding:10px 20px;display:flex;gap:12px;align-items:center;font-size:13px}.bar button{background:#C9932E;color:#14213D;border:0;border-radius:6px;padding:8px 14px;font-weight:700;cursor:pointer}'
-   +'.page{max-width:8.5in;margin:0 auto;padding:36px 0.8in 70px}.hd{display:flex;justify-content:space-between;align-items:flex-end;border-bottom:2px solid #14213D;padding-bottom:12px;margin-bottom:22px}.hd img{height:54px;width:auto}.hd .k{font-size:9pt;letter-spacing:.14em;text-transform:uppercase;color:#C9932E;font-weight:700;text-align:right}'
-   +'h1{font-family:Cambria,Georgia,serif;color:#14213D;font-size:22pt;line-height:1.2;margin:0 0 6px}.meta{color:#667085;font-size:9.5pt;margin-bottom:22px}'
-   +'h2{font-family:Cambria,Georgia,serif;color:#14213D;font-size:14pt;margin:22px 0 8px;break-after:avoid}ul{margin:0 0 6px;padding-left:20px}li{margin:0 0 7px}li::marker{color:#C9932E}p{margin:0 0 10px}strong{color:#14213D}sup.c{color:#667085;font-size:7.5pt;margin-left:1px}'
-   +'ol.src{padding-left:22px;font-size:9pt;color:#475467;word-break:break-all}ol.src li{margin-bottom:3px}ol.src a{color:#475467}'
-   +'.disc{margin-top:28px;border:1px solid #DDE2EB;background:#F7F8FB;border-radius:8px;padding:12px 16px;font-size:8.5pt;color:#475467;break-inside:avoid}.disc h3{margin:0 0 6px;font-size:9pt;letter-spacing:.1em;text-transform:uppercase;color:#14213D}.disc p{margin:0 0 6px}'
-   +'.ft{position:fixed;left:0;right:0;bottom:0;display:flex;justify-content:space-between;font-size:8pt;color:#667085;padding:0 0.8in 0.35in;background:#fff}'
-   +'@media print{.bar{display:none}.page{padding:0}.ft{padding:0}}@media (max-width:700px){.page{padding:20px 16px 70px}.ft{padding:0 16px 10px}}';
-  var origin=location.origin||"";
-  var html='<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>'+esc(title)+' | Verilume</title><style>'+css+'</style></head><body>'
-   +'<div class="bar"><span>Verilume report preview</span><button onclick="window.print()">Print or save as PDF</button></div>'
-   +'<div class="page"><div class="hd"><img src="'+origin+'/brand/verilume-ai-logo.png" alt="Verilume.ai"><div class="k">Industry Trends Report</div></div>'
-   +'<h1>'+esc(title)+'</h1><div class="meta">'+(company?'Prepared for '+esc(company)+' &middot; ':'')+ds+'</div>'
-   +body.join("\n")+srcHtml+disc+'</div>'
-   +'<div class="ft"><span>&copy; '+yr+' Verilume. All rights reserved. Confidential.</span><span>verilume.ai</span></div></body></html>';
-  var w=window.open("","_blank");
-  if(!w){var st2=document.getElementById("ctTrendsStatus");if(st2)st2.textContent="Your browser blocked the pop-up. Allow pop-ups for this site and try again.";return;}
-  w.document.open();w.document.write(html);w.document.close();
-};
+
 </script>
 <script>
 window.ctDownloadTrendsPdf=async function(regen){
