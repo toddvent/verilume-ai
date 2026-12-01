@@ -98,7 +98,7 @@ const path = require('path');
 // any DATABASE_URL question. If a request's logs don't show this exact
 // line, the crash-fix deploy hasn't actually taken effect yet, no matter
 // what the deploy dashboard says.
-console.log('[server.js] BUILD MARKER: 2026-12-01-atlas-side-2 (also check GET /api/health -> buildStamp)');
+console.log('[server.js] BUILD MARKER: 2026-12-01-search-everywhere-1 (also check GET /api/health -> buildStamp)');
 const crypto = require('crypto');
 const fs = require('fs');
 const { spawn } = require('child_process');
@@ -31476,7 +31476,9 @@ createTableIfNeeded(`
 try { db.exec('CREATE INDEX IF NOT EXISTS idx_aic_account ON ai_citation_checks (accountId, queryKey, providerKey, ranAt)'); } catch (e){ /* index is an optimisation only */ }
 const AIC_PROVIDERS = [
   { key: 'perplexity', label: 'Perplexity', envVar: 'PERPLEXITY_API_KEY' },
-  { key: 'openai', label: 'ChatGPT (OpenAI)', envVar: 'OPENAI_API_KEY' }
+  { key: 'openai', label: 'ChatGPT (OpenAI)', envVar: 'OPENAI_API_KEY' },
+  { key: 'anthropic', label: 'Claude', envVar: 'ANTHROPIC_API_KEY' },
+  { key: 'gemini', label: 'Gemini (Google AI)', envVar: 'GEMINI_API_KEY' }
 ];
 const AIC_MAX_QUESTIONS = 20;
 const AIC_RECHECK_DAYS = 7;
@@ -31506,6 +31508,34 @@ async function aicAsk(providerKey, question){
     let text = ''; const cited = []; const seen = new Set();
     (Array.isArray(data.output) ? data.output : []).forEach(o => { if (o && o.type === 'message') (o.content || []).forEach(c => { if (c && typeof c.text === 'string') text += c.text; (c && c.annotations || []).forEach(a => { if (a && a.type === 'url_citation'){ const url = repSafeUrl(a.url); if (url){ const k = repUrlKey(url); if (!seen.has(k)){ seen.add(k); cited.push({ url, title: a.title ? String(a.title).slice(0, 160) : null }); } } } }); }); });
     if (!text && typeof data.output_text === 'string') text = data.output_text;
+    return { text, cited };
+  }
+  if (providerKey === 'anthropic'){
+    const resp = await fetchWithTimeout('https://api.anthropic.com/v1/messages', { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-api-key': process.env.ANTHROPIC_API_KEY, 'anthropic-version': '2023-06-01' }, body: JSON.stringify({ model: ANTHROPIC_STANDARD_MODEL, max_tokens: 1200, tools: [{ type: 'web_search_20250305', name: 'web_search', max_uses: 3 }], messages: [{ role: 'user', content: question }] }) }, 90000);
+    if (!resp.ok){ let b = ''; try { b = (await resp.text()).slice(0, 200); } catch (e2){} throw new Error('HTTP ' + resp.status + (b ? ': ' + b : '')); }
+    const data = await resp.json();
+    let text = ''; const cited = []; const seen = new Set();
+    const add = (u, t) => { const url = repSafeUrl(u); if (!url) return; const k = repUrlKey(url); if (seen.has(k)) return; seen.add(k); cited.push({ url, title: t ? String(t).slice(0, 160) : null }); };
+    (Array.isArray(data.content) ? data.content : []).forEach(b => {
+      if (b && b.type === 'text'){ text += b.text || ''; (b.citations || []).forEach(c => add(c && c.url, c && c.title)); }
+      if (b && b.type === 'web_search_tool_result' && Array.isArray(b.content)) b.content.forEach(r => add(r && r.url, r && r.title));
+    });
+    return { text, cited };
+  }
+  if (providerKey === 'gemini'){
+    const gm = (INTERVIEW_VENDOR_REGISTRY.find(v => v.key === 'google-gemini') || {}).model || 'gemini-3.6-flash';
+    const resp = await fetchWithTimeout('https://generativelanguage.googleapis.com/v1beta/models/' + encodeURIComponent(modelFor('google-gemini', gm)) + ':generateContent', { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-goog-api-key': process.env.GEMINI_API_KEY }, body: JSON.stringify({ contents: [{ role: 'user', parts: [{ text: question }] }], tools: [{ google_search: {} }] }) }, 90000);
+    if (!resp.ok){ let b = ''; try { b = (await resp.text()).slice(0, 200); } catch (e2){} throw new Error('HTTP ' + resp.status + (b ? ': ' + b : '')); }
+    const data = await resp.json();
+    const cand = (data.candidates && data.candidates[0]) || {};
+    const text = ((cand.content && cand.content.parts) || []).map(p => p && p.text || '').join('');
+    const cited = []; const seen = new Set();
+    // Google returns redirect links; the chunk title carries the real site name (a domain), so the host is read from that.
+    ((cand.groundingMetadata && cand.groundingMetadata.groundingChunks) || []).forEach(c => {
+      const w = c && c.web; if (!w) return; const title = String(w.title || '').trim();
+      const u = /^[a-z0-9.-]+\.[a-z]{2,}$/i.test(title) ? 'https://' + title.toLowerCase() + '/' : w.uri;
+      const url = repSafeUrl(u); if (!url) return; const k = repUrlKey(url); if (seen.has(k)) return; seen.add(k); cited.push({ url, title: title.slice(0, 160) });
+    });
     return { text, cited };
   }
   throw new Error('unknown provider');
@@ -34674,6 +34704,59 @@ function startCompetitorEventsWatch(){
   eventsWatchTimer = setInterval(tick, 6 * 60 * 60 * 1000);
 }
 
+// ---- 2026-12-01 — Search Everywhere across clients (team console). One row per client: SEO / AEO / GEO light levels, AI answer checks by engine, community-source share (Reddit, Tripadvisor, Cruise Critic), flags.
+const SE_COMMUNITY = [['reddit.com', 'Reddit'], ['tripadvisor.com', 'Tripadvisor'], ['cruisecritic.com', 'Cruise Critic']];
+function seLevels(accountId, account){
+  const st = sgServerState(accountId, account);
+  const modelKey = st.model || 'single';
+  const pool = st.model ? SG_GUIDE.filter(i => i.m.indexOf(modelKey) >= 0) : SG_GUIDE.filter(i => i.m.length === 3);
+  const rate = it => { const sg = st.sig[it.key]; if (sg) return sg.r; return (st.ratings[modelKey] || {})[it.key] || 'none'; };
+  const out = {};
+  ['seo', 'aeo', 'geo'].forEach(a => { let got = 0, tot = 0, done = 0, n = 0; pool.filter(i => i.area === a).forEach(it => { const r = rate(it); if (r === 'na') return; tot += it.w; n++; got += it.w * (r === 'done' ? 1 : r === 'started' ? 0.5 : 0); if (r === 'done') done++; }); out[a] = { pct: tot ? Math.round(got / tot * 100) : 0, done, n }; });
+  return { levels: out, model: st.model };
+}
+function seTrend(accountId){
+  const out = {};
+  try {
+    const rows = db.prepare('SELECT area, score, day FROM search_guide_history WHERE accountid = ? ORDER BY day ASC').all(accountId);
+    ['seo', 'aeo', 'geo'].forEach(a => { const r = rows.filter(x => aliasVal(x, 'area') === a); if (r.length < 2) { out[a] = null; return; } const last = r[r.length - 1]; const cut = new Date(Date.now() - 30 * 86400000).toISOString().slice(0, 10); const prior = r.filter(x => aliasVal(x, 'day') <= cut).pop() || r[0]; out[a] = Math.round((Number(last.score) - Number(prior.score)) * 10) / 10; });
+  } catch (e){}
+  return out;
+}
+function seGsc(accountId){
+  const o = { has: false };
+  try {
+    const rows = db.prepare("SELECT kind, clicks, isBrand FROM gsc_rows WHERE accountId = ? AND kind = 'queries'").all(accountId);
+    if (rows.length){ o.has = true; const tot = rows.reduce((n, r) => n + (Number(r.clicks) || 0), 0); const nb = rows.filter(r => Number(aliasVal(r, 'isBrand')) !== 1).reduce((n, r) => n + (Number(r.clicks) || 0), 0); o.clicks = tot; o.nonBrandPct = tot ? Math.round(nb / tot * 100) : null; }
+    const up = db.prepare('SELECT MAX(uploadedAt) AS t FROM gsc_uploads WHERE accountId = ?').get(accountId); o.lastUpload = up && aliasVal(up, 't') || null;
+  } catch (e){}
+  return o;
+}
+function seGeo(accountId, account){
+  const sum = aicSummary(accountId, account);
+  const ok = aicLatest(accountId).filter(r => r.ok === 1);
+  const comm = {}; SE_COMMUNITY.forEach(c => { comm[c[1]] = 0; });
+  ok.forEach(r => { let cited = []; try { cited = JSON.parse(r.citedJson || '[]'); } catch (e){} const seen = new Set(); cited.forEach(c => { const h = repHost(c.url) || ''; SE_COMMUNITY.forEach(cc => { if ((h === cc[0] || h.endsWith('.' + cc[0])) && !seen.has(cc[1])) { seen.add(cc[1]); comm[cc[1]]++; } }); }); });
+  const errs = aicLatest(accountId).filter(r => r.ok !== 1).length;
+  return { totals: sum.totals, perProvider: sum.perProvider, lastRun: sum.lastRun, answersChecked: ok.length, community: comm, errors: errs, siteHost: sum.siteHost };
+}
+function seRow(accountId, account){
+  const lv = seLevels(accountId, account); const geo = seGeo(accountId, account); const gsc = seGsc(accountId);
+  let q = { total: 0, approved: 0 };
+  try { const l = gscQuestionList(accountId); q.total = l.length; q.approved = db.prepare("SELECT COUNT(*) AS n FROM search_questions WHERE accountId = ? AND status = 'approved'").get(accountId).n; } catch (e){}
+  const flags = [];
+  if (!gsc.has) flags.push('No Search Console data');
+  else if (gsc.lastUpload && Date.now() - new Date(gsc.lastUpload).getTime() > 45 * 86400000) flags.push('Search Console data is over 45 days old');
+  if (gsc.has && gsc.nonBrandPct != null && gsc.nonBrandPct < 25) flags.push('Mostly brand searches (' + gsc.nonBrandPct + '% non-brand)');
+  if (!geo.lastRun) flags.push('No AI answer check has run');
+  else if (Date.now() - new Date(geo.lastRun).getTime() > 21 * 86400000) flags.push('AI answer check is over 21 days old');
+  if (geo.totals.questions && geo.totals.cited / geo.totals.questions < 0.25) flags.push('Cited in under 25% of AI answers');
+  if (geo.errors) flags.push(geo.errors + ' AI check' + (geo.errors === 1 ? '' : 's') + ' failed');
+  if (q.total && q.approved === 0) flags.push('No approved FAQ answers');
+  return { accountId, company: account.company || accountId, levels: lv.levels, trend: seTrend(accountId), gsc, geo, questions: q, flags };
+}
+const seCache = { at: 0, rows: null };
+
 function ciKey(name){ return String(name || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim(); }
 function ciPublicUrl(u){
   try {
@@ -36128,6 +36211,33 @@ async function handleRequestInner(req, res) {
         const rows = db.prepare('SELECT accountId, company, industry, createdAt, paidTier, paidTierActivatedAt, archivedAt, archivedBy, clientStatus, leadSource, naicsCode, footprint, contactFirstName, contactLastName, contactEmail, contactPhone, marketingBudgetMinUsd, marketingBudgetMaxUsd, estimatedMarketingRevenueUsd FROM accounts ORDER BY company ASC').all();
         return sendJson(res, 200, { accounts: rows, levels: PAID_TIERS.map(t => ({ key: t.key, name: t.name, priceMonthly: t.priceMonthly, maxStorefronts: t.maxStorefronts })) });
       }
+      // GET /api/platform/search-everywhere — every active client's SEO / AEO / GEO status in one table (cached 10 minutes; ?refresh=1 recomputes)
+      // GET /api/platform/search-everywhere/:accountId — one client's AI answer checks by question and engine
+      // POST /api/platform/search-everywhere/:accountId/run — start the AI answer check for that client now
+      if (sub === 'search-everywhere'){
+        if (req.method === 'GET' && parts.length === 3){
+          const force = /[?&]refresh=1/.test(req.url || '');
+          if (force || !seCache.rows || Date.now() - seCache.at > 10 * 60000){
+            const accts = db.prepare('SELECT * FROM accounts WHERE archivedAt IS NULL').all();
+            const rows = [];
+            for (const a of accts){ const id = aliasVal(a, 'accountId'); try { rows.push(seRow(id, a)); } catch (e){ rows.push({ accountId: id, company: aliasVal(a, 'company') || id, error: String(e && e.message || e).slice(0, 100), flags: ['Could not read this client'] }); } }
+            seCache.rows = rows; seCache.at = Date.now();
+          }
+          return sendJson(res, 200, { generatedAt: new Date(seCache.at).toISOString(), engines: AIC_PROVIDERS.map(p => ({ key: p.key, label: p.label, configured: !!process.env[p.envVar] })), clients: seCache.rows });
+        }
+        if (req.method === 'GET' && parts.length === 4){
+          const id = decodeURIComponent(parts[3]); const acct = db.prepare('SELECT * FROM accounts WHERE accountId = ?').get(id);
+          if (!acct) return sendJson(res, 404, { error: 'client not found' });
+          return sendJson(res, 200, { accountId: id, company: acct.company, row: seRow(id, acct), ai: aicSummary(id, acct) });
+        }
+        if (req.method === 'POST' && parts.length === 5 && parts[4] === 'run'){
+          const id = decodeURIComponent(parts[3]); const acct = db.prepare('SELECT * FROM accounts WHERE accountId = ?').get(id);
+          if (!acct) return sendJson(res, 404, { error: 'client not found' });
+          seCache.at = 0;
+          return sendJson(res, 200, aicStartRun(id, acct, 'team:' + (me && me.name || ''), null));
+        }
+        return sendJson(res, 404, { error: 'not found' });
+      }
       // GET/POST /api/platform/spark-settings — trial length and the Starter Kit monthly draft allowance (Spark gets the prorated share).
       if (parts.length === 3 && sub === 'spark-settings'){
         if (req.method === 'GET') return sendJson(res, 200, getSparkSettings());
@@ -36623,7 +36733,7 @@ async function handleRequestInner(req, res) {
         dbReachable, dbMs, ...(dbError ? { dbError } : {}),
         queues: { claude: aiQueues.anthropic.snapshot(), openai: aiQueues.openai.snapshot(), xai: aiQueues.xai.snapshot(), gemini: aiQueues.gemini.snapshot(), voice: voiceQueue.snapshot() },
         dbHost: (() => { try { return process.env.DATABASE_URL ? new URL(process.env.DATABASE_URL).hostname : null; } catch (e){ return 'unparseable DATABASE_URL'; } })(),
-        buildStamp: '2026-12-01-atlas-side-2', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
+        buildStamp: '2026-12-01-search-everywhere-1', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
         interviewWeeklyCap: INTERVIEW_WEEKLY_CAP,
         xaiPrModel: (process.env.XAI_PR_MODEL || '').trim() || null,
         // 2026-09-27 — which vendor integrations this running instance has
