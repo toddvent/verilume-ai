@@ -98,7 +98,7 @@ const path = require('path');
 // any DATABASE_URL question. If a request's logs don't show this exact
 // line, the crash-fix deploy hasn't actually taken effect yet, no matter
 // what the deploy dashboard says.
-console.log('[server.js] BUILD MARKER: 2026-12-01-channels-merged (also check GET /api/health -> buildStamp)');
+console.log('[server.js] BUILD MARKER: 2026-12-01-gb-replace-retire (also check GET /api/health -> buildStamp)');
 const crypto = require('crypto');
 const fs = require('fs');
 const { spawn } = require('child_process');
@@ -2744,10 +2744,14 @@ ensureColumn('account_guest_bookings', 'tripDays', 'REAL');
 ensureColumn('account_guest_bookings_staging', 'tripDays', 'REAL');
 // 2026-11-01 — time of day. The transaction file carries a date and time. bookingDay is the date and bookingHour the hour (0-23) in the
 // source system's time zone (Eastern, see TXN_SOURCE_TZ), so the month and the hour never depend on where the server or the browser runs.
-ensureColumn('account_guest_bookings', 'bookingDay', 'TEXT');
-ensureColumn('account_guest_bookings', 'bookingHour', 'INTEGER');
-ensureColumn('account_guest_bookings_staging', 'bookingDay', 'TEXT');
-ensureColumn('account_guest_bookings_staging', 'bookingHour', 'INTEGER');
+// 2026-12-01 — the upload SQL uses QUOTED "bookingDay"/"bookingHour" (case-preserved). ensureColumn creates unquoted (lowercase) columns, so
+// every upload failed with: column "bookingDay" ... does not exist. Create the quoted-case columns explicitly.
+try { db.exec('ALTER TABLE upload_archives ADD COLUMN IF NOT EXISTS "dataB64" TEXT'); } catch (e) { /* ok */ }
+try { db.exec('CREATE TABLE IF NOT EXISTS account_guest_bookings_retired AS SELECT * FROM account_guest_bookings WHERE false'); db.exec('ALTER TABLE account_guest_bookings_retired ADD COLUMN IF NOT EXISTS "retiredAt" TEXT'); db.exec('ALTER TABLE account_guest_bookings_retired ADD COLUMN IF NOT EXISTS "retiredByBatch" TEXT'); } catch (e) { /* ok */ }
+for (const t of ['account_guest_bookings', 'account_guest_bookings_staging']) {
+  try { db.exec(`ALTER TABLE ${t} ADD COLUMN IF NOT EXISTS "bookingDay" TEXT`); } catch (e) { /* ok */ }
+  try { db.exec(`ALTER TABLE ${t} ADD COLUMN IF NOT EXISTS "bookingHour" INTEGER`); } catch (e) { /* ok */ }
+}
 // 2026-11-02 — the reseller (agency) the booking came through; feeds Sales Territories. snake_case on purpose (no identifier-folding entries needed).
 ensureColumn('account_guest_bookings', 'agency_code', 'TEXT');
 ensureColumn('account_guest_bookings', 'agency_name', 'TEXT');
@@ -7611,6 +7615,9 @@ ensureColumn('accounts', 'accountAddressGeocodedAt', 'TEXT');
 const ONBOARDING_CORE_QUESTIONS = [
   { key: 'primaryTransactionPath', label: 'Primary path to transaction', type: 'select',
     options: ['Call center', 'E-commerce / website', 'Retail / storefront', 'Field sales', 'Third-party channel partner'] },
+  { key: 'transactionChannels', label: 'Transaction channels, each with an estimated share of total sales', type: 'json' },
+  { key: 'callCenter', label: 'Call center hours, time zones and offshore use', type: 'json' },
+  { key: 'measurement', label: 'How well each way of measuring performance is integrated (1 to 5)', type: 'json' },
   { key: 'thirdPartyCloses', label: 'Does a third party (agent, dealer, advisor) close the transaction?', type: 'select',
     options: ['Yes, and we can trace it back to our marketing', 'Yes, but we cannot trace it back', 'No — we close direct'] },
   { key: 'averageOrderValue', label: 'Average order value ($)', type: 'number' },
@@ -7646,6 +7653,42 @@ const ONBOARDING_CORE_QUESTIONS = [
 // GET /api/onboarding-survey-modules and the industryCode validation branch
 // in the POST handler below keep working without a code change there too.
 const ONBOARDING_INDUSTRY_MODULES = [];
+// How you sell (2026-12-01): channel shares, call center schedule and measurement ratings are stored as small JSON values on the survey.
+const HYS_CHANNELS = ['Call center', 'E-commerce / website', 'App', 'Retail / storefront', 'Field sales', 'Third-party channel partner'];
+const HYS_METHODS = ['phone', 'digital', 'matchback', 'models', 'matchMarket', 'custSurvey', 'webSurvey'];
+function sanitizeHowYouSell(core, sent){
+  if ('transactionChannels' in sent){
+    const arr = Array.isArray(sent.transactionChannels) ? sent.transactionChannels : [];
+    core.transactionChannels = arr.filter(x => x && HYS_CHANNELS.includes(x.channel)).slice(0, HYS_CHANNELS.length).map(x => { const n = Number(x.pct); return { channel: x.channel, pct: (x.pct === '' || x.pct == null || !isFinite(n)) ? '' : Math.max(0, Math.min(100, Math.round(n * 10) / 10)) }; });
+  }
+  if ('callCenter' in sent){
+    const c = sent.callCenter && typeof sent.callCenter === 'object' ? sent.callCenter : {};
+    const days = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
+    const t = v => /^\d{2}:\d{2}$/.test(String(v || '')) ? String(v) : '';
+    const hours = {};
+    days.forEach(d => { const h = (c.hours || {})[d] || {}; hours[d] = { closed: !!h.closed, open: t(h.open), close: t(h.close) }; });
+    const zones = ['Eastern', 'Central', 'Mountain', 'Pacific', 'Alaska', 'Hawaii', 'Other'];
+    core.callCenter = { hours, timeZones: (Array.isArray(c.timeZones) ? c.timeZones : []).filter(z => zones.includes(z)), otherZone: String(c.otherZone || '').slice(0, 80), offshore: ['Yes', 'No'].includes(c.offshore) ? c.offshore : '' };
+  }
+  if ('measurement' in sent){
+    const m = sent.measurement && typeof sent.measurement === 'object' ? sent.measurement : {};
+    const out = {};
+    HYS_METHODS.forEach(k => { const n = Number(m[k]); if (m[k] != null && m[k] !== '' && isFinite(n) && n >= 0 && n <= 5) out[k] = Math.round(n); });
+    core.measurement = out;
+  }
+}
+function howYouSellSummary(c){
+  const tc = Array.isArray(c.transactionChannels) ? c.transactionChannels : [];
+  const chans = tc.map(x => x.channel + (x.pct !== '' && x.pct != null ? ` (${x.pct}% of sales)` : '')).join(', ') || c.primaryTransactionPath || '';
+  const ccx = c.callCenter, bits = [];
+  if (chans) bits.push('Transaction channels: ' + chans);
+  if (ccx && tc.some(x => x.channel === 'Call center')){ const z = [].concat(ccx.timeZones || [], ccx.otherZone ? [ccx.otherZone] : []).join(', '); bits.push('Call center' + (z ? ' time zones: ' + z : '') + (ccx.offshore ? '; offshore call center service: ' + ccx.offshore : '')); }
+  if (c.thirdPartyCloses) bits.push('Third party closes the sale: ' + c.thirdPartyCloses);
+  const mm = c.measurement || {}, labels = { phone: 'call reporting to transaction phone number', digital: 'e-commerce and app conversions tied to customer ID', matchback: 'address, phone or email match backs', models: 'media models', matchMarket: 'match market testing', custSurvey: 'customer surveys', webSurvey: 'website surveys' };
+  const used = HYS_METHODS.filter(k => mm[k] > 0).map(k => `${labels[k]} (${mm[k]}/5 integrated)`);
+  if (used.length) bits.push('Performance is measured with ' + used.join(', '));
+  return bits.join('. ');
+}
 function getOnboardingSurvey(accountId){
   const account = db.prepare('SELECT onboardingSurveyJson, onboardingIndustryCode, onboardingIndustryAnswersJson FROM accounts WHERE accountId = ?').get(accountId);
   let core = {};
@@ -24453,7 +24496,7 @@ function buildTrainTheBrain(accountId){
       { label: 'Company profile', done: !!(websiteUrl && (A('assessmentDescription') || A('websiteContextJson') || A('onboardingIndustryCode') || cnt("SELECT COUNT(*) AS n FROM ai_brain_contributions WHERE accountId = ? AND sourceType = 'website_scan'", accountId) > 0)), gain: 'Add your website and the Brain reads it to fill in the profile.', step: 'companyProfile' },
       { label: 'Audience and wealth tier (from your assessment)', done: geoAud.gens.length > 0 && geoAud.tiers.length > 0, gain: (geoAud.gens.length || geoAud.tiers.length) ? `Generations: ${geoAud.gens.join(', ') || 'not set'}. Wealth tiers: ${geoAud.tiers.join(', ') || 'not set'}. Every plan, forecast and draft starts from these answers.` : 'Carried over from the assessment. Confirm who you sell to and their wealth tier so every plan starts from the right audience.', step: 'companyProfile' },
       { label: 'Where your customers live (GEO)', done: geoAud.bookings > 0 || geoAud.custRows > 0, rows: geoAud.bookings || geoAud.custRows, gain: geoAud.top.length ? `Customers by geography from your uploaded files. Largest markets so far: ${geoAud.top.join(', ')}. Markets you own are the ones where your customer density, relative to population, runs well above your own average (a penetration index of 150 or more). This uses only your customers and population, no competitor data.` : 'Upload a transaction or customer file that includes where each customer lives. The Brain maps your customers by market, finds the markets you own from your customer density relative to population, and uses them for geo tests and look-alike markets.', step: 'bulkUpload' },
-      { label: 'How you sell', done: (() => { try { const j = JSON.parse(A('onboardingSurveyJson') || '{}'); const c = j.core || j; return !!(c.primaryTransactionPath && c.thirdPartyCloses); } catch (e){ return false; } })(), gain: 'How a purchase gets completed and whether a partner closes it. Shapes copy, media planning and analysis.', step: 'howYouSell' },
+      { label: 'How you sell', done: (() => { try { const j = JSON.parse(A('onboardingSurveyJson') || '{}'); const c = j.core || j; return !!(((Array.isArray(c.transactionChannels) && c.transactionChannels.length) || c.primaryTransactionPath) && c.thirdPartyCloses); } catch (e){ return false; } })(), gain: 'Where purchases happen and their share of sales, call center hours, whether a partner closes, and how well you can measure results. Shapes copy, media planning and analysis.', step: 'howYouSell' },
       { label: 'Corporate goals: your 3-year business growth plan', done: String(A('corporateGoals') || '').trim().length >= 20, gain: 'Where the business is going over three years, year by year. The Brain weighs every campaign, forecast and recommendation against it.', step: 'corporateGoals' },
       { label: 'Competitive positioning', done: yes(A('competitivePositioningApproved')), gain: 'Add up to 5 competitors and industry trends, and develop battle briefs. Results appear in Strategy.', step: 'competitivePositioning' } ] },
     { key: 'brand', title: 'Brand themes', minutes: 4, gain: 'Everything that trains the Brain on your brand: style guide, brand description, products, how your website reads, press release voice and website examples.', items: [
@@ -36328,7 +36371,7 @@ async function handleRequestInner(req, res) {
         dbReachable, dbMs, ...(dbError ? { dbError } : {}),
         queues: { claude: aiQueues.anthropic.snapshot(), openai: aiQueues.openai.snapshot(), xai: aiQueues.xai.snapshot(), gemini: aiQueues.gemini.snapshot(), voice: voiceQueue.snapshot() },
         dbHost: (() => { try { return process.env.DATABASE_URL ? new URL(process.env.DATABASE_URL).hostname : null; } catch (e){ return 'unparseable DATABASE_URL'; } })(),
-        buildStamp: '2026-12-01-channels-merged', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
+        buildStamp: '2026-12-01-gb-replace-retire', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
         interviewWeeklyCap: INTERVIEW_WEEKLY_CAP,
         xaiPrModel: (process.env.XAI_PR_MODEL || '').trim() || null,
         // 2026-09-27 — which vendor integrations this running instance has
@@ -39063,7 +39106,7 @@ async function handleRequestInner(req, res) {
       let web = null; try { web = websiteContextRollup(accountId); } catch (e){}
       if (web) add('What the website says', websiteSnapshotText(web), 1500);
       const prods = productsPromptBlock(accountId); if (prods) add('Products', prods, 2200); else add('Products and services', g('productsServices'), 800);
-      try { const j = JSON.parse(g('onboardingSurveyJson') || '{}'); const c = j.core || j; add('How the company sells', [c.primaryTransactionPath && ('Path to purchase: ' + c.primaryTransactionPath), c.thirdPartyCloses && ('Partner closes the sale: ' + c.thirdPartyCloses)].filter(Boolean).join('. '), 400); } catch (e){}
+      try { const j = JSON.parse(g('onboardingSurveyJson') || '{}'); const c = j.core || j; add('How the company sells', howYouSellSummary(c), 700); } catch (e){}
       add('3-year business growth plan', g('corporateGoals'), 1500);
       add('Brand voice guide', g('voiceGuideText'), 1200);
       add('Style notes from the style guide', [g('styleNotes'), g('logoUsageNotes')].filter(Boolean).join('\n'), 1200);
@@ -49865,6 +49908,7 @@ Write 2-4 sentences telling the Copywriter team the shape of this campaign — w
       const core = body.core && typeof body.core === 'object' ? Object.assign({}, existing.core, body.core) : existing.core;
       const validKeys = new Set(ONBOARDING_CORE_QUESTIONS.map(q => q.key));
       Object.keys(core).forEach(k => { if (!validKeys.has(k)) delete core[k]; });
+      if (body.core && typeof body.core === 'object') sanitizeHowYouSell(core, body.core);
       let industryCode = existing.industryCode;
       if (body.industryCode !== undefined){
         if (body.industryCode === null || body.industryCode === ''){ industryCode = null; }
@@ -54707,7 +54751,8 @@ Write 1-3 concrete, specific observations as a single short paragraph (this is a
       // Final call: preview what would change, or commit the whole upload in one transaction.
       // mode 'merge' (the default, "update and add"): each transaction code in the file replaces that transaction's rows; every other transaction is left alone.
       // mode 'replace': every month the file covers is emptied first, then filled from the file (the old behaviour, for a clean reload).
-      const mode = String(body.mode || '').toLowerCase() === 'replace' ? 'replace' : 'merge';
+      // 2026-12-01 — a customer file is the authority for every month it covers: those months are replaced; rows not in the file are kept in account_guest_bookings_retired so the upload can be undone.
+      const mode = 'replace';
       const stagedPeriods = db.prepare('SELECT DISTINCT year, month FROM account_guest_bookings_staging WHERE accountId = ? AND "uploadBatchId" = ?').all(accountId, batchId).map(p => ({ year: Number(p.year), month: Number(p.month) })).filter(p => p.year >= 2000 && p.month >= 1 && p.month <= 12);
       if (!stagedPeriods.length) return sendJson(res, 400, { error: 'nothing staged for this upload — send the rows again' });
       let diff; try { diff = gbDiff(accountId, batchId, mode, stagedPeriods); } catch (e){ console.error('[guest-bookings] diff failed:', e.message); return sendJson(res, 500, { error: `Could not compare the file with what is on file: ${e.message}. Nothing was changed.` }); }
@@ -54717,12 +54762,19 @@ Write 1-3 concrete, specific observations as a single short paragraph (this is a
       if (mode === 'replace') (Array.isArray(body.replacePeriods) ? body.replacePeriods : []).forEach(p => addP({ year: parseInt(p.year, 10), month: parseInt(p.month, 10) }));
       if (body.preview) return sendJson(res, 200, { accountId, batchId, preview: true, mode, diff, staged: stagedTotal, months: periods.length });
       const stmts = [];
-      if (mode === 'replace') periods.forEach(p => stmts.push({ sql: 'DELETE FROM account_guest_bookings WHERE accountId = ? AND year = ? AND month = ?', params: [accountId, p.year, p.month] }));
+      if (mode === 'replace'){
+        const inner = gbColList.slice(1, -1);
+        periods.forEach(p => {
+          stmts.push({ sql: `INSERT INTO account_guest_bookings_retired (${inner}, "retiredAt", "retiredByBatch") SELECT ${inner}, ?, ? FROM account_guest_bookings WHERE accountId = ? AND year = ? AND month = ?`, params: [now, batchId, accountId, p.year, p.month] });
+          stmts.push({ sql: 'DELETE FROM account_guest_bookings WHERE accountId = ? AND year = ? AND month = ?', params: [accountId, p.year, p.month] });
+        });
+      }
       else stmts.push({ sql: 'DELETE FROM account_guest_bookings WHERE accountId = ? AND "bookingCode" IN (SELECT "bookingCode" FROM account_guest_bookings_staging WHERE accountId = ? AND "uploadBatchId" = ?)', params: [accountId, accountId, batchId] });
       stmts.push({ sql: `INSERT INTO account_guest_bookings ${gbColList} SELECT accountId, "bookingCode", "guestSeq", "bookingDate", year, month, "bookingType", "bookingClass", "marketingAttributable", "promoType", "bookingStatus", "sailDate", age, generation, "guestState", "guestPostalCode", "guestCountry", "grossRevenue", "netRevenue", "productGroup", "creativeFocus", "tripDays", "bookingDay", "bookingHour", agency_code, agency_name, agency_street, agency_city, agency_state, agency_postal, agency_country, agency_consortia, "uploadBatchId", updatedAt FROM account_guest_bookings_staging WHERE accountId = ? AND "uploadBatchId" = ? ON CONFLICT(accountId, "bookingCode", "guestSeq") DO UPDATE SET ${gbUpdate}`, params: [accountId, batchId] });
       try { db.batch(stmts, 180000); }
       catch (e){ console.error('[guest-bookings] commit failed, live rows untouched:', e.message); return sendJson(res, 500, { error: `The upload was not saved: ${e.message}. Your existing data is unchanged.` }); }
       const rollup = rollupGuestBookings(accountId, periods);
+      try { db.prepare('DELETE FROM account_guest_bookings_retired WHERE "retiredAt" < ?').run(new Date(Date.now() - 60 * 86400000).toISOString()); } catch (e) {}
       let territories = null; try { territories = refreshResellersFromBookings(accountId, body.fileName); } catch (e){ console.warn('[guest-bookings] territories refresh failed:', e.message); territories = { error: e.message }; }
       const summaryLine = mode === 'merge'
         ? `Update and add: ${diff.added.toLocaleString('en-US')} new, ${diff.updated.toLocaleString('en-US')} updated (${diff.statusChanged.toLocaleString('en-US')} status, ${diff.revenueChanged.toLocaleString('en-US')} revenue), ${diff.unchanged.toLocaleString('en-US')} unchanged.`
@@ -54731,6 +54783,25 @@ Write 1-3 concrete, specific observations as a single short paragraph (this is a
       try { db.prepare('DELETE FROM account_guest_bookings_staging WHERE accountId = ? AND "uploadBatchId" = ?').run(accountId, batchId); } catch (e){}
       try { db.prepare("DELETE FROM account_guest_bookings_staging WHERE accountId = ? AND updatedAt < ?").run(accountId, new Date(Date.now() - 2 * 86400000).toISOString()); } catch (e){}
       return sendJson(res, 200, { accountId, batchId, saved, skipped, staged: stagedTotal, committed: true, mode, diff, rollup, territories, receipt, updatedAt: now });
+    }
+    // POST /api/accounts/:id/guest-bookings/undo { batchId } — puts back what the upload replaced: removes that upload's rows and restores the rows it retired (kept 60 days).
+    if (req.method === 'POST' && parts.length === 5 && parts[0] === 'api' && parts[1] === 'accounts' && parts[3] === 'guest-bookings' && parts[4] === 'undo'){
+      const accountId = decodeURIComponent(parts[2]);
+      if (!requireAccount(req, res, accountId)) return;
+      const body = await readBody(req);
+      const bid = String(body.batchId || '').trim();
+      if (!bid) return sendJson(res, 400, { error: 'batchId is required' });
+      const retiredN = Number(aliasVal(db.prepare('SELECT COUNT(*) AS n FROM account_guest_bookings_retired WHERE accountId = ? AND "retiredByBatch" = ?').get(accountId, bid) || {}, 'n')) || 0;
+      if (!retiredN) return sendJson(res, 404, { error: 'Nothing is kept to undo for that upload (it may be older than 60 days, or it replaced nothing).' });
+      const cols = '(accountId, "bookingCode", "guestSeq", "bookingDate", year, month, "bookingType", "bookingClass", "marketingAttributable", "promoType", "bookingStatus", "sailDate", age, generation, "guestState", "guestPostalCode", "guestCountry", "grossRevenue", "netRevenue", "productGroup", "creativeFocus", "tripDays", "bookingDay", "bookingHour", agency_code, agency_name, agency_street, agency_city, agency_state, agency_postal, agency_country, agency_consortia, "uploadBatchId", updatedAt)'.slice(1, -1);
+      const per = db.prepare('SELECT DISTINCT year, month FROM account_guest_bookings_retired WHERE accountId = ? AND "retiredByBatch" = ?').all(accountId, bid).map(r => ({ year: Number(r.year), month: Number(r.month) }));
+      const stmts = [];
+      per.forEach(p => stmts.push({ sql: 'DELETE FROM account_guest_bookings WHERE accountId = ? AND year = ? AND month = ?', params: [accountId, p.year, p.month] }));
+      stmts.push({ sql: `INSERT INTO account_guest_bookings (${cols}) SELECT ${cols} FROM account_guest_bookings_retired WHERE accountId = ? AND "retiredByBatch" = ?`, params: [accountId, bid] });
+      stmts.push({ sql: 'DELETE FROM account_guest_bookings_retired WHERE accountId = ? AND "retiredByBatch" = ?', params: [accountId, bid] });
+      try { db.batch(stmts, 180000); } catch (e){ return sendJson(res, 500, { error: `Could not undo: ${e.message}. Nothing was changed.` }); }
+      const rollup = rollupGuestBookings(accountId, per);
+      return sendJson(res, 200, { accountId, batchId: bid, restored: retiredN, months: per.length, rollup });
     }
     // 2026-11-01 — upload archive. The file as uploaded is kept for 180 days so the upload history can open it again.
     // POST /api/accounts/:id/upload-archives { kind, batchId, fileName, mimeType, dataBase64, uploadedBy }  (sent by the browser after a successful import)
@@ -57365,6 +57436,34 @@ if (require.main === module) {
   setTimeout(enforceRlsOnPublicTables, 5000);
   try { startModelWatch(); } catch (e){ console.error('[model-watch] could not start:', e && e.message); }
   try { startWebsiteMonitor(); } catch (e){ console.error('[website-monitor] could not start:', e && e.message); }
+  // One-time cleanup: earlier builds saved templated "Claude reasoning from
+  // known category patterns" trends text and templated competitor notes into
+  // account records. Those must never display, so blank them (idempotent).
+  try {
+    const CANNED_TRENDS = /Claude reasoning from known category patterns|What's shifting: expectations set by direct-to-consumer/i;
+    const CANNED_NOTE = /\blikely competes with .{0,120} for the same .{0,80} customer|\(reasoning only, not a sourced claim/i;
+    const rows = db.prepare('SELECT accountId, industryTrendsText, competitorsJson FROM accounts').all();
+    let fixed = 0;
+    rows.forEach(r => {
+      const id = aliasVal(r, 'accountId');
+      const t = aliasVal(r, 'industryTrendsText') || '';
+      const cj = aliasVal(r, 'competitorsJson') || '';
+      let nt = t, ncj = cj;
+      if (CANNED_TRENDS.test(t)) nt = '';
+      if (cj){
+        try {
+          const arr = JSON.parse(cj);
+          if (Array.isArray(arr)){
+            let ch = false;
+            arr.forEach(c => { if (!c) return; ['note', 'positioningText'].forEach(k => { if (typeof c[k] === 'string' && CANNED_NOTE.test(c[k])){ c[k] = ''; ch = true; } }); });
+            if (ch) ncj = JSON.stringify(arr);
+          }
+        } catch (e){}
+      }
+      if (nt !== t || ncj !== cj){ db.prepare('UPDATE accounts SET industryTrendsText = ?, competitorsJson = ? WHERE accountId = ?').run(nt, ncj, id); fixed++; }
+    });
+    if (fixed) console.log('[cleanup] cleared templated competitor text on ' + fixed + ' account(s)');
+  } catch (e){ console.error('[cleanup] templated text purge failed:', e && e.message); }
   try { startMmmSchedule(); } catch (e){ console.error('[mmm-schedule] could not start:', e && e.message); }
   try { startGa4DailySchedule(); } catch (e){ console.error('[ga4-daily] could not start:', e && e.message); }
   try { startMetaDailySchedule(); } catch (e){ console.error('[meta-daily] could not start:', e && e.message); }
