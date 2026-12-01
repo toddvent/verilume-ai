@@ -98,7 +98,7 @@ const path = require('path');
 // any DATABASE_URL question. If a request's logs don't show this exact
 // line, the crash-fix deploy hasn't actually taken effect yet, no matter
 // what the deploy dashboard says.
-console.log('[server.js] BUILD MARKER: 2026-12-01-blank-competitor-text (also check GET /api/health -> buildStamp)');
+console.log('[server.js] BUILD MARKER: 2026-12-01-gb-bookingday-fix (also check GET /api/health -> buildStamp)');
 const crypto = require('crypto');
 const fs = require('fs');
 const { spawn } = require('child_process');
@@ -2744,10 +2744,12 @@ ensureColumn('account_guest_bookings', 'tripDays', 'REAL');
 ensureColumn('account_guest_bookings_staging', 'tripDays', 'REAL');
 // 2026-11-01 — time of day. The transaction file carries a date and time. bookingDay is the date and bookingHour the hour (0-23) in the
 // source system's time zone (Eastern, see TXN_SOURCE_TZ), so the month and the hour never depend on where the server or the browser runs.
-ensureColumn('account_guest_bookings', 'bookingDay', 'TEXT');
-ensureColumn('account_guest_bookings', 'bookingHour', 'INTEGER');
-ensureColumn('account_guest_bookings_staging', 'bookingDay', 'TEXT');
-ensureColumn('account_guest_bookings_staging', 'bookingHour', 'INTEGER');
+// 2026-12-01 — the upload SQL uses QUOTED "bookingDay"/"bookingHour" (case-preserved). ensureColumn creates unquoted (lowercase) columns, so
+// every upload failed with: column "bookingDay" ... does not exist. Create the quoted-case columns explicitly.
+for (const t of ['account_guest_bookings', 'account_guest_bookings_staging']) {
+  try { db.exec(`ALTER TABLE ${t} ADD COLUMN IF NOT EXISTS "bookingDay" TEXT`); } catch (e) { /* ok */ }
+  try { db.exec(`ALTER TABLE ${t} ADD COLUMN IF NOT EXISTS "bookingHour" INTEGER`); } catch (e) { /* ok */ }
+}
 // 2026-11-02 — the reseller (agency) the booking came through; feeds Sales Territories. snake_case on purpose (no identifier-folding entries needed).
 ensureColumn('account_guest_bookings', 'agency_code', 'TEXT');
 ensureColumn('account_guest_bookings', 'agency_name', 'TEXT');
@@ -36367,7 +36369,7 @@ async function handleRequestInner(req, res) {
         dbReachable, dbMs, ...(dbError ? { dbError } : {}),
         queues: { claude: aiQueues.anthropic.snapshot(), openai: aiQueues.openai.snapshot(), xai: aiQueues.xai.snapshot(), gemini: aiQueues.gemini.snapshot(), voice: voiceQueue.snapshot() },
         dbHost: (() => { try { return process.env.DATABASE_URL ? new URL(process.env.DATABASE_URL).hostname : null; } catch (e){ return 'unparseable DATABASE_URL'; } })(),
-        buildStamp: '2026-12-01-blank-competitor-text', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
+        buildStamp: '2026-12-01-gb-bookingday-fix', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
         interviewWeeklyCap: INTERVIEW_WEEKLY_CAP,
         xaiPrModel: (process.env.XAI_PR_MODEL || '').trim() || null,
         // 2026-09-27 — which vendor integrations this running instance has
