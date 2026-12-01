@@ -98,7 +98,7 @@ const path = require('path');
 // any DATABASE_URL question. If a request's logs don't show this exact
 // line, the crash-fix deploy hasn't actually taken effect yet, no matter
 // what the deploy dashboard says.
-console.log('[server.js] BUILD MARKER: 2026-12-01-events-watch-1 (also check GET /api/health -> buildStamp)');
+console.log('[server.js] BUILD MARKER: 2026-12-01-atlas-side-2 (also check GET /api/health -> buildStamp)');
 const crypto = require('crypto');
 const fs = require('fs');
 const { spawn } = require('child_process');
@@ -173,7 +173,11 @@ function wrapDbForInit(rawDb) {
   return {
     exec(sql) {
       try {
-        rawDb.exec(sql);
+        try { rawDb.exec(sql); }
+        catch (e0) {
+          // Two workers start together and both run CREATE TABLE IF NOT EXISTS; Postgres can reject the loser with a duplicate type-name error. The table exists by then, so run it once more.
+          if (/pg_type_typname_nsp_index|already exists/i.test(String(e0 && e0.message))) rawDb.exec(sql); else throw e0;
+        }
       } catch (e) {
         if (INIT_PHASE) {
           // Schema setup failed during cold start (most likely: DB
@@ -34567,6 +34571,26 @@ function priceSpread(points){
   return Object.values(by).map(b => { b.perDay.sort((a, c) => a - c); const med = b.perDay[Math.floor(b.perDay.length / 2)]; return { competitor: b.competitor, region: b.region, month: b.month, departures: b.n, perDayLow: b.perDay[0], perDayMedian: med, perDayHigh: b.perDay[b.perDay.length - 1], avgAdvertisedSavingsPct: b.discount.length ? Math.round(100 * b.discount.reduce((a, c) => a + c, 0) / b.discount.length) : 0, promoYes: b.promoYes, verified: b.verified }; })
     .sort((a, c) => (a.competitor + a.region + (a.month || '')).localeCompare(c.competitor + c.region + (c.month || '')));
 }
+
+// The client's own side of the comparison: price PAID per person per day, from the transaction file, by Creative Focus region and sail month. The "floor" is the 10th percentile (a statistical floor, not a rate card).
+function atlasPriceSide(accountId){
+  let rows = [];
+  try { rows = db.prepare('SELECT "creativeFocus", "sailDate", "grossRevenue", "tripDays", "bookingStatus", "bookingType", "promoType", "productGroup" FROM account_guest_bookings WHERE accountId = ? AND "sailDate" IS NOT NULL AND "tripDays" > 0 AND "grossRevenue" > 0').all(accountId); } catch (e){ return []; }
+  const settings = getTransactionSettings(accountId);
+  const from = new Date().toISOString().slice(0, 7);
+  const by = {};
+  rows.forEach(r => {
+    if (!rowCounts(r, settings)) return;
+    const sd = String(aliasVal(r, 'sailDate') instanceof Date ? aliasVal(r, 'sailDate').toISOString() : aliasVal(r, 'sailDate') || '').slice(0, 7); if (!/^\d{4}-\d{2}$/.test(sd) || sd < from) return;
+    const cf = String(aliasVal(r, 'creativeFocus') || '').trim(); if (!cf) return;
+    const region = priceRegionFrom(cf) || (cf.charAt(0).toUpperCase() + cf.slice(1).toLowerCase());
+    const pd = Number(aliasVal(r, 'grossRevenue')) / Number(aliasVal(r, 'tripDays')); if (!(pd > 0) || pd > 20000) return;
+    const k = region + '|' + sd; (by[k] = by[k] || { region, month: sd, v: [] }).v.push(pd);
+  });
+  const q = (a, p) => a[Math.min(a.length - 1, Math.floor(a.length * p))];
+  return Object.values(by).filter(b => b.v.length >= 5).map(b => { b.v.sort((x, y) => x - y); return { region: b.region, month: b.month, n: b.v.length, floor: Math.round(q(b.v, 0.1)), median: Math.round(q(b.v, 0.5)) }; })
+    .sort((a, b) => (a.region + a.month).localeCompare(b.region + b.month));
+}
 let priceQuarterTimer = null;
 function startPriceQuarterly(){
   if (priceQuarterTimer) return;
@@ -36599,7 +36623,7 @@ async function handleRequestInner(req, res) {
         dbReachable, dbMs, ...(dbError ? { dbError } : {}),
         queues: { claude: aiQueues.anthropic.snapshot(), openai: aiQueues.openai.snapshot(), xai: aiQueues.xai.snapshot(), gemini: aiQueues.gemini.snapshot(), voice: voiceQueue.snapshot() },
         dbHost: (() => { try { return process.env.DATABASE_URL ? new URL(process.env.DATABASE_URL).hostname : null; } catch (e){ return 'unparseable DATABASE_URL'; } })(),
-        buildStamp: '2026-12-01-events-watch-1', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
+        buildStamp: '2026-12-01-atlas-side-2', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
         interviewWeeklyCap: INTERVIEW_WEEKLY_CAP,
         xaiPrModel: (process.env.XAI_PR_MODEL || '').trim() || null,
         // 2026-09-27 — which vendor integrations this running instance has
@@ -55063,7 +55087,7 @@ Write 1-3 concrete, specific observations as a single short paragraph (this is a
       if (req.method === 'GET' && parts[3] === 'price-spread' && parts.length === 4){
         const pts = db.prepare('SELECT * FROM competitor_price_points WHERE accountId = ? ORDER BY competitorName, region, departureDate').all(accountId).map(pricePointOut);
         const runs = db.prepare('SELECT competitorName, ranAt, status, rows, note FROM competitor_price_runs WHERE accountId = ? ORDER BY ranAt DESC LIMIT 20').all(accountId).map(r => ({ competitor: aliasVal(r, 'competitorName'), ranAt: aliasVal(r, 'ranAt'), status: aliasVal(r, 'status'), rows: Number(aliasVal(r, 'rows')) || 0, note: aliasVal(r, 'note') }));
-        return sendJson(res, 200, { accountId, basis: 'Advertised price per person; the client side is price paid from the transaction file.', points: pts, spread: priceSpread(pts), runs });
+        return sendJson(res, 200, { accountId, basis: 'Advertised price per person; the client side is price paid from the transaction file.', points: pts, spread: priceSpread(pts), atlas: atlasPriceSide(accountId), runs });
       }
       if (req.method === 'POST' && parts[3] === 'price-spread' && parts[4] === 'capture'){
         const body = await readBody(req);
