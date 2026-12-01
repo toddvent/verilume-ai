@@ -98,7 +98,7 @@ const path = require('path');
 // any DATABASE_URL question. If a request's logs don't show this exact
 // line, the crash-fix deploy hasn't actually taken effect yet, no matter
 // what the deploy dashboard says.
-console.log('[server.js] BUILD MARKER: 2026-12-01-gb-bookingday-fix (also check GET /api/health -> buildStamp)');
+console.log('[server.js] BUILD MARKER: 2026-12-01-gb-replace-retire-dbl (also check GET /api/health -> buildStamp)');
 const crypto = require('crypto');
 const fs = require('fs');
 const { spawn } = require('child_process');
@@ -2699,8 +2699,8 @@ createTableIfNeeded(`
     guestState TEXT,
     guestPostalCode TEXT,
     guestCountry TEXT,
-    grossRevenue REAL,
-    netRevenue REAL,
+    grossRevenue DOUBLE PRECISION,
+    netRevenue DOUBLE PRECISION,
     productGroup TEXT,
     creativeFocus TEXT,
     uploadBatchId TEXT,
@@ -2730,8 +2730,8 @@ createTableIfNeeded(`
     guestState TEXT,
     guestPostalCode TEXT,
     guestCountry TEXT,
-    grossRevenue REAL,
-    netRevenue REAL,
+    grossRevenue DOUBLE PRECISION,
+    netRevenue DOUBLE PRECISION,
     productGroup TEXT,
     creativeFocus TEXT,
     uploadBatchId TEXT NOT NULL,
@@ -2746,6 +2746,9 @@ ensureColumn('account_guest_bookings_staging', 'tripDays', 'REAL');
 // source system's time zone (Eastern, see TXN_SOURCE_TZ), so the month and the hour never depend on where the server or the browser runs.
 // 2026-12-01 — the upload SQL uses QUOTED "bookingDay"/"bookingHour" (case-preserved). ensureColumn creates unquoted (lowercase) columns, so
 // every upload failed with: column "bookingDay" ... does not exist. Create the quoted-case columns explicitly.
+for (const t of ['account_guest_bookings','account_guest_bookings_staging','account_guest_bookings_retired']) { try { db.exec(`ALTER TABLE ${t} ALTER COLUMN "grossRevenue" TYPE double precision, ALTER COLUMN "netRevenue" TYPE double precision`); } catch (e) { /* ok */ } }
+try { db.exec('ALTER TABLE upload_archives ADD COLUMN IF NOT EXISTS "dataB64" TEXT'); } catch (e) { /* ok */ }
+try { db.exec('CREATE TABLE IF NOT EXISTS account_guest_bookings_retired AS SELECT * FROM account_guest_bookings WHERE false'); db.exec('ALTER TABLE account_guest_bookings_retired ADD COLUMN IF NOT EXISTS "retiredAt" TEXT'); db.exec('ALTER TABLE account_guest_bookings_retired ADD COLUMN IF NOT EXISTS "retiredByBatch" TEXT'); } catch (e) { /* ok */ }
 for (const t of ['account_guest_bookings', 'account_guest_bookings_staging']) {
   try { db.exec(`ALTER TABLE ${t} ADD COLUMN IF NOT EXISTS "bookingDay" TEXT`); } catch (e) { /* ok */ }
   try { db.exec(`ALTER TABLE ${t} ADD COLUMN IF NOT EXISTS "bookingHour" INTEGER`); } catch (e) { /* ok */ }
@@ -36369,7 +36372,7 @@ async function handleRequestInner(req, res) {
         dbReachable, dbMs, ...(dbError ? { dbError } : {}),
         queues: { claude: aiQueues.anthropic.snapshot(), openai: aiQueues.openai.snapshot(), xai: aiQueues.xai.snapshot(), gemini: aiQueues.gemini.snapshot(), voice: voiceQueue.snapshot() },
         dbHost: (() => { try { return process.env.DATABASE_URL ? new URL(process.env.DATABASE_URL).hostname : null; } catch (e){ return 'unparseable DATABASE_URL'; } })(),
-        buildStamp: '2026-12-01-gb-bookingday-fix', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
+        buildStamp: '2026-12-01-gb-replace-retire-dbl', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
         interviewWeeklyCap: INTERVIEW_WEEKLY_CAP,
         xaiPrModel: (process.env.XAI_PR_MODEL || '').trim() || null,
         // 2026-09-27 — which vendor integrations this running instance has
@@ -54749,7 +54752,8 @@ Write 1-3 concrete, specific observations as a single short paragraph (this is a
       // Final call: preview what would change, or commit the whole upload in one transaction.
       // mode 'merge' (the default, "update and add"): each transaction code in the file replaces that transaction's rows; every other transaction is left alone.
       // mode 'replace': every month the file covers is emptied first, then filled from the file (the old behaviour, for a clean reload).
-      const mode = String(body.mode || '').toLowerCase() === 'replace' ? 'replace' : 'merge';
+      // 2026-12-01 — a customer file is the authority for every month it covers: those months are replaced; rows not in the file are kept in account_guest_bookings_retired so the upload can be undone.
+      const mode = 'replace';
       const stagedPeriods = db.prepare('SELECT DISTINCT year, month FROM account_guest_bookings_staging WHERE accountId = ? AND "uploadBatchId" = ?').all(accountId, batchId).map(p => ({ year: Number(p.year), month: Number(p.month) })).filter(p => p.year >= 2000 && p.month >= 1 && p.month <= 12);
       if (!stagedPeriods.length) return sendJson(res, 400, { error: 'nothing staged for this upload — send the rows again' });
       let diff; try { diff = gbDiff(accountId, batchId, mode, stagedPeriods); } catch (e){ console.error('[guest-bookings] diff failed:', e.message); return sendJson(res, 500, { error: `Could not compare the file with what is on file: ${e.message}. Nothing was changed.` }); }
@@ -54759,12 +54763,19 @@ Write 1-3 concrete, specific observations as a single short paragraph (this is a
       if (mode === 'replace') (Array.isArray(body.replacePeriods) ? body.replacePeriods : []).forEach(p => addP({ year: parseInt(p.year, 10), month: parseInt(p.month, 10) }));
       if (body.preview) return sendJson(res, 200, { accountId, batchId, preview: true, mode, diff, staged: stagedTotal, months: periods.length });
       const stmts = [];
-      if (mode === 'replace') periods.forEach(p => stmts.push({ sql: 'DELETE FROM account_guest_bookings WHERE accountId = ? AND year = ? AND month = ?', params: [accountId, p.year, p.month] }));
+      if (mode === 'replace'){
+        const inner = gbColList.slice(1, -1);
+        periods.forEach(p => {
+          stmts.push({ sql: `INSERT INTO account_guest_bookings_retired (${inner}, "retiredAt", "retiredByBatch") SELECT ${inner}, ?, ? FROM account_guest_bookings WHERE accountId = ? AND year = ? AND month = ?`, params: [now, batchId, accountId, p.year, p.month] });
+          stmts.push({ sql: 'DELETE FROM account_guest_bookings WHERE accountId = ? AND year = ? AND month = ?', params: [accountId, p.year, p.month] });
+        });
+      }
       else stmts.push({ sql: 'DELETE FROM account_guest_bookings WHERE accountId = ? AND "bookingCode" IN (SELECT "bookingCode" FROM account_guest_bookings_staging WHERE accountId = ? AND "uploadBatchId" = ?)', params: [accountId, accountId, batchId] });
       stmts.push({ sql: `INSERT INTO account_guest_bookings ${gbColList} SELECT accountId, "bookingCode", "guestSeq", "bookingDate", year, month, "bookingType", "bookingClass", "marketingAttributable", "promoType", "bookingStatus", "sailDate", age, generation, "guestState", "guestPostalCode", "guestCountry", "grossRevenue", "netRevenue", "productGroup", "creativeFocus", "tripDays", "bookingDay", "bookingHour", agency_code, agency_name, agency_street, agency_city, agency_state, agency_postal, agency_country, agency_consortia, "uploadBatchId", updatedAt FROM account_guest_bookings_staging WHERE accountId = ? AND "uploadBatchId" = ? ON CONFLICT(accountId, "bookingCode", "guestSeq") DO UPDATE SET ${gbUpdate}`, params: [accountId, batchId] });
       try { db.batch(stmts, 180000); }
       catch (e){ console.error('[guest-bookings] commit failed, live rows untouched:', e.message); return sendJson(res, 500, { error: `The upload was not saved: ${e.message}. Your existing data is unchanged.` }); }
       const rollup = rollupGuestBookings(accountId, periods);
+      try { db.prepare('DELETE FROM account_guest_bookings_retired WHERE "retiredAt" < ?').run(new Date(Date.now() - 60 * 86400000).toISOString()); } catch (e) {}
       let territories = null; try { territories = refreshResellersFromBookings(accountId, body.fileName); } catch (e){ console.warn('[guest-bookings] territories refresh failed:', e.message); territories = { error: e.message }; }
       const summaryLine = mode === 'merge'
         ? `Update and add: ${diff.added.toLocaleString('en-US')} new, ${diff.updated.toLocaleString('en-US')} updated (${diff.statusChanged.toLocaleString('en-US')} status, ${diff.revenueChanged.toLocaleString('en-US')} revenue), ${diff.unchanged.toLocaleString('en-US')} unchanged.`
@@ -54773,6 +54784,25 @@ Write 1-3 concrete, specific observations as a single short paragraph (this is a
       try { db.prepare('DELETE FROM account_guest_bookings_staging WHERE accountId = ? AND "uploadBatchId" = ?').run(accountId, batchId); } catch (e){}
       try { db.prepare("DELETE FROM account_guest_bookings_staging WHERE accountId = ? AND updatedAt < ?").run(accountId, new Date(Date.now() - 2 * 86400000).toISOString()); } catch (e){}
       return sendJson(res, 200, { accountId, batchId, saved, skipped, staged: stagedTotal, committed: true, mode, diff, rollup, territories, receipt, updatedAt: now });
+    }
+    // POST /api/accounts/:id/guest-bookings/undo { batchId } — puts back what the upload replaced: removes that upload's rows and restores the rows it retired (kept 60 days).
+    if (req.method === 'POST' && parts.length === 5 && parts[0] === 'api' && parts[1] === 'accounts' && parts[3] === 'guest-bookings' && parts[4] === 'undo'){
+      const accountId = decodeURIComponent(parts[2]);
+      if (!requireAccount(req, res, accountId)) return;
+      const body = await readBody(req);
+      const bid = String(body.batchId || '').trim();
+      if (!bid) return sendJson(res, 400, { error: 'batchId is required' });
+      const retiredN = Number(aliasVal(db.prepare('SELECT COUNT(*) AS n FROM account_guest_bookings_retired WHERE accountId = ? AND "retiredByBatch" = ?').get(accountId, bid) || {}, 'n')) || 0;
+      if (!retiredN) return sendJson(res, 404, { error: 'Nothing is kept to undo for that upload (it may be older than 60 days, or it replaced nothing).' });
+      const cols = '(accountId, "bookingCode", "guestSeq", "bookingDate", year, month, "bookingType", "bookingClass", "marketingAttributable", "promoType", "bookingStatus", "sailDate", age, generation, "guestState", "guestPostalCode", "guestCountry", "grossRevenue", "netRevenue", "productGroup", "creativeFocus", "tripDays", "bookingDay", "bookingHour", agency_code, agency_name, agency_street, agency_city, agency_state, agency_postal, agency_country, agency_consortia, "uploadBatchId", updatedAt)'.slice(1, -1);
+      const per = db.prepare('SELECT DISTINCT year, month FROM account_guest_bookings_retired WHERE accountId = ? AND "retiredByBatch" = ?').all(accountId, bid).map(r => ({ year: Number(r.year), month: Number(r.month) }));
+      const stmts = [];
+      per.forEach(p => stmts.push({ sql: 'DELETE FROM account_guest_bookings WHERE accountId = ? AND year = ? AND month = ?', params: [accountId, p.year, p.month] }));
+      stmts.push({ sql: `INSERT INTO account_guest_bookings (${cols}) SELECT ${cols} FROM account_guest_bookings_retired WHERE accountId = ? AND "retiredByBatch" = ?`, params: [accountId, bid] });
+      stmts.push({ sql: 'DELETE FROM account_guest_bookings_retired WHERE accountId = ? AND "retiredByBatch" = ?', params: [accountId, bid] });
+      try { db.batch(stmts, 180000); } catch (e){ return sendJson(res, 500, { error: `Could not undo: ${e.message}. Nothing was changed.` }); }
+      const rollup = rollupGuestBookings(accountId, per);
+      return sendJson(res, 200, { accountId, batchId: bid, restored: retiredN, months: per.length, rollup });
     }
     // 2026-11-01 — upload archive. The file as uploaded is kept for 180 days so the upload history can open it again.
     // POST /api/accounts/:id/upload-archives { kind, batchId, fileName, mimeType, dataBase64, uploadedBy }  (sent by the browser after a successful import)
