@@ -98,7 +98,7 @@ const path = require('path');
 // any DATABASE_URL question. If a request's logs don't show this exact
 // line, the crash-fix deploy hasn't actually taken effect yet, no matter
 // what the deploy dashboard says.
-console.log('[server.js] BUILD MARKER: 2026-12-01-search-everywhere-1 (also check GET /api/health -> buildStamp)');
+console.log('[server.js] BUILD MARKER: 2026-12-01-illum-pdf-1 (also check GET /api/health -> buildStamp)');
 const crypto = require('crypto');
 const fs = require('fs');
 const { spawn } = require('child_process');
@@ -34757,6 +34757,36 @@ function seRow(accountId, account){
 }
 const seCache = { at: 0, rows: null };
 
+// ---- 2026-12-01 — Across-all-competitors gap read. One generated read of where the named competitors cluster, where the white space is, where the client is exposed, and what to do; built ONLY from the saved briefs, captured prices, and recent events. Saved so it opens instantly.
+db.exec(`CREATE TABLE IF NOT EXISTS competitor_gaps (accountId TEXT PRIMARY KEY, gapsjson TEXT, genat TEXT, basis TEXT)`);
+async function buildCompetitorGaps(accountId){
+  const account = db.prepare('SELECT * FROM accounts WHERE accountId = ?').get(accountId) || {};
+  const names = db.prepare('SELECT competitorName FROM competitor_profiles WHERE accountId = ?').all(accountId).map(r => aliasVal(r, 'competitorName')).filter(Boolean);
+  if (names.length < 2) throw new Error('Name at least two competitors before building the cross-competitor read.');
+  const briefs = [], missing = [];
+  names.forEach(n => { const row = ciReadRow(accountId, n); if (row && row.battleBrief) briefs.push({ competitor: n, brief: JSON.stringify(row.battleBrief).slice(0, 3500) }); else missing.push(n); });
+  if (briefs.length < 2) throw new Error('At least two competitors need a written Battle Brief first. Missing: ' + missing.join(', ') + '.');
+  const pts = db.prepare('SELECT * FROM competitor_price_points WHERE accountId = ?').all(accountId).map(pricePointOut);
+  const spread = priceSpread(pts).map(x => ({ competitor: x.competitor, region: x.region, month: x.month, medianPerDay: x.perDayMedian, promoDepartures: x.promoYes, departures: x.departures }));
+  const atlas = atlasPriceSide(accountId);
+  const events = db.prepare('SELECT cname, evdate, category, headline FROM competitor_events WHERE accountId = ? AND dismissed = 0 ORDER BY COALESCE(evdate, seenat) DESC LIMIT 25').all(accountId).map(r => ({ competitor: aliasVal(r, 'cname'), date: aliasVal(r, 'evdate'), category: aliasVal(r, 'category'), headline: aliasVal(r, 'headline') }));
+  const prompt = `You are a competitive strategist writing for the CMO of ${account.company || 'the client'} (${account.industry || 'industry not stated'}). Using ONLY the material below, write a read ACROSS all named competitors: what they have in common, what no one is claiming, where the client is exposed, and what to do. Do not invent facts, prices or events. If the material is thin, say so in the headline.\n\nBATTLE BRIEFS (one per competitor):\n${briefs.map(b => '## ' + b.competitor + '\n' + b.brief).join('\n\n')}\n\nADVERTISED PRICE SPREAD (per person per day; competitors' advertised, unverified unless stated):\n${JSON.stringify(spread).slice(0, 4000)}\n\nCLIENT PRICE PAID (per person per day, from the transaction file, future sailings):\n${JSON.stringify(atlas).slice(0, 3000)}\n\nRECENT EVENTS (last weeks):\n${JSON.stringify(events).slice(0, 2500)}\n\nKeep every list item to one or two plain sentences that name the competitors involved.`;
+  const out = await callClaudeForJSON({ model: ANTHROPIC_STANDARD_MODEL, maxTokens: 1800, content: prompt, toolName: 'submit_competitor_gaps', toolDescription: 'Submit the cross-competitor read.', timeoutMs: 120000,
+    schema: { type: 'object', properties: {
+      headline: { type: 'string', description: 'One sentence: the single most important finding across the competitors.' },
+      commonGround: { type: 'array', items: { type: 'string' }, description: 'Claims or positions most competitors share, so they do not differentiate.' },
+      whiteSpace: { type: 'array', items: { type: 'string' }, description: 'Positions or audiences no named competitor is claiming that the client could own.' },
+      exposed: { type: 'array', items: { type: 'string' }, description: 'Where the client is vulnerable: price gaps, promotions, product or message gaps, with the competitor named.' },
+      priceAndPromotion: { type: 'array', items: { type: 'string' }, description: 'What the price and promotion data shows across competitors. Say when the data is thin or unverified.' },
+      watch: { type: 'array', items: { type: 'string' }, description: 'Recent events worth watching and why they matter.' },
+      actions: { type: 'array', items: { type: 'string' }, description: 'Three to five concrete next moves for marketing.' } },
+      required: ['headline', 'commonGround', 'whiteSpace', 'exposed', 'actions'] } });
+  const basis = `${briefs.length} of ${names.length} competitors have a Battle Brief` + (missing.length ? ' (missing: ' + missing.join(', ') + ')' : '') + `; ${pts.length} advertised prices; ${events.length} recent events.`;
+  db.prepare('DELETE FROM competitor_gaps WHERE accountId = ?').run(accountId);
+  db.prepare('INSERT INTO competitor_gaps (accountId, gapsjson, genat, basis) VALUES (?,?,?,?)').run(accountId, JSON.stringify(out), new Date().toISOString(), basis);
+  return { gaps: out, generatedAt: new Date().toISOString(), basis };
+}
+
 function ciKey(name){ return String(name || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim(); }
 function ciPublicUrl(u){
   try {
@@ -36733,7 +36763,7 @@ async function handleRequestInner(req, res) {
         dbReachable, dbMs, ...(dbError ? { dbError } : {}),
         queues: { claude: aiQueues.anthropic.snapshot(), openai: aiQueues.openai.snapshot(), xai: aiQueues.xai.snapshot(), gemini: aiQueues.gemini.snapshot(), voice: voiceQueue.snapshot() },
         dbHost: (() => { try { return process.env.DATABASE_URL ? new URL(process.env.DATABASE_URL).hostname : null; } catch (e){ return 'unparseable DATABASE_URL'; } })(),
-        buildStamp: '2026-12-01-search-everywhere-1', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
+        buildStamp: '2026-12-01-illum-pdf-1', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
         interviewWeeklyCap: INTERVIEW_WEEKLY_CAP,
         xaiPrModel: (process.env.XAI_PR_MODEL || '').trim() || null,
         // 2026-09-27 — which vendor integrations this running instance has
@@ -39225,6 +39255,29 @@ async function handleRequestInner(req, res) {
 
     // POST /api/assessment/brand-presence — public, pre-account, rate-limited by IP (it spends real AI calls). Never an
     // error status: an unavailable check just says so and the report carries on without it.
+    // POST /api/assessment/report-pdf — 2026-12-01. The free Illumination report as a branded Verilume PDF (same writer as the other reports). Public like the rest of the assessment, so it is rate limited and size capped; it renders only what the page sends and stores nothing.
+    if (req.method === 'POST' && parts.length === 3 && parts[0] === 'api' && parts[1] === 'assessment' && parts[2] === 'report-pdf'){
+      if (assessmentRateLimitExceeded(req, 'report-pdf', 12)) return sendJson(res, 429, { error: 'Too many downloads from this connection in the last hour. Try again later.' });
+      if (!(VLDOCS && VLDOCS.available())) return sendJson(res, 503, { error: 'The PDF writer is not available right now.' });
+      const body = await readBody(req);
+      const t = (v, n) => String(v == null ? '' : v).replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, '').trim().slice(0, n);
+      const items = a => (Array.isArray(a) ? a : []).slice(0, 40).map(x => ({ lead: t(x && x.lead, 140), text: t(x && x.text, 900) })).filter(x => x.lead || x.text).map(x => x.lead ? x : { lead: 'Note.', text: x.text });
+      const company = t(body.company, 120) || 'Your company';
+      const doc = { title: t(body.title, 160) || ('Illumination report for ' + company), subtitle: t(body.subtitle, 300) || null,
+        executiveSummary: items(body.summary), sections: (Array.isArray(body.sections) ? body.sections : []).slice(0, 14).map(x => ({ heading: t(x && x.heading, 160), bullets: items(x && x.items) })).filter(x => x.heading && x.bullets.length),
+        implications: items(body.next), bottomLine: t(body.bottomLine, 500), sources: (Array.isArray(body.sources) ? body.sources : []).slice(0, 20).map(u => t(u, 300)).filter(u => /^https?:\/\//i.test(u)) };
+      if (!doc.executiveSummary.length && !doc.sections.length) return sendJson(res, 400, { error: 'There is nothing in the report to write yet.' });
+      try {
+        const d = new Date(); const today = d.toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' });
+        const pdf = await VLDOCS.renderPdf(doc, { eyebrow: 'Illumination report', runningTitle: 'Illumination report', updated: today, client: company, notices: [
+          'This report is a starting estimate built from the ratings you gave and from public sources. It is research support, not legal, financial, investment or professional advice.',
+          'Public-source items are summarized from news coverage and company releases. Verify material facts against the linked sources before relying on them.',
+          'Third-party names and marks belong to their respective owners and are cited for identification only. Verilume is not affiliated with or endorsed by them.',
+          'Copyright ' + d.getFullYear() + ' Verilume. All rights reserved. Prepared for ' + company + '. Do not reproduce or redistribute without permission.'] });
+        const slug = company.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40) || 'company';
+        return docSendPdf(res, pdf, `${slug}-illumination-report.pdf`, { 'X-VL-Layout': 'branded' });
+      } catch (e){ console.warn('[assessment report-pdf]', e && e.message); return sendJson(res, 500, { error: 'Could not build the PDF right now.' }); }
+    }
     if (req.method === 'POST' && parts.length === 3 && parts[0] === 'api' && parts[1] === 'assessment' && parts[2] === 'brand-presence'){
       if (assessmentRateLimitExceeded(req, 'brand-presence', 3)){
         return sendJson(res, 200, { available: false, note: 'Too many checks from this connection in the last hour. Try again later.' });
@@ -55166,6 +55219,20 @@ Write 1-3 concrete, specific observations as a single short paragraph (this is a
       return sendJson(res, 200, { accountId, batchId: bid, restored: retiredN, months: per.length, rollup });
     }
 
+    // GET  /api/accounts/:id/competitor-gaps       — the saved across-all-competitors read
+    // POST /api/accounts/:id/competitor-gaps       — build (or rebuild) it from the saved briefs, prices and events
+    if (parts[0] === 'api' && parts[1] === 'accounts' && parts[3] === 'competitor-gaps' && parts.length === 4){
+      const accountId = decodeURIComponent(parts[2]);
+      if (!requireAccount(req, res, accountId)) return;
+      if (req.method === 'GET'){
+        const r = db.prepare('SELECT gapsjson, genat, basis FROM competitor_gaps WHERE accountId = ?').get(accountId);
+        let g = null; try { g = r ? JSON.parse(aliasVal(r, 'gapsjson')) : null; } catch (e){}
+        return sendJson(res, 200, { gaps: g, generatedAt: r ? aliasVal(r, 'genat') : null, basis: r ? aliasVal(r, 'basis') : null });
+      }
+      if (req.method === 'POST'){
+        try { return sendJson(res, 200, await buildCompetitorGaps(accountId)); } catch (e){ return sendJson(res, 400, { error: String(e && e.message || e).slice(0, 240) }); }
+      }
+    }
     // GET  /api/accounts/:id/competitor-events         — events from the weekly watch (newest first), plus the last run
     // POST /api/accounts/:id/competitor-events/run     — scan every named competitor now
     // POST /api/accounts/:id/competitor-events/:eid/dismiss
