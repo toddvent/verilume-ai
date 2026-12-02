@@ -98,7 +98,7 @@ const path = require('path');
 // any DATABASE_URL question. If a request's logs don't show this exact
 // line, the crash-fix deploy hasn't actually taken effect yet, no matter
 // what the deploy dashboard says.
-console.log('[server.js] BUILD MARKER: 2026-12-02-bd-competitors-1 (also check GET /api/health -> buildStamp)');
+console.log('[server.js] BUILD MARKER: 2026-12-02-aic-competitors-1 (also check GET /api/health -> buildStamp)');
 const crypto = require('crypto');
 const fs = require('fs');
 const { spawn } = require('child_process');
@@ -31543,6 +31543,7 @@ createTableIfNeeded(`
     triggeredBy TEXT
   );
 `);
+ensureColumn('ai_citation_checks', 'competitorsJson', 'TEXT');
 try { db.exec('CREATE INDEX IF NOT EXISTS idx_aic_account ON ai_citation_checks (accountId, queryKey, providerKey, ranAt)'); } catch (e){ /* index is an optimisation only */ }
 const AIC_PROVIDERS = [
   { key: 'perplexity', label: 'Perplexity', envVar: 'PERPLEXITY_API_KEY' },
@@ -31615,6 +31616,18 @@ function aicBrandTerms(accountId, account){
   try { gscConfirmedTerms(accountId).forEach(x => { x = String(x || '').toLowerCase().trim(); if (x.length >= 4) t.add(x); }); } catch (e){}
   return [...t];
 }
+// Competitors named in an AI answer, for share-of-answer. Names come from the account's monitored competitor profiles; a competitor counts as "named" when its name appears in the answer text and as "cited" when one of its pages is a listed source.
+function aicCompetitorList(accountId){
+  try {
+    return db.prepare('SELECT competitorName, websiteUrl FROM competitor_profiles WHERE accountId = ?').all(accountId).map(r => {
+      const name = String(aliasVal(r, 'competitorName') || '').trim(); if (!name) return null;
+      let host = null; try { const u = String(aliasVal(r, 'websiteUrl') || '').trim(); if (u) host = new URL(/^https?:/i.test(u) ? u : 'https://' + u).hostname.replace(/^www\./, ''); } catch (e){}
+      const clean = name.toLowerCase().replace(/\b(inc|llc|ltd|us|usa|co|company)\b\.?/g, ' ').replace(/\s+/g, ' ').trim();
+      const terms = new Set(); if (clean.length >= 4) terms.add(clean); if (name.toLowerCase().length >= 4) terms.add(name.toLowerCase());
+      return { name, host, terms: [...terms] };
+    }).filter(Boolean);
+  } catch (e){ return []; }
+}
 function aicAnalyze(accountId, account, text, cited){
   const siteHost = aicSiteHost(account);
   const lower = String(text || '').toLowerCase();
@@ -31623,13 +31636,25 @@ function aicAnalyze(accountId, account, text, cited){
   const rel = db.prepare("SELECT id, publishedUrl FROM press_releases WHERE accountId = ? AND status = 'distributed' AND publishedUrl IS NOT NULL AND publishedUrl <> ''").all(accountId);
   const keys = new Set(cited.map(c => gscUrlKey(c.url)));
   const releaseIds = rel.filter(r => keys.has(gscUrlKey(r.publishedUrl))).map(r => r.id);
-  return { brandMentioned, siteCited: siteUrls.length > 0, siteUrls, releaseIds };
+  const competitors = aicCompetitorList(accountId).map(c => ({ name: c.name, named: c.terms.some(w => new RegExp('(^|[^a-z0-9])' + w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '([^a-z0-9]|$)').test(lower)), cited: !!c.host && cited.some(x => aicHostMatches(repHost(x.url), c.host)) })).filter(c => c.named || c.cited);
+  return { brandMentioned, siteCited: siteUrls.length > 0, siteUrls, releaseIds, competitors };
 }
 function aicLatest(accountId){
   const rows = db.prepare('SELECT * FROM ai_citation_checks WHERE accountId = ? ORDER BY ranAt DESC').all(accountId);
   const seen = {}; const out = [];
   rows.forEach(r => { const k = r.queryKey + '|' + r.providerKey; if (seen[k]) return; seen[k] = 1; out.push(r); });
   return out;
+}
+function aicCompetitorShare(ok){
+  const withData = ok.filter(r => r.competitorsJson != null);
+  if (!withData.length) return { checks: 0, rows: [], you: null };
+  const tally = {}; let youCited = 0, youNamed = 0;
+  withData.forEach(r => {
+    if (r.siteCited === 1) youCited++; else if (r.brandMentioned === 1) youNamed++;
+    let list = []; try { list = JSON.parse(r.competitorsJson || '[]'); } catch (e){}
+    list.forEach(c => { const t = tally[c.name] = tally[c.name] || { name: c.name, named: 0, cited: 0 }; if (c.cited) t.cited++; else if (c.named) t.named++; });
+  });
+  return { checks: withData.length, you: { cited: youCited, named: youNamed }, rows: Object.values(tally).sort((a, b) => (b.cited + b.named) - (a.cited + a.named)) };
 }
 function aicSummary(accountId, account){
   const provs = aicProviders(); const latest = aicLatest(accountId); const ok = latest.filter(r => r.ok === 1);
@@ -31647,6 +31672,7 @@ function aicSummary(accountId, account){
   const run = aicRunning[accountId] || null;
   return { providers: provs.map(p => ({ key: p.key, label: p.label })), allProviders: AIC_PROVIDERS.map(p => ({ key: p.key, label: p.label, configured: !!process.env[p.envVar] })), siteHost, byQuery, state,
     totals: { questions: states.length, cited: states.filter(s => s === 'cited').length, mentioned: states.filter(s => s === 'mentioned').length, absent: states.filter(s => s === 'absent').length, error: states.filter(s => s === 'error').length },
+    competitorShare: aicCompetitorShare(ok),
     perProvider: perProv, topHosts, lastRun: last, running: run ? { done: run.done, total: run.total } : null, maxQuestions: AIC_MAX_QUESTIONS, recheckDays: AIC_RECHECK_DAYS };
 }
 function aicReleaseSummary(accountId, releaseId){
@@ -31668,7 +31694,7 @@ function aicStartRun(accountId, account, actor, onlyKey){
   if (!jobs.length) return { started: false, queued: 0, note: `Every question was already checked in the last ${AIC_RECHECK_DAYS} days.` };
   const st = { done: 0, total: jobs.length }; aicRunning[accountId] = st;
   (async () => {
-    const ins = db.prepare('INSERT INTO ai_citation_checks (id, accountId, queryKey, question, providerKey, ranAt, ok, errorText, answerText, citedJson, brandMentioned, siteCited, siteUrlsJson, releaseIdsJson, triggeredBy) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)');
+    const ins = db.prepare('INSERT INTO ai_citation_checks (id, accountId, queryKey, question, providerKey, ranAt, ok, errorText, answerText, citedJson, brandMentioned, siteCited, siteUrlsJson, releaseIdsJson, triggeredBy, competitorsJson) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)');
     let i = 0;
     const worker = async () => {
       while (i < jobs.length){
@@ -31676,9 +31702,9 @@ function aicStartRun(accountId, account, actor, onlyKey){
         try {
           const r = await aicAsk(j.p.key, gscQTitleServer(j.q.question));
           const a = aicAnalyze(accountId, account, r.text, r.cited);
-          ins.run(generateId('AIC'), accountId, j.q.queryKey, j.q.question, j.p.key, ran, 1, null, String(r.text || '').slice(0, 6000), JSON.stringify(r.cited), a.brandMentioned ? 1 : 0, a.siteCited ? 1 : 0, JSON.stringify(a.siteUrls), JSON.stringify(a.releaseIds), actor || 'user');
+          ins.run(generateId('AIC'), accountId, j.q.queryKey, j.q.question, j.p.key, ran, 1, null, String(r.text || '').slice(0, 6000), JSON.stringify(r.cited), a.brandMentioned ? 1 : 0, a.siteCited ? 1 : 0, JSON.stringify(a.siteUrls), JSON.stringify(a.releaseIds), actor || 'user', JSON.stringify(a.competitors || []));
         } catch (e){
-          ins.run(generateId('AIC'), accountId, j.q.queryKey, j.q.question, j.p.key, ran, 0, String(e && e.message ? e.message : e).slice(0, 240), null, null, 0, 0, null, null, actor || 'user');
+          ins.run(generateId('AIC'), accountId, j.q.queryKey, j.q.question, j.p.key, ran, 0, String(e && e.message ? e.message : e).slice(0, 240), null, null, 0, 0, null, null, actor || 'user', null);
         }
         st.done++;
       }
@@ -34673,6 +34699,10 @@ function priceSpread(points){
 }
 
 // The client's own side of the comparison: price PAID per person per day, from the transaction file, by Creative Focus region and sail month. The "floor" is the 10th percentile (a statistical floor, not a rate card).
+const PRICE_MATCH_NOTES = [
+  'How the comparison is matched: by calendar month, not by a number of days. Every captured competitor price is grouped by region and the month of its departure date (the Departs column; Prices is how many departures are in that group). Your side is every booking in your transaction file whose sail date falls in the same calendar month and whose Creative Focus maps to the same region. A departure on the 3rd and one on the 28th are compared with the same pool of your sailings for that month.',
+  'There is no matching on trip length, cabin type, inclusions or booking date. Dividing by trip days lets different lengths compare, but a month can mix short and long itineraries, so read a gap as a direction to check, not an exact price difference. Groups with few competitor departures are less reliable.'
+];
 function atlasPriceSide(accountId){
   let rows = [];
   try { rows = db.prepare('SELECT "creativeFocus", "sailDate", "grossRevenue", "tripDays", "bookingStatus", "bookingType", "promoType", "productGroup" FROM account_guest_bookings WHERE accountId = ? AND "sailDate" IS NOT NULL AND "tripDays" > 0 AND "grossRevenue" > 0').all(accountId); } catch (e){ return []; }
@@ -34721,7 +34751,7 @@ function priceSynopsis(accountId, competitorName){
   const saved = pts.filter(p => p.promoFlag === 'yes'); const disc = pts.filter(p => p.listPerDay && p.perDay && p.listPerDay > p.perDay).map(p => 1 - p.perDay / p.listPerDay);
   out.push(saved.length ? `${saved.length} of ${pts.length} prices show a reduction from list${disc.length ? ', a median ' + Math.round(med(disc) * 100) + '% off' : ''}.` : 'No reduction from list price is shown on the captured prices.');
   const perItin = pts.every(p => p.priceLevel === 'itinerary');
-  out.push('Rules and limits: advertised prices are per person and divided by trip length; your side is the median paid on future sailings with at least 20 guests, in line with the region, matched by Creative Focus; a promotion counts only where a struck-through list price is shown; ' + (perItin ? 'this competitor is captured per itinerary without departure dates, so the month comparison is not available and confidence is low; ' : 'only HX and Quark are captured automatically today, and cabin types and inclusions may differ from what you sell; ') + 'advertised prices are not what guests pay and need a person to confirm them before they are quoted.');
+  out.push('Rules and limits: advertised prices are per person and divided by trip length; your side is the median paid on future sailings with at least 20 guests, in line with the region, matched by Creative Focus and by calendar month of departure (not by days, trip length or cabin type); a promotion counts only where a struck-through list price is shown; ' + (perItin ? 'this competitor is captured per itinerary without departure dates, so the month comparison is not available and confidence is low; ' : 'only HX and Quark are captured automatically today, and cabin types and inclusions may differ from what you sell; ') + 'advertised prices are not what guests pay and need a person to confirm them before they are quoted.');
   return out.join(' ');
 }
 function priceExportRows(accountId, competitorName){
@@ -36874,7 +36904,7 @@ async function handleRequestInner(req, res) {
         dbReachable, dbMs, ...(dbError ? { dbError } : {}),
         queues: { claude: aiQueues.anthropic.snapshot(), openai: aiQueues.openai.snapshot(), xai: aiQueues.xai.snapshot(), gemini: aiQueues.gemini.snapshot(), voice: voiceQueue.snapshot() },
         dbHost: (() => { try { return process.env.DATABASE_URL ? new URL(process.env.DATABASE_URL).hostname : null; } catch (e){ return 'unparseable DATABASE_URL'; } })(),
-        buildStamp: '2026-12-02-bd-competitors-1', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
+        buildStamp: '2026-12-02-aic-competitors-1', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
         interviewWeeklyCap: INTERVIEW_WEEKLY_CAP,
         xaiPrModel: (process.env.XAI_PR_MODEL || '').trim() || null,
         // 2026-09-27 — which vendor integrations this running instance has
@@ -55382,7 +55412,7 @@ Write 1-3 concrete, specific observations as a single short paragraph (this is a
         if (fmt === 'csv'){
           const cell = v => { const t = v == null ? '' : String(v); return /[",\n\r]/.test(t) ? '"' + t.replace(/"/g, '""') + '"' : t; };
           const block = (cols, rows) => [cols.map(c => cell(c[0])).join(',')].concat(rows.map(r => cols.map(c => cell(c[1](r))).join(','))).join('\r\n');
-          const csv = '﻿' + 'Advertised price comparison (advertised prices are competitor list prices; "You paid" is from your transaction file)\r\n' + block(spCols, spread) + '\r\n\r\nPrice points\r\n' + block(ptCols, pts) + '\r\n';
+          const csv = '﻿' + 'Advertised price comparison (advertised prices are competitor list prices; "You paid" is from your transaction file)\r\n' + block(spCols, spread) + '\r\n\r\nPrice points\r\n' + block(ptCols, pts) + '\r\n\r\nNotes\r\n' + PRICE_MATCH_NOTES.map(cell).join('\r\n') + '\r\n';
           res.writeHead(200, { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename="price-compare-${slug}-${stamp}.csv"` }); return res.end(csv);
         }
         const wb = new ExcelJS.Workbook(); wb.creator = 'Verilume'; wb.created = new Date();
@@ -55391,7 +55421,7 @@ Write 1-3 concrete, specific observations as a single short paragraph (this is a
         [5, 6, 7, 8, 9].forEach(c => { w1.getColumn(c).numFmt = '$#,##0'; w1.getColumn(8).numFmt = '$#,##0'; });
         const w2 = put('Price points', ptCols, pts, [26, 16, 44, 14, 7, 14, 14, 11, 11, 11, 40, 9, 16, 12, 11, 12, 50]);
         [6, 7, 8, 9, 14].forEach(c => { w2.getColumn(c).numFmt = '$#,##0'; });
-        const w3 = wb.addWorksheet('Notes'); [['Advertised prices are what the competitor shows on its own website, per person. "Per day" divides by trip length so trips compare.'], ['"You paid" is the median price per person per day from your transaction file for future sailings, by Creative Focus region and sail month, with at least 20 guests and in line with the region. The floor is the 10th percentile.'], ['Competitor vs you % = (competitor median - you paid median) / you paid median. Negative means the competitor advertises below what your guests paid.'], ['Prices marked Verified N have not been checked by a person. Check them against the competitor page before quoting.'], ['Exported ' + new Date().toISOString().slice(0, 10) + ' from Verilume.']].forEach(r => w3.addRow(r)); w3.getColumn(1).width = 120;
+        const w3 = wb.addWorksheet('Notes'); [['Advertised prices are what the competitor shows on its own website, per person. "Per day" divides by trip length so trips compare.'], [PRICE_MATCH_NOTES[0]], [PRICE_MATCH_NOTES[1]], ['"You paid" is the median price per person per day from your transaction file for future sailings, by Creative Focus region and sail month, with at least 20 guests and in line with the region. The floor is the 10th percentile.'], ['Competitor vs you % = (competitor median - you paid median) / you paid median. Negative means the competitor advertises below what your guests paid.'], ['Prices marked Verified N have not been checked by a person. Check them against the competitor page before quoting.'], ['Exported ' + new Date().toISOString().slice(0, 10) + ' from Verilume.']].forEach(r => w3.addRow(r)); w3.getColumn(1).width = 120; w3.getColumn(1).alignment = { wrapText: true, vertical: 'top' };
         const buf = await wb.xlsx.writeBuffer();
         res.writeHead(200, { 'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'Content-Disposition': `attachment; filename="price-compare-${slug}-${stamp}.xlsx"` }); return res.end(Buffer.from(buf));
       }
