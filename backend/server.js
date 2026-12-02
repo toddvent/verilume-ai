@@ -98,7 +98,7 @@ const path = require('path');
 // any DATABASE_URL question. If a request's logs don't show this exact
 // line, the crash-fix deploy hasn't actually taken effect yet, no matter
 // what the deploy dashboard says.
-console.log('[server.js] BUILD MARKER: 2026-12-01-illum-pdf-1 (also check GET /api/health -> buildStamp)');
+console.log('[server.js] BUILD MARKER: 2026-12-02-price-synopsis-1 (also check GET /api/health -> buildStamp)');
 const crypto = require('crypto');
 const fs = require('fs');
 const { spawn } = require('child_process');
@@ -34532,7 +34532,7 @@ function parseHxPrices(html, nowMs){
       const was = Number(a.strikethroughPrice) > price ? Number(a.strikethroughPrice) : null;
       const codes = (v.promotions || []).filter(Boolean);
       out.push({ region, itinerary: String(title).trim().slice(0, 160), departureDate: String(a.date).slice(0, 10), lengthDays: days, pricePerPerson: price, listPrice: was,
-        promoFlag: (codes.length || was) ? 'yes' : 'no', promoText: was ? `Advertised savings of ${Math.round(100 * (1 - price / was))}% against the list price` : (codes.length ? 'Promotion code applies' : ''), promoCodes: codes.join('|'), scarcity: '' });
+        promoFlag: was ? 'yes' : (codes.length ? 'unknown' : 'no'), promoText: was ? `Advertised savings of ${Math.round(100 * (1 - price / was))}% against the list price` : (codes.length ? 'The site lists a promotion on this voyage, but no reduced price is shown. Check the page.' : ''), promoCodes: codes.join('|'), scarcity: '' });
     });
   });
   return out;
@@ -34618,8 +34618,47 @@ function atlasPriceSide(accountId){
     const k = region + '|' + sd; (by[k] = by[k] || { region, month: sd, v: [] }).v.push(pd);
   });
   const q = (a, p) => a[Math.min(a.length - 1, Math.floor(a.length * p))];
-  return Object.values(by).filter(b => b.v.length >= 5).map(b => { b.v.sort((x, y) => x - y); return { region: b.region, month: b.month, n: b.v.length, floor: Math.round(q(b.v, 0.1)), median: Math.round(q(b.v, 0.5)) }; })
-    .sort((a, b) => (a.region + a.month).localeCompare(b.region + b.month));
+  const cells = Object.values(by).filter(b => b.v.length >= 20).map(b => { b.v.sort((x, y) => x - y); return { region: b.region, month: b.month, n: b.v.length, floor: Math.round(q(b.v, 0.1)), median: Math.round(q(b.v, 0.5)) }; });
+  // A cell far from the same region's other months is usually a data oddity (a few free or package bookings), so it is left out of comparisons rather than shown as a huge gap.
+  const regMed = {}; Object.keys(by).forEach(k => { const b = by[k]; (regMed[b.region] = regMed[b.region] || []).push(...b.v); });
+  Object.keys(regMed).forEach(r => { regMed[r].sort((x, y) => x - y); regMed[r] = regMed[r][Math.floor(regMed[r].length / 2)]; });
+  return cells.filter(c => regMed[c.region] && c.median >= regMed[c.region] * 0.4 && c.median <= regMed[c.region] * 2.5).sort((a, b) => (a.region + a.month).localeCompare(b.region + b.month));
+}
+
+// A short, plain observation about one competitor's advertised prices against what the client's guests paid. Built from the saved numbers only (no AI), so it can go straight into the Battle Brief.
+function priceSynopsis(accountId, competitorName){
+  const key = ciKey(competitorName);
+  const pts = db.prepare('SELECT * FROM competitor_price_points WHERE accountId = ? AND competitorKey = ?').all(accountId, key).map(pricePointOut);
+  if (!pts.length) return null;
+  const money = n => '$' + Math.round(n).toLocaleString('en-US');
+  const med = a => { const v = a.filter(x => x != null).sort((x, y) => x - y); return v.length ? v[Math.floor(v.length / 2)] : null; };
+  const dated = pts.map(p => p.capturedAt).filter(Boolean).sort().pop();
+  const ver = pts.filter(p => p.verified === 'Y').length;
+  const byReg = {}; pts.forEach(p => { if (p.perDay) (byReg[p.region || 'Other'] = byReg[p.region || 'Other'] || []).push(p.perDay); });
+  const regs = Object.keys(byReg).sort((a, b) => byReg[b].length - byReg[a].length);
+  const out = [];
+  out.push(`${pts.length} advertised ${competitorName} prices were captured${dated ? ' on ' + new Date(dated).toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric' }) : ''}; ${ver ? ver + ' have been checked by a person' : 'none has been checked by a person yet'}.`);
+  if (regs.length) out.push('Median advertised price per person per day: ' + regs.slice(0, 3).map(r => `${r} ${money(med(byReg[r]))} (${money(Math.min(...byReg[r]))} to ${money(Math.max(...byReg[r]))})`).join('; ') + '.');
+  const atlas = atlasPriceSide(accountId); const sp = priceSpread(pts);
+  const cmp = []; sp.forEach(x => { const a = atlas.find(y => y.region === x.region && y.month === x.month); if (a && x.perDayMedian) cmp.push({ region: x.region, month: x.month, gap: (x.perDayMedian - a.median) / a.median, a: a.median, c: x.perDayMedian, n: a.n }); });
+  if (cmp.length){
+    const below = cmp.filter(c => c.gap <= -0.08), above = cmp.filter(c => c.gap >= 0.08);
+    const avg = Math.round(cmp.reduce((n, c) => n + c.gap, 0) / cmp.length * 100);
+    out.push(`Against what your guests paid per day, ${competitorName} advertises ${Math.abs(avg)}% ${avg < 0 ? 'below' : 'above'} on average across ${cmp.length} comparable region-months (${below.length} at least 8% below, ${above.length} at least 8% above).`);
+    const big = cmp.slice().sort((a, b) => Math.abs(b.gap) - Math.abs(a.gap))[0];
+    out.push(`The widest gap is ${big.region} ${big.month}: ${money(big.c)} advertised against ${money(big.a)} paid (${Math.round(big.gap * 100)}%, ${big.n} guests).`);
+  } else out.push('No region-month has enough of your own sales (at least 20 guests, in line with the region) to compare fairly yet.');
+  const saved = pts.filter(p => p.promoFlag === 'yes'); const disc = pts.filter(p => p.listPerDay && p.perDay && p.listPerDay > p.perDay).map(p => 1 - p.perDay / p.listPerDay);
+  out.push(saved.length ? `${saved.length} of ${pts.length} prices show a reduction from list${disc.length ? ', a median ' + Math.round(med(disc) * 100) + '% off' : ''}.` : 'No reduction from list price is shown on the captured prices.');
+  out.push('Advertised prices are not what guests pay and need a person to confirm them before they are quoted.');
+  return out.join(' ');
+}
+function priceExportRows(accountId, competitorName){
+  const key = competitorName ? ciKey(competitorName) : null;
+  const pts = db.prepare('SELECT * FROM competitor_price_points WHERE accountId = ?' + (key ? ' AND competitorKey = ?' : '') + ' ORDER BY competitorName, region, departureDate').all(...(key ? [accountId, key] : [accountId])).map(pricePointOut);
+  const atlas = atlasPriceSide(accountId);
+  const spread = priceSpread(pts).map(x => { const a = atlas.find(y => y.region === x.region && y.month === x.month); return { competitor: x.competitor, region: x.region, month: x.month || 'Itinerary', prices: x.departures, low: x.perDayLow, median: x.perDayMedian, high: x.perDayHigh, paidMedian: a ? a.median : null, paidFloor: a ? a.floor : null, paidGuests: a ? a.n : null, gapPct: a && x.perDayMedian ? Math.round((x.perDayMedian - a.median) / a.median * 100) : null, savings: x.avgAdvertisedSavingsPct || null, promo: x.promoYes }; });
+  return { pts, spread };
 }
 let priceQuarterTimer = null;
 function startPriceQuarterly(){
@@ -35369,6 +35408,7 @@ function ciBattleDoc(account, row){
   pts('Where ' + comp + ' holds the advantage over ' + co, b.whereTheyWin);
   if ((b.differentiation || []).length) sections.push({ heading: co + ' can separate from ' + comp + ' in these ways', bullets: b.differentiation.map(d => P.splitLead(d, 'Differentiate.')) });
   if ((b.messagingAngles || []).length) sections.push({ heading: 'These messaging angles are worth testing against ' + comp, bullets: b.messagingAngles.map(a => ({ lead: a.angle, text: 'Example line: "' + a.sampleLine + '"' })) });
+  if (row._priceSynopsis) sections.push({ heading: 'What the advertised prices show against what your guests paid', bullets: [{ lead: 'Price observation.', text: row._priceSynopsis }] });
   if (b.mediaImplications) sections.push({ heading: 'What this means for media planning', bullets: [{ lead: 'Media implication.', text: b.mediaImplications }] });
   const mm = p.mediaMixEstimate; if (mm && mm.summary) sections.push({ heading: 'How ' + comp + ' appears to spend its media (estimate)', bullets: [{ lead: 'Estimated mix, ' + mm.confidence + ' confidence.', text: mm.summary + ' Basis: ' + mm.basis + P.cite(mm.sources) }] });
   if ((b.watchList || []).length) sections.push({ heading: 'Watch these signals over the next quarter', bullets: b.watchList.map(w => P.splitLead(w, 'Watch.')) });
@@ -36763,7 +36803,7 @@ async function handleRequestInner(req, res) {
         dbReachable, dbMs, ...(dbError ? { dbError } : {}),
         queues: { claude: aiQueues.anthropic.snapshot(), openai: aiQueues.openai.snapshot(), xai: aiQueues.xai.snapshot(), gemini: aiQueues.gemini.snapshot(), voice: voiceQueue.snapshot() },
         dbHost: (() => { try { return process.env.DATABASE_URL ? new URL(process.env.DATABASE_URL).hostname : null; } catch (e){ return 'unparseable DATABASE_URL'; } })(),
-        buildStamp: '2026-12-01-illum-pdf-1', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
+        buildStamp: '2026-12-02-price-synopsis-1', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
         interviewWeeklyCap: INTERVIEW_WEEKLY_CAP,
         xaiPrModel: (process.env.XAI_PR_MODEL || '').trim() || null,
         // 2026-09-27 — which vendor integrations this running instance has
@@ -43543,7 +43583,8 @@ Submit your response via the campaign_intake_turn tool.`;
       const row = ciReadRow(accountId, String(body.competitorName || '').trim());
       if (!row || !row.battleBrief) return sendJson(res, 400, { error: 'Generate the Battle Brief for this competitor first.' });
       let logo = null; try { const m = /^data:image\/png;base64,([A-Za-z0-9+\/=]+)$/.exec(String(body.logoPng || '')); if (m && m[1].length < 1500000) logo = Buffer.from(m[1], 'base64'); } catch (e){}
-      const hashB = docHash({ v: 1, b: row.battleBrief, p: row.profile && row.profile.mediaMixEstimate, s: (row.sources || []).map(x => x.url), c: account.company });
+      try { row._priceSynopsis = priceSynopsis(accountId, row.competitorName); } catch (e){}
+      const hashB = docHash({ v: 2, ps: row._priceSynopsis || '', b: row.battleBrief, p: row.profile && row.profile.mediaMixEstimate, s: (row.sources || []).map(x => x.url), c: account.company });
       const slugB = ciKey(row.competitorName).replace(/\s+/g, '-') || 'competitor';
       if (!body.regenerate){ const hit = docFind(accountId, 'battle_brief', ciKey(row.competitorName), hashB); if (hit && hit.buf.length) return docSendPdf(res, hit.buf, `battle-brief-${slugB}.pdf`, { 'X-VL-Layout': 'branded', 'X-VL-Saved': 'reused' }); }
       let pdf = null, layoutNote = '';
@@ -55261,10 +55302,32 @@ Write 1-3 concrete, specific observations as a single short paragraph (this is a
     if (parts[0] === 'api' && parts[1] === 'accounts' && (parts[3] === 'price-spread' || parts[3] === 'price-points')){
       const accountId = decodeURIComponent(parts[2]);
       if (!requireAccount(req, res, accountId)) return;
+      if (req.method === 'GET' && parts[3] === 'price-spread' && parts[4] === 'export'){
+        const q = new URL(req.url, 'http://x').searchParams; const comp = q.get('competitor') || ''; const fmt = q.get('format') === 'xlsx' ? 'xlsx' : 'csv';
+        const { pts, spread } = priceExportRows(accountId, comp);
+        const slug = (comp ? ciKey(comp).replace(/\s+/g, '-') : 'all-competitors') || 'competitors'; const stamp = new Date().toISOString().slice(0, 10);
+        const ptCols = [['Competitor', p => p.competitor], ['Region', p => p.region], ['Itinerary', p => p.itinerary], ['Departure date', p => p.departureDate || ''], ['Days', p => p.lengthDays], ['Advertised per person', p => p.pricePerPerson], ['List per person', p => p.listPrice], ['Per day', p => p.perDay], ['List per day', p => p.listPerDay], ['Promotion', p => p.promoFlag], ['Promotion note', p => p.promoText], ['Verified', p => p.verified], ['Verified by', p => p.verifiedBy || ''], ['Manual price', p => p.manualPrice], ['Confidence', p => p.confidence && p.confidence.level], ['Captured', p => p.capturedAt ? String(p.capturedAt).slice(0, 10) : ''], ['Source', p => p.sourceUrl || '']];
+        const spCols = [['Competitor', r => r.competitor], ['Region', r => r.region], ['Departs', r => r.month], ['Prices', r => r.prices], ['Competitor low per day', r => r.low], ['Competitor median per day', r => r.median], ['Competitor high per day', r => r.high], ['You paid per day (median)', r => r.paidMedian], ['You paid per day (floor)', r => r.paidFloor], ['Guests behind your figure', r => r.paidGuests], ['Competitor vs you %', r => r.gapPct], ['Advertised savings %', r => r.savings], ['Promotion count', r => r.promo]];
+        if (fmt === 'csv'){
+          const cell = v => { const t = v == null ? '' : String(v); return /[",\n\r]/.test(t) ? '"' + t.replace(/"/g, '""') + '"' : t; };
+          const block = (cols, rows) => [cols.map(c => cell(c[0])).join(',')].concat(rows.map(r => cols.map(c => cell(c[1](r))).join(','))).join('\r\n');
+          const csv = '﻿' + 'Advertised price comparison (advertised prices are competitor list prices; "You paid" is from your transaction file)\r\n' + block(spCols, spread) + '\r\n\r\nPrice points\r\n' + block(ptCols, pts) + '\r\n';
+          res.writeHead(200, { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename="price-compare-${slug}-${stamp}.csv"` }); return res.end(csv);
+        }
+        const wb = new ExcelJS.Workbook(); wb.creator = 'Verilume'; wb.created = new Date();
+        const put = (name, cols, rows, widths) => { const ws = wb.addWorksheet(name, { views: [{ state: 'frozen', ySplit: 1 }] }); ws.columns = cols.map((c, i) => ({ header: c[0], key: 'c' + i, width: widths[i] || 16 })); rows.forEach(r => ws.addRow(cols.map(c => c[1](r)))); const h = ws.getRow(1); h.font = { bold: true, color: { argb: 'FFFFFFFF' } }; h.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF14213D' } }; h.alignment = { vertical: 'middle', wrapText: true }; ws.autoFilter = { from: { row: 1, column: 1 }, to: { row: 1, column: cols.length } }; return ws; };
+        const w1 = put('Spread vs paid', spCols, spread, [26, 18, 12, 9, 14, 14, 14, 14, 14, 12, 14, 12, 10]);
+        [5, 6, 7, 8, 9].forEach(c => { w1.getColumn(c).numFmt = '$#,##0'; w1.getColumn(8).numFmt = '$#,##0'; });
+        const w2 = put('Price points', ptCols, pts, [26, 16, 44, 14, 7, 14, 14, 11, 11, 11, 40, 9, 16, 12, 11, 12, 50]);
+        [6, 7, 8, 9, 14].forEach(c => { w2.getColumn(c).numFmt = '$#,##0'; });
+        const w3 = wb.addWorksheet('Notes'); [['Advertised prices are what the competitor shows on its own website, per person. "Per day" divides by trip length so trips compare.'], ['"You paid" is the median price per person per day from your transaction file for future sailings, by Creative Focus region and sail month, with at least 20 guests and in line with the region. The floor is the 10th percentile.'], ['Competitor vs you % = (competitor median - you paid median) / you paid median. Negative means the competitor advertises below what your guests paid.'], ['Prices marked Verified N have not been checked by a person. Check them against the competitor page before quoting.'], ['Exported ' + new Date().toISOString().slice(0, 10) + ' from Verilume.']].forEach(r => w3.addRow(r)); w3.getColumn(1).width = 120;
+        const buf = await wb.xlsx.writeBuffer();
+        res.writeHead(200, { 'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'Content-Disposition': `attachment; filename="price-compare-${slug}-${stamp}.xlsx"` }); return res.end(Buffer.from(buf));
+      }
       if (req.method === 'GET' && parts[3] === 'price-spread' && parts.length === 4){
         const pts = db.prepare('SELECT * FROM competitor_price_points WHERE accountId = ? ORDER BY competitorName, region, departureDate').all(accountId).map(pricePointOut);
         const runs = db.prepare('SELECT competitorName, ranAt, status, rows, note FROM competitor_price_runs WHERE accountId = ? ORDER BY ranAt DESC LIMIT 20').all(accountId).map(r => ({ competitor: aliasVal(r, 'competitorName'), ranAt: aliasVal(r, 'ranAt'), status: aliasVal(r, 'status'), rows: Number(aliasVal(r, 'rows')) || 0, note: aliasVal(r, 'note') }));
-        return sendJson(res, 200, { accountId, basis: 'Advertised price per person; the client side is price paid from the transaction file.', points: pts, spread: priceSpread(pts), atlas: atlasPriceSide(accountId), runs });
+        return sendJson(res, 200, { accountId, basis: 'Advertised price per person; the client side is price paid from the transaction file.', points: pts, spread: priceSpread(pts), atlas: atlasPriceSide(accountId), synopsis: (() => { const o = {}; Array.from(new Set(pts.map(p => p.competitorKey))).forEach(k => { const nm = (pts.find(p => p.competitorKey === k) || {}).competitor; try { o[k] = priceSynopsis(accountId, nm); } catch (e){} }); return o; })(), runs });
       }
       if (req.method === 'POST' && parts[3] === 'price-spread' && parts[4] === 'capture'){
         const body = await readBody(req);
