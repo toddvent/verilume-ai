@@ -98,7 +98,7 @@ const path = require('path');
 // any DATABASE_URL question. If a request's logs don't show this exact
 // line, the crash-fix deploy hasn't actually taken effect yet, no matter
 // what the deploy dashboard says.
-console.log('[server.js] BUILD MARKER: 2026-12-02-price-synopsis-1 (also check GET /api/health -> buildStamp)');
+console.log('[server.js] BUILD MARKER: 2026-12-02-price-synopsis-2 (also check GET /api/health -> buildStamp)');
 const crypto = require('crypto');
 const fs = require('fs');
 const { spawn } = require('child_process');
@@ -34650,7 +34650,8 @@ function priceSynopsis(accountId, competitorName){
   } else out.push('No region-month has enough of your own sales (at least 20 guests, in line with the region) to compare fairly yet.');
   const saved = pts.filter(p => p.promoFlag === 'yes'); const disc = pts.filter(p => p.listPerDay && p.perDay && p.listPerDay > p.perDay).map(p => 1 - p.perDay / p.listPerDay);
   out.push(saved.length ? `${saved.length} of ${pts.length} prices show a reduction from list${disc.length ? ', a median ' + Math.round(med(disc) * 100) + '% off' : ''}.` : 'No reduction from list price is shown on the captured prices.');
-  out.push('Advertised prices are not what guests pay and need a person to confirm them before they are quoted.');
+  const perItin = pts.every(p => p.priceLevel === 'itinerary');
+  out.push('Rules and limits: advertised prices are per person and divided by trip length; your side is the median paid on future sailings with at least 20 guests, in line with the region, matched by Creative Focus; a promotion counts only where a struck-through list price is shown; ' + (perItin ? 'this competitor is captured per itinerary without departure dates, so the month comparison is not available and confidence is low; ' : 'only HX and Quark are captured automatically today, and cabin types and inclusions may differ from what you sell; ') + 'advertised prices are not what guests pay and need a person to confirm them before they are quoted.');
   return out.join(' ');
 }
 function priceExportRows(accountId, competitorName){
@@ -36803,7 +36804,7 @@ async function handleRequestInner(req, res) {
         dbReachable, dbMs, ...(dbError ? { dbError } : {}),
         queues: { claude: aiQueues.anthropic.snapshot(), openai: aiQueues.openai.snapshot(), xai: aiQueues.xai.snapshot(), gemini: aiQueues.gemini.snapshot(), voice: voiceQueue.snapshot() },
         dbHost: (() => { try { return process.env.DATABASE_URL ? new URL(process.env.DATABASE_URL).hostname : null; } catch (e){ return 'unparseable DATABASE_URL'; } })(),
-        buildStamp: '2026-12-02-price-synopsis-1', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
+        buildStamp: '2026-12-02-price-synopsis-2', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
         interviewWeeklyCap: INTERVIEW_WEEKLY_CAP,
         xaiPrModel: (process.env.XAI_PR_MODEL || '').trim() || null,
         // 2026-09-27 — which vendor integrations this running instance has
