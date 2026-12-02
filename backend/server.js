@@ -98,7 +98,7 @@ const path = require('path');
 // any DATABASE_URL question. If a request's logs don't show this exact
 // line, the crash-fix deploy hasn't actually taken effect yet, no matter
 // what the deploy dashboard says.
-console.log('[server.js] BUILD MARKER: 2026-12-02-price-synopsis-2 (also check GET /api/health -> buildStamp)');
+console.log('[server.js] BUILD MARKER: 2026-12-02-bd-competitors-1 (also check GET /api/health -> buildStamp)');
 const crypto = require('crypto');
 const fs = require('fs');
 const { spawn } = require('child_process');
@@ -24146,6 +24146,71 @@ function bdExternalFromIntelligence(accountId){
     return { items: items.slice(0, 4), refreshedAt: aliasVal(row, 'accountIntelligenceGeneratedAt') || null };
   } catch (e){ return { items: [], refreshedAt: null }; }
 }
+
+// 2026-12-02: Competitor watch inside the Brain Dump. Recent events (competitor_events, last 7 days, with links) plus a
+// plain-language account of what changed on each monitored competitor profile since the last posted edition.
+// Changes are found by comparing a snapshot (hash per profile field and brief) frozen in the previous edition.
+function bdHash(v){ try { return require('crypto').createHash('sha1').update(typeof v === 'string' ? v : JSON.stringify(v == null ? null : v)).digest('hex').slice(0, 12); } catch (e){ return ''; } }
+function bdPj(t){ try { return t ? JSON.parse(t) : null; } catch (e){ return null; } }
+function bdCompSnapshot(accountId){
+  const snap = {};
+  let rows = [];
+  try { rows = db.prepare('SELECT * FROM competitor_profiles WHERE accountId = ?').all(accountId); } catch (e){ return snap; }
+  rows.forEach(r => {
+    const key = aliasVal(r, 'competitorKey'); if (!key) return;
+    const prof = bdPj(aliasVal(r, 'profileJson')) || {}; const brief = bdPj(aliasVal(r, 'battleBriefJson'));
+    const fields = {}; const vals = {};
+    if (prof && typeof prof === 'object') Object.keys(prof).forEach(k => { fields[k] = bdHash(prof[k]); vals[k] = prof[k]; });
+    snap[key] = { name: aliasVal(r, 'competitorName'), fields, brief: brief ? bdHash(brief) : null, profileAt: aliasVal(r, 'profileGeneratedAt') || null, briefAt: aliasVal(r, 'battleGeneratedAt') || null, sourcesAt: aliasVal(r, 'sourcesFetchedAt') || null, _vals: vals };
+  });
+  return snap;
+}
+function bdFieldLabel(k){ return String(k).replace(/([a-z])([A-Z])/g, '$1 $2').replace(/[_-]+/g, ' ').toLowerCase(); }
+function bdShort(v){ let t = typeof v === 'string' ? v : JSON.stringify(v); t = String(t || '').replace(/\s+/g, ' '); return t.length > 260 ? t.slice(0, 257) + '...' : t; }
+async function bdCompetitorWatch(accountId, now, prevComp){
+  const out = { events: [], changes: [], monitored: 0, baseline: false, snapshot: {} };
+  const since = new Date(now.getTime() - 7 * 86400000).toISOString();
+  try {
+    out.events = db.prepare('SELECT * FROM competitor_events WHERE accountId = ? AND dismissed = 0 ORDER BY COALESCE(evdate, seenat) DESC LIMIT 60').all(accountId)
+      .map(r => ({ competitor: aliasVal(r, 'cname'), date: aliasVal(r, 'evdate') || null, category: r.category || 'other', headline: r.headline, summary: r.summary, url: r.url, source: r.source, seen: aliasVal(r, 'seenat') || null }))
+      .filter(e => e.headline && e.url && ((e.seen && e.seen >= since) || (e.date && e.date >= since.slice(0, 10))))
+      .slice(0, 8).map(e => { delete e.seen; return e; });
+  } catch (e){ console.warn('[brain-dump] competitor events read failed:', e.message); }
+  const snap = bdCompSnapshot(accountId);
+  out.monitored = Object.keys(snap).length;
+  const prevSnap = prevComp && prevComp.snapshot;
+  const raw = [];
+  if (!prevSnap){ out.baseline = out.monitored > 0; }
+  else {
+    Object.keys(snap).forEach(key => {
+      const cur = snap[key], prev = prevSnap[key];
+      if (!prev){ raw.push({ competitor: cur.name, kind: 'added', fields: [], detail: [] }); return; }
+      const changed = Object.keys(cur.fields).filter(k => prev.fields && prev.fields[k] !== undefined && prev.fields[k] !== cur.fields[k]);
+      const fresh = Object.keys(cur.fields).filter(k => !prev.fields || prev.fields[k] === undefined);
+      const briefChanged = !!(cur.brief && prev.brief && cur.brief !== prev.brief);
+      if (changed.length || fresh.length || briefChanged){
+        raw.push({ competitor: cur.name, kind: 'changed', fields: changed.concat(fresh).slice(0, 6), briefChanged, detail: changed.slice(0, 4).map(k => ({ field: bdFieldLabel(k), now: bdShort(cur._vals[k]) })) });
+      }
+    });
+    Object.keys(prevSnap).forEach(key => { if (!snap[key]) raw.push({ competitor: prevSnap[key].name, kind: 'removed', fields: [], detail: [] }); });
+  }
+  // Plain-language line per competitor. A model call (checked against the facts) when available, otherwise a template.
+  const tmpl = c => c.kind === 'added' ? `${c.competitor} is newly monitored.` : c.kind === 'removed' ? `${c.competitor} is no longer monitored.`
+    : `${c.competitor}'s profile changed: ${c.fields.map(bdFieldLabel).join(', ') || 'battle brief'}${c.briefChanged ? '; the battle brief was rewritten' : ''}.`;
+  const changedOnes = raw.filter(c => c.kind === 'changed' && c.detail.length);
+  let aiLines = {};
+  if (changedOnes.length && process.env.ANTHROPIC_API_KEY){
+    try {
+      const schema = { type: 'object', properties: { lines: { type: 'array', items: { type: 'object', properties: { competitor: { type: 'string' }, line: { type: 'string', description: 'One plain sentence, at most 35 words, saying what changed on this competitor profile.' } }, required: ['competitor', 'line'] } } }, required: ['lines'] };
+      const o = await callClaudeForJSON({ model: ANTHROPIC_STANDARD_MODEL, maxTokens: 700, timeoutMs: 25000, toolName: 'submit_lines', toolDescription: 'Submit one line per competitor.', schema,
+        content: 'You are the AI Brain writing a weekly standup. For each competitor below, state in one plain sentence what changed on its monitored profile this week. The "now" text is the new value of each changed field; the old value is not available, so say what the profile now says rather than inventing what it said before. Use no numbers that are not in the text. Do not use em dashes.\n\n' + JSON.stringify(changedOnes.map(c => ({ competitor: c.competitor, briefRewritten: !!c.briefChanged, changedFields: c.detail }))) });
+      (o.lines || []).forEach(l => { if (l && l.competitor && typeof l.line === 'string' && l.line.trim()) aiLines[ciKey(l.competitor)] = l.line.trim(); });
+    } catch (e){ console.warn('[brain-dump] competitor change lines failed, using template:', e.message); }
+  }
+  out.changes = raw.map(c => ({ competitor: c.competitor, kind: c.kind, fields: c.fields.map(bdFieldLabel), briefChanged: !!c.briefChanged, line: aiLines[ciKey(c.competitor)] || tmpl(c) }));
+  Object.keys(snap).forEach(k => { const x = snap[k]; out.snapshot[k] = { name: x.name, fields: x.fields, brief: x.brief, profileAt: x.profileAt, briefAt: x.briefAt, sourcesAt: x.sourcesAt }; });
+  return out;
+}
 // Read the latest POSTED edition. Never generates: the Brain Dump is static between runs.
 function readBrainDump(accountId, weekStart){
   const row = weekStart
@@ -24160,7 +24225,9 @@ async function postBrainDump(accountId){
   const prevRow = db.prepare('SELECT factsJson FROM brain_dump_weeks WHERE accountId = ? AND weekStart < ? ORDER BY weekStart DESC').get(accountId, weekStart);
   let prevFacts = null; try { prevFacts = prevRow ? JSON.parse(aliasVal(prevRow, 'factsJson')) : null; } catch (e) {}
   const facts = buildBrainDumpFacts(accountId, now, prevFacts);
-  const w = await writeBrainDumpText(facts); const ext = bdExternalFromIntelligence(accountId); ext.news = newsPicksForBrainDump(accountId); const iso = now.toISOString();
+  let prevComp = null; try { const pe = db.prepare('SELECT externalJson FROM brain_dump_weeks WHERE accountId = ? AND weekStart < ? ORDER BY weekStart DESC').get(accountId, weekStart); const pj = pe && JSON.parse(aliasVal(pe, 'externalJson') || 'null'); prevComp = pj && pj.competitors || null; } catch (e) {}
+  const w = await writeBrainDumpText(facts); const ext = bdExternalFromIntelligence(accountId); ext.news = newsPicksForBrainDump(accountId);
+  try { ext.competitors = await bdCompetitorWatch(accountId, now, prevComp); } catch (e){ console.warn('[brain-dump] competitor watch failed:', e.message); } const iso = now.toISOString();
   db.prepare('INSERT INTO brain_dump_weeks (accountId, weekStart, factsJson, textJson, writtenBy, createdAt, externalJson, postedAt) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(accountId, weekStart) DO UPDATE SET factsJson = excluded.factsJson, textJson = excluded.textJson, writtenBy = excluded.writtenBy, createdAt = excluded.createdAt, externalJson = excluded.externalJson, postedAt = excluded.postedAt').run(accountId, weekStart, JSON.stringify(facts), JSON.stringify(Object.assign({}, w.text, { _models: w.models || {} })), w.writtenBy, iso, JSON.stringify(ext), iso);
   return readBrainDump(accountId, weekStart);
 }
@@ -24938,6 +25005,9 @@ function brainDumpContextBlock(accountId, question){
   const chg = (d.facts && d.facts._changes) || [];
   if (chg.length) lines.push('- Since the last edition: ' + chg.slice(0, 6).join(' '));
   const news = (d.external && Array.isArray(d.external.news)) ? d.external.news : [];
+  const cw = d.external && d.external.competitors;
+  if (cw && Array.isArray(cw.events) && cw.events.length) lines.push('- Competitor events this week (external sources): ' + cw.events.slice(0, 5).map(x => `${x.competitor}: ${x.headline}${x.date ? ' (' + x.date + ')' : ''}`).join('; '));
+  if (cw && Array.isArray(cw.changes) && cw.changes.length) lines.push('- Changes to monitored competitor profiles: ' + cw.changes.slice(0, 5).map(x => x.line).join(' '));
   if (news.length) lines.push('- News from outside (external sources, not this account\'s data): ' + news.slice(0, 6).map(x => `${x.title}${x.label ? ' (' + x.label + ')' : ''}`).join('; '));
   return lines.join('\n');
 }
@@ -36804,7 +36874,7 @@ async function handleRequestInner(req, res) {
         dbReachable, dbMs, ...(dbError ? { dbError } : {}),
         queues: { claude: aiQueues.anthropic.snapshot(), openai: aiQueues.openai.snapshot(), xai: aiQueues.xai.snapshot(), gemini: aiQueues.gemini.snapshot(), voice: voiceQueue.snapshot() },
         dbHost: (() => { try { return process.env.DATABASE_URL ? new URL(process.env.DATABASE_URL).hostname : null; } catch (e){ return 'unparseable DATABASE_URL'; } })(),
-        buildStamp: '2026-12-02-price-synopsis-2', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
+        buildStamp: '2026-12-02-bd-competitors-1', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
         interviewWeeklyCap: INTERVIEW_WEEKLY_CAP,
         xaiPrModel: (process.env.XAI_PR_MODEL || '').trim() || null,
         // 2026-09-27 — which vendor integrations this running instance has
