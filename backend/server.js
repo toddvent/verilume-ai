@@ -98,7 +98,7 @@ const path = require('path');
 // any DATABASE_URL question. If a request's logs don't show this exact
 // line, the crash-fix deploy hasn't actually taken effect yet, no matter
 // what the deploy dashboard says.
-console.log('[server.js] BUILD MARKER: 2026-12-02-aic-competitors-1 (also check GET /api/health -> buildStamp)');
+console.log('[server.js] BUILD MARKER: 2026-12-04-upload-hardening-1 (also check GET /api/health -> buildStamp)');
 const crypto = require('crypto');
 const fs = require('fs');
 const { spawn } = require('child_process');
@@ -2879,6 +2879,123 @@ function commitMonthlyUpload(accountId, kind, fileName, stmts, fileMap, readBack
   try { db.prepare('INSERT INTO upload_receipts (id, accountId, kind, "batchId", "fileName", "createdAt", "fileJson", "dbJson", matched, note) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').run(id, accountId, kind, null, fileName || null, now, JSON.stringify(fileSide), JSON.stringify(dbSide), matched, note); }
   catch (e){ console.warn(`[${kind}] could not store the receipt:`, e.message); }
   return { receipt: { id, kind, batchId: null, fileName: fileName || null, createdAt: now, file: fileSide, database: dbSide, matched, note } };
+}
+// ---- savedAndVerified (2026-12-04): one all-or-nothing save with a read-back receipt for the smaller uploaders.
+// rows: plain objects carrying the key and measure columns as they were sent. stmts: every delete and upsert, run as ONE transaction.
+// Reads the table back after the commit and compares count and the sum of each measure over the same keys. Any failure leaves live data untouched.
+function savedAndVerified(accountId, kind, fileName, table, keyCols, measureCols, rows, stmts, now){
+  const num = v => { const x = Number(v); return Number.isFinite(x) ? x : 0; };
+  const keyOf = o => keyCols.map(k => String(o[k] == null ? '' : o[k]).trim()).join('|');
+  const fileMap = new Map();
+  rows.forEach(r => { const m = {}; measureCols.forEach(c => { m[c] = num(r[c]); }); fileMap.set(keyOf(r), m); });
+  const readBack = () => {
+    const cols = keyCols.concat(measureCols).map(c => '"' + c + '"').join(', ');
+    const out = new Map();
+    db.prepare(`SELECT ${cols} FROM ${table} WHERE accountId = ?`).all(accountId).forEach(r => {
+      const m = {}; measureCols.forEach(c => { m[c] = num(r[c]); });
+      out.set(keyOf(r), m);
+    });
+    return out;
+  };
+  return commitMonthlyUpload(accountId, kind, fileName, stmts, fileMap, readBack, measureCols.map(c => ({ key: c, label: c })), 0, now);
+}
+// ---- Upload self-test and nightly reconciliation (2026-12-04)
+// The self-test sends a small real upload to each hardened uploader's own route, on a throwaway account (CXM-SELFTEST, never a client),
+// and confirms the receipt says match AND an independent count of the table agrees. The reconciliation re-counts every client's customer
+// transaction file against the last receipt so drift is caught before a client sees it. Results land in upload_checks and /api/admin/upload-health.
+db.exec(`
+  CREATE TABLE IF NOT EXISTS upload_checks (
+    id TEXT PRIMARY KEY,
+    kind TEXT NOT NULL,
+    "checkedAt" TEXT NOT NULL,
+    ok INTEGER,
+    detail TEXT
+  );
+`);
+const SELFTEST_ACCOUNT = 'CXM-SELFTEST';
+function recordUploadCheck(kind, ok, detail){
+  try { db.prepare('INSERT INTO upload_checks (id, kind, "checkedAt", ok, detail) VALUES (?, ?, ?, ?, ?)').run(generateId('UCK'), kind, new Date().toISOString(), ok ? 1 : 0, JSON.stringify(detail).slice(0, 60000)); }
+  catch (e){ console.error('[upload-check] could not record:', e.message); }
+}
+async function runUploadSelfTest(){
+  const started = new Date().toISOString();
+  const results = [];
+  const port = process.env.PORT || 8787;
+  const token = 'selftest_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 10);
+  const tables = ['account_transactions_monthly', 'account_kpi_metrics', 'account_website_users_monthly', 'account_annual_plan', 'account_marketable_sizes', 'account_dm_cost_per_piece', 'account_magazine_cost'];
+  const cleanup = () => {
+    tables.forEach(t => { try { db.prepare(`DELETE FROM ${t} WHERE accountId = ?`).run(SELFTEST_ACCOUNT); } catch (e){ /* table cleanup is best effort */ } });
+    try { db.prepare('DELETE FROM upload_receipts WHERE accountId = ?').run(SELFTEST_ACCOUNT); } catch (e){}
+    try { db.prepare('DELETE FROM sessions WHERE token = ?').run(token); } catch (e){}
+  };
+  try {
+    if (typeof fetch !== 'function') throw new Error('this server has no fetch');
+    if (!db.prepare('SELECT 1 FROM accounts WHERE accountId = ?').get(SELFTEST_ACCOUNT)) db.prepare('INSERT INTO accounts (accountId, company, createdAt) VALUES (?, ?, ?)').run(SELFTEST_ACCOUNT, 'Upload self-test (not a client)', started);
+    db.prepare('INSERT INTO sessions (token, accountId, memberId, createdAt, expiresAt) VALUES (?,?,?,?,?)').run(token, SELFTEST_ACCOUNT, null, started, new Date(Date.now() + 10 * 60 * 1000).toISOString());
+  } catch (e){
+    const out = { ok: false, startedAt: started, setupError: e.message, results };
+    recordUploadCheck('selftest', false, out); return out;
+  }
+  const msKey = Object.keys(MARKETABLE_SIZE_AUDIENCE_LABELS)[0];
+  const cases = [
+    { name: 'Monthly transactions', route: 'transactions-monthly', table: 'account_transactions_monthly', expect: 2, body: { fileName: 'selftest.csv', rows: [{ year: 2026, month: 1, productGroup: 'A', transactions: 10, revenue: 1000.5 }, { year: 2026, month: 2, productGroup: 'A', transactions: 12, revenue: 1200 }] } },
+    { name: 'Monthly KPI entries', route: 'kpi-metrics', table: 'account_kpi_metrics', expect: 2, body: { fileName: 'selftest.csv', metrics: [{ metricKey: 'selftest_kpi', label: 'Self-test', fmt: 'num', period: '2026-01', value: 5 }, { metricKey: 'selftest_kpi', label: 'Self-test', fmt: 'num', period: '2026-02', value: 7 }] } },
+    { name: 'Website users by region', route: 'website-users-monthly', table: 'account_website_users_monthly', expect: 2, body: { fileName: 'selftest.csv', year: 2026, rows: [{ month: 1, region: 'US', users: 100 }, { month: 1, region: 'CAN', users: 20 }] } },
+    { name: 'Annual plan and targets', route: 'annual-plan', table: 'account_annual_plan', expect: 2, body: { fileName: 'selftest.csv', rows: [{ year: 2026, kind: 'baseline', bookings: 10, grossRevenue: 1000 }, { year: 2026, kind: 'target', bookings: 12, grossRevenue: 1200 }] } },
+    { name: 'Marketable audience sizes', route: 'marketable-sizes', table: 'account_marketable_sizes', expect: 1, body: { fileName: 'selftest.csv', rows: [{ generationKey: msKey, dmMarketable: 1000, emMarketable: 2000 }] } },
+    { name: 'Direct mail cost per piece', route: 'dm-cost-per-piece', table: 'account_dm_cost_per_piece', expect: 1, body: { fileName: 'selftest.csv', rows: [{ channel: ACCOUNT_DM_CHANNELS[0], costPerPiece: 0.55 }] } },
+    { name: 'Magazine cost', route: 'magazine-cost', table: 'account_magazine_cost', expect: 1, body: { fileName: 'selftest.csv', rows: [{ publication: 'Selftest Mag', adFormat: 'Full Page', costPerInsertion: 9000 }] } }
+  ];
+  for (const c of cases){
+    const r = { name: c.name, ok: false };
+    try {
+      const resp = await fetch(`http://127.0.0.1:${port}/api/accounts/${SELFTEST_ACCOUNT}/${c.route}`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` }, body: JSON.stringify(c.body) });
+      const j = await resp.json().catch(() => ({}));
+      r.status = resp.status;
+      const n = db.prepare(`SELECT COUNT(*) AS n FROM ${c.table} WHERE accountId = ?`).get(SELFTEST_ACCOUNT);
+      r.rowsInDatabase = Number(aliasVal(n, 'n')) || 0; r.rowsExpected = c.expect;
+      r.receiptMatched = j && j.receipt ? j.receipt.matched === 1 : null;
+      r.note = j && j.receipt ? j.receipt.note : (j && j.error) || null;
+      r.ok = resp.status === 200 && r.receiptMatched === true && r.rowsInDatabase === c.expect;
+    } catch (e){ r.error = e.message; }
+    results.push(r);
+  }
+  cleanup();
+  const out = { ok: results.every(x => x.ok), startedAt: started, finishedAt: new Date().toISOString(), results,
+    notCovered: ['customer transaction file', 'leads', 'call counts', 'digital performance', 'website engagement', 'GA4 sources and search', 'customer files', 'Snowflake and partner syncs'] };
+  recordUploadCheck('selftest', out.ok, out);
+  if (!out.ok) console.error('[upload-selftest] FAILED:', JSON.stringify(results.filter(x => !x.ok)));
+  return out;
+}
+function reconcileUploads(){
+  const found = []; let checked = 0;
+  let accts = [];
+  try { accts = db.prepare('SELECT DISTINCT accountId FROM account_guest_bookings').all().map(r => aliasVal(r, 'accountId')); } catch (e){ found.push({ accountId: null, problem: 'could not list accounts: ' + e.message }); }
+  accts.forEach(accountId => {
+    if (!accountId || accountId === SELFTEST_ACCOUNT) return;
+    checked++;
+    try {
+      const live = db.prepare('SELECT COUNT(*) AS n, SUM("grossRevenue") AS g FROM account_guest_bookings WHERE accountId = ?').get(accountId);
+      const liveRows = Number(aliasVal(live, 'n')) || 0, liveGross = Number(aliasVal(live, 'g')) || 0;
+      const rc = db.prepare("SELECT * FROM upload_receipts WHERE accountId = ? AND kind = 'guest_bookings' ORDER BY \"createdAt\" DESC LIMIT 1").get(accountId);
+      if (!rc){ found.push({ accountId, problem: 'transaction rows exist but no upload receipt', liveRows }); return; }
+      const dbSide = JSON.parse(aliasVal(rc, 'dbJson') || '{}');
+      // A later upload that covered only some months leaves older months in place, so live can exceed the last receipt but never fall below it.
+      if (liveRows < (Number(dbSide.rows) || 0)) found.push({ accountId, problem: 'rows have gone missing since the last upload', receiptRows: dbSide.rows, liveRows });
+      if (liveGross + 1 < (Number(dbSide.gross) || 0)) found.push({ accountId, problem: 'revenue is lower than the last upload receipt', receiptGross: dbSide.gross, liveGross: Math.round(liveGross) });
+      const nulls = db.prepare('SELECT COUNT(*) AS n FROM account_guest_bookings WHERE accountId = ? AND ("grossRevenue" IS NULL OR "bookingDate" IS NULL)').get(accountId);
+      if (Number(aliasVal(nulls, 'n')) > 0) found.push({ accountId, problem: 'rows with no revenue or no date', count: Number(aliasVal(nulls, 'n')) });
+    } catch (e){ found.push({ accountId, problem: 'check failed: ' + e.message }); }
+  });
+  const out = { ok: found.length === 0, checkedAt: new Date().toISOString(), accountsChecked: checked, problems: found };
+  recordUploadCheck('reconcile', out.ok, out);
+  if (!out.ok) console.error('[upload-reconcile] PROBLEMS:', JSON.stringify(found));
+  return out;
+}
+function startUploadChecks(){
+  if (process.env.UPLOAD_CHECKS === '0') return;
+  const run = async () => { try { reconcileUploads(); } catch (e){ console.error('[upload-reconcile] failed:', e.message); } try { await runUploadSelfTest(); } catch (e){ console.error('[upload-selftest] failed:', e.message); } };
+  setTimeout(run, 5 * 60 * 1000); setInterval(run, 24 * 60 * 60 * 1000);
 }
 ensureColumn('account_transactions_monthly', 'guests', 'REAL');
 ensureColumn('account_transactions_monthly', 'netRevenue', 'REAL');
@@ -24176,6 +24293,7 @@ async function bdCompetitorWatch(accountId, now, prevComp){
       .filter(e => e.headline && e.url && ((e.seen && e.seen >= since) || (e.date && e.date >= since.slice(0, 10))))
       .slice(0, 8).map(e => { delete e.seen; return e; });
   } catch (e){ console.warn('[brain-dump] competitor events read failed:', e.message); }
+  try { const acct = db.prepare('SELECT * FROM accounts WHERE accountId = ?').get(accountId); const o = acct ? aicOpportunity(accountId, acct) : null; if (o && o.totals.questions) out.ai = { questions: o.totals.questions, contested: o.totals.contested, lost: o.totals.lost, topSource: o.opportunities[0] ? { host: o.opportunities[0].host, type: o.opportunities[0].typeLabel, questions: o.opportunities[0].questions } : null, lastRun: o.lastRun }; } catch (e){}
   const snap = bdCompSnapshot(accountId);
   out.monitored = Object.keys(snap).length;
   const prevSnap = prevComp && prevComp.snapshot;
@@ -31657,7 +31775,7 @@ function aicCompetitorShare(ok){
   return { checks: withData.length, you: { cited: youCited, named: youNamed }, rows: Object.values(tally).sort((a, b) => (b.cited + b.named) - (a.cited + a.named)) };
 }
 function aicSummary(accountId, account){
-  const provs = aicProviders(); const latest = aicLatest(accountId); const ok = latest.filter(r => r.ok === 1);
+  const provs = aicProviders(); const latest = aicLatest(accountId).filter(r => !String(r.queryKey).startsWith('cmp-')); const ok = latest.filter(r => r.ok === 1);
   const siteHost = aicSiteHost(account);
   const byQuery = {};
   latest.forEach(r => { (byQuery[r.queryKey] = byQuery[r.queryKey] || []).push({ provider: r.providerKey, label: aicProviderLabel(r.providerKey), ranAt: r.ranAt, ok: r.ok === 1, error: r.ok === 1 ? null : r.errorText, siteCited: r.siteCited === 1, brandMentioned: r.brandMentioned === 1, citedCount: r.citedJson ? (JSON.parse(r.citedJson) || []).length : 0 }); });
@@ -31681,13 +31799,13 @@ function aicReleaseSummary(accountId, releaseId){
   const hit = ok.filter(r => { try { return (JSON.parse(r.releaseIdsJson || '[]')).includes(releaseId); } catch (e){ return false; } });
   return { configured: true, checks: ok.length, cited: hit.length, questions: [...new Set(hit.map(r => r.question))].slice(0, 3), lastRun: ok.length ? ok.map(r => r.ranAt).sort().slice(-1)[0] : null };
 }
-function aicStartRun(accountId, account, actor, onlyKey){
+function aicStartRun(accountId, account, actor, onlyKey, qsOverride, recheckDays){
   if (aicRunning[accountId]) return { running: true };
   const provs = aicProviders(); if (!provs.length) return { error: 'No AI assistant is set up yet. Add a PERPLEXITY_API_KEY or OPENAI_API_KEY to the server settings.' };
-  let qs = gscQuestionList(accountId).filter(q => q.status !== 'skipped');
+  let qs = qsOverride ? qsOverride.slice() : gscQuestionList(accountId).filter(q => q.status !== 'skipped');
   if (onlyKey) qs = qs.filter(q => q.queryKey === onlyKey); else qs = qs.slice(0, AIC_MAX_QUESTIONS);
-  if (!qs.length) return { error: onlyKey ? 'That question is not on the list.' : 'There are no questions to check yet. Upload a Search Console queries file first.' };
-  const cutoff = new Date(Date.now() - AIC_RECHECK_DAYS * 86400000).toISOString();
+  if (!qs.length) return { error: onlyKey ? 'That question is not on the list.' : qsOverride ? 'There are no competitor questions to check yet. Add at least one named competitor first.' : 'There are no questions to check yet. Upload a Search Console queries file first.' };
+  const cutoff = new Date(Date.now() - (recheckDays || AIC_RECHECK_DAYS) * 86400000).toISOString();
   const latest = {}; aicLatest(accountId).forEach(r => { latest[r.queryKey + '|' + r.providerKey] = r; });
   const jobs = [];
   qs.forEach(q => provs.forEach(p => { const l = latest[q.queryKey + '|' + p.key]; if (!onlyKey && l && l.ok === 1 && l.ranAt > cutoff) return; jobs.push({ q, p }); }));
@@ -31713,6 +31831,92 @@ function aicStartRun(accountId, account, actor, onlyKey){
     delete aicRunning[accountId];
   })();
   return { started: true, queued: jobs.length };
+}
+
+// ---- 2026-12-02: AI opportunity read. Which pages the AI assistants cite when a competitor appears in an answer and the client's site does not, grouped by source, with the team that would act on each. Built only from saved checks (no extra AI call). ----
+function aicSlug(t){ return String(t || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60); }
+function aicCompetitorQuestions(accountId, account){
+  const client = String(account && account.company || '').trim(); const comps = aicCompetitorList(accountId); const out = []; if (!client || !comps.length) return out;
+  const industry = String(account.industry || '').trim();
+  comps.slice(0, 4).forEach(c => out.push({ queryKey: 'cmp-vs-' + aicSlug(c.name), question: `${client} vs ${c.name}: which is better and why` }));
+  comps.slice(0, 3).forEach(c => out.push({ queryKey: 'cmp-alt-' + aicSlug(c.name), question: `What are the best alternatives to ${c.name}` }));
+  if (industry) out.push({ queryKey: 'cmp-best-' + aicSlug(industry), question: `Who are the best ${industry} companies` });
+  return out.slice(0, 8);
+}
+const AIC_REVIEW_HOSTS = /(^|\.)(tripadvisor\.[a-z.]+|cruisecritic\.com|trustpilot\.com|yelp\.com|reddit\.com|quora\.com|flyertalk\.com)$/;
+const AIC_SOCIAL_HOSTS = /(^|\.)(youtube\.com|facebook\.com|instagram\.com|tiktok\.com|x\.com|twitter\.com|linkedin\.com)$/;
+const AIC_REF_HOSTS = /(^|\.)(wikipedia\.org|wikitravel\.org|britannica\.com)$/;
+function aicSourceType(host, siteHost, comps){
+  if (!host) return { type: 'publisher' };
+  if (aicHostMatches(host, siteHost)) return { type: 'you' };
+  const c = comps.find(x => x.host && aicHostMatches(host, x.host)); if (c) return { type: 'competitor', competitor: c.name };
+  if (AIC_REVIEW_HOSTS.test(host)) return { type: 'review' };
+  if (AIC_SOCIAL_HOSTS.test(host)) return { type: 'social' };
+  if (AIC_REF_HOSTS.test(host)) return { type: 'reference' };
+  return { type: 'publisher' };
+}
+const AIC_TYPE_LABEL = { review: 'Review or community site', social: 'Social or video site', reference: 'Reference site', publisher: 'Publisher or other site', competitor: "Competitor's own site", you: 'Your site' };
+function aicActionFor(o){
+  if (o.type === 'review') return { owner: 'Reputation', text: `Be present on ${o.host}: a claimed profile and recent reviews or answers.` };
+  if (o.type === 'competitor') return { owner: 'Copywriting', text: `${o.competitor || 'A competitor'}'s own page answers these questions. Publish a clear answer page on your site.` };
+  if (o.type === 'social') return { owner: 'Copywriting', text: `Publish or earn content on ${o.host} that answers these questions.` };
+  if (o.type === 'reference') return { owner: 'PR', text: `Check that what ${o.host} says about you is accurate and sourced.` };
+  return { owner: 'PR', text: `Earn coverage on ${o.host}: a pitch, expert comment or story.` };
+}
+function aicOpportunity(accountId, account){
+  const provs = aicProviders(); const siteHost = aicSiteHost(account); const comps = aicCompetitorList(accountId);
+  const rows = aicLatest(accountId).filter(r => r.ok === 1 && r.competitorsJson != null);
+  const byQ = {};
+  rows.forEach(r => { (byQ[r.queryKey] = byQ[r.queryKey] || { question: r.question, rows: [] }).rows.push(r); });
+  const questions = [];
+  Object.keys(byQ).forEach(k => {
+    const q = byQ[k]; const comp = {}; const src = {}; let youCited = false, youNamed = false;
+    q.rows.forEach(r => {
+      if (r.siteCited === 1) youCited = true; else if (r.brandMentioned === 1) youNamed = true;
+      let list = []; try { list = JSON.parse(r.competitorsJson || '[]'); } catch (e){}
+      list.forEach(c => { const t = comp[c.name] = comp[c.name] || { name: c.name, cited: 0, named: 0 }; if (c.cited) t.cited++; else if (c.named) t.named++; });
+      let cited = []; try { cited = JSON.parse(r.citedJson || '[]'); } catch (e){}
+      cited.forEach(c => { if (!c || !c.url) return; if (!src[c.url]) { const h = repHost(c.url); const t = aicSourceType(h, siteHost, comps); src[c.url] = Object.assign({ url: c.url, host: h }, t); } });
+    });
+    const competitors = Object.values(comp).sort((a, b) => (b.cited + b.named) - (a.cited + a.named));
+    questions.push({ queryKey: k, question: q.question, answers: q.rows.length, youCited, youNamed, competitors, contested: competitors.length > 0, lost: competitors.length > 0 && !youCited, sources: Object.values(src) });
+  });
+  const lostQs = questions.filter(q => q.lost);
+  const byHost = {};
+  lostQs.forEach(q => { const seen = new Set(); q.sources.forEach(s => { if (s.type === 'you' || !s.host) return; const key = s.host; if (!byHost[key]) byHost[key] = { host: s.host, type: s.type, competitor: s.competitor || null, questions: new Set(), competitors: new Set(), urls: [] }; const o = byHost[key]; if (!seen.has(key)){ seen.add(key); o.questions.add(q.queryKey); q.competitors.forEach(c => o.competitors.add(c.name)); } if (o.urls.length < 3 && !o.urls.includes(s.url)) o.urls.push(s.url); }); });
+  const opportunities = Object.values(byHost).map(o => { const a = aicActionFor(o); return { host: o.host, type: o.type, typeLabel: AIC_TYPE_LABEL[o.type], questions: o.questions.size, competitors: [...o.competitors], urls: o.urls, owner: a.owner, action: a.text }; })
+    .sort((a, b) => b.questions - a.questions || a.host.localeCompare(b.host)).slice(0, 10);
+  const planned = aicCompetitorQuestions(accountId, account);
+  const last = rows.length ? rows.map(r => r.ranAt).sort().slice(-1)[0] : null;
+  return {
+    configured: provs.length > 0, providers: provs.map(p => p.label), competitors: comps.map(c => c.name), planned: planned.length, plannedChecks: planned.length * provs.length,
+    totals: { questions: questions.length, contested: questions.filter(q => q.contested).length, lost: lostQs.length, won: questions.filter(q => q.contested && q.youCited).length, answers: rows.length },
+    opportunities, lostQuestions: lostQs.slice(0, 12).map(q => ({ question: q.question, youNamed: q.youNamed, competitors: q.competitors, sources: q.sources.filter(s => s.type !== 'you').slice(0, 4).map(s => ({ host: s.host, url: s.url, typeLabel: AIC_TYPE_LABEL[s.type] })) })),
+    share: aicCompetitorShare(rows), lastRun: last, running: aicRunning[accountId] ? { done: aicRunning[accountId].done, total: aicRunning[accountId].total } : null,
+    thin: questions.length < 4 || rows.length < 8
+  };
+}
+let aicWeeklyTimer = null;
+function startAicWeekly(){
+  if (aicWeeklyTimer) return;
+  if (process.env.AIC_WEEKLY !== '1'){ console.log('[aic-weekly] off (set AIC_WEEKLY=1 to run competitor AI answer checks weekly)'); return; }
+  const tick = async () => {
+    try {
+      if (!aicProviders().length) return;
+      const accts = db.prepare('SELECT DISTINCT accountId FROM competitor_profiles').all().map(r => aliasVal(r, 'accountId')).filter(Boolean);
+      let ran = 0;
+      for (const accountId of accts){
+        if (ran >= 2) break; if (aicRunning[accountId]) continue;
+        const last = db.prepare("SELECT MAX(ranAt) AS t FROM ai_citation_checks WHERE accountId = ? AND triggeredBy = 'weekly'").get(accountId); const lt = last && aliasVal(last, 't') ? new Date(aliasVal(last, 't')).getTime() : 0;
+        if (lt && Date.now() - lt < 6.5 * 86400000) continue;
+        const account = db.prepare('SELECT * FROM accounts WHERE accountId = ?').get(accountId); if (!account) continue;
+        const qs = aicCompetitorQuestions(accountId, account); if (!qs.length) continue;
+        const r = aicStartRun(accountId, account, 'weekly', null, qs, 6); if (r && r.started) ran++;
+      }
+    } catch (e){ console.error('[aic-weekly]', e && e.message); }
+  };
+  setTimeout(tick, 480 * 1000);
+  aicWeeklyTimer = setInterval(tick, 6 * 60 * 60 * 1000);
 }
 function gscQTitleServer(q){ const t = String(q || '').trim(); return t.charAt(0).toUpperCase() + t.slice(1) + (t.endsWith('?') ? '' : '?'); }
 
@@ -36904,7 +37108,7 @@ async function handleRequestInner(req, res) {
         dbReachable, dbMs, ...(dbError ? { dbError } : {}),
         queues: { claude: aiQueues.anthropic.snapshot(), openai: aiQueues.openai.snapshot(), xai: aiQueues.xai.snapshot(), gemini: aiQueues.gemini.snapshot(), voice: voiceQueue.snapshot() },
         dbHost: (() => { try { return process.env.DATABASE_URL ? new URL(process.env.DATABASE_URL).hostname : null; } catch (e){ return 'unparseable DATABASE_URL'; } })(),
-        buildStamp: '2026-12-02-aic-competitors-1', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
+        buildStamp: '2026-12-04-upload-hardening-1', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
         interviewWeeklyCap: INTERVIEW_WEEKLY_CAP,
         xaiPrModel: (process.env.XAI_PR_MODEL || '').trim() || null,
         // 2026-09-27 — which vendor integrations this running instance has
@@ -39082,13 +39286,14 @@ async function handleRequestInner(req, res) {
       const session = isStaffCaller ? null : authenticate(req);
       const now = new Date().toISOString();
       const source = (typeof body.source === 'string' && body.source.trim()) ? body.source.trim() : (isStaffCaller ? 'account_management_upload' : 'manual');
-      const upsert = db.prepare(`INSERT INTO account_kpi_metrics (id, accountId, metricKey, label, fmt, period, value, yoyLabel, source, createdAt, updatedAt, updatedByMemberId) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
-        ON CONFLICT(accountId, metricKey, period) DO UPDATE SET label = excluded.label, fmt = excluded.fmt, value = excluded.value, yoyLabel = excluded.yoyLabel, source = excluded.source, updatedAt = excluded.updatedAt, updatedByMemberId = excluded.updatedByMemberId`);
-      metrics.forEach(m => {
-        upsert.run(generateId('AKM'), accountId, m.metricKey.trim(), m.label.trim(), m.fmt, m.period, (m.value === undefined ? null : m.value), (typeof m.yoyLabel === 'string' && m.yoyLabel.trim()) ? m.yoyLabel.trim() : null, source, now, now, session ? (session.memberId || null) : null);
-      });
+      const kpiSql = `INSERT INTO account_kpi_metrics (id, accountId, metricKey, label, fmt, period, value, yoyLabel, source, createdAt, updatedAt, updatedByMemberId) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
+        ON CONFLICT(accountId, metricKey, period) DO UPDATE SET label = excluded.label, fmt = excluded.fmt, value = excluded.value, yoyLabel = excluded.yoyLabel, source = excluded.source, updatedAt = excluded.updatedAt, updatedByMemberId = excluded.updatedByMemberId`;
+      // 2026-12-04: one transaction and a read-back receipt (was one write per row with no check).
+      const kpiStmts = metrics.map(m => ({ sql: kpiSql, params: [generateId('AKM'), accountId, m.metricKey.trim(), m.label.trim(), m.fmt, m.period, (m.value === undefined ? null : m.value), (typeof m.yoyLabel === 'string' && m.yoyLabel.trim()) ? m.yoyLabel.trim() : null, source, now, now, session ? (session.memberId || null) : null] }));
+      const kpiOut = savedAndVerified(accountId, 'kpi_metrics', body.fileName, 'account_kpi_metrics', ['metricKey', 'period'], ['value'], metrics.map(m => ({ metricKey: m.metricKey.trim(), period: m.period, value: m.value })), kpiStmts, now);
+      if (kpiOut.error) return sendJson(res, 500, { error: kpiOut.error });
       logAccountDataAccess({ accountId, resource: 'account_kpi_metrics', action: 'write', actorType: isStaffCaller ? 'admin' : 'member', actorId: session ? (session.memberId || null) : null, actorAccountId: session ? session.accountId : accountId, recordCount: metrics.length, requestPath: req.url, detail: { source } });
-      return sendJson(res, 200, { saved: metrics.length, source });
+      return sendJson(res, 200, { saved: metrics.length, source, receipt: kpiOut.receipt });
     }
 
     // GET /api/accounts/:id/voice-decisions — 2026-09-12, AI Brain
@@ -43018,6 +43223,18 @@ Submit your response via the campaign_intake_turn tool.`;
       return sendJson(res, 200, { type, count: rows.length, rows: rows.map(r => ({ ...r, rawPayload: r.rawPayload ? JSON.parse(r.rawPayload) : null })) });
     }
 
+    // GET /api/admin/upload-health — the last reconciliation and self-test results. POST /api/admin/upload-selftest — run both now. (2026-12-04)
+    if (parts.length === 3 && parts[0] === 'api' && parts[1] === 'admin' && (parts[2] === 'upload-health' || parts[2] === 'upload-selftest')){
+      if (!adminTokenOk(req)) return sendJson(res, 401, { error: 'admin token required' });
+      if (req.method === 'POST' && parts[2] === 'upload-selftest'){
+        const rec = reconcileUploads(); const st = await runUploadSelfTest();
+        return sendJson(res, 200, { reconcile: rec, selfTest: st });
+      }
+      if (req.method === 'GET' && parts[2] === 'upload-health'){
+        const last = k => { const r = db.prepare('SELECT * FROM upload_checks WHERE kind = ? ORDER BY "checkedAt" DESC LIMIT 1').get(k); return r ? { checkedAt: aliasVal(r, 'checkedAt'), ok: !!r.ok, detail: JSON.parse(r.detail || 'null') } : null; };
+        return sendJson(res, 200, { reconcile: last('reconcile'), selfTest: last('selftest') });
+      }
+    }
     // GET /api/cron/sync-snowflake — 2026-09-13, the Vercel Cron target
     // for the nightly Snowflake sync (see vercel.json's `crons` entry).
     // Same fail-closed CRON_SECRET pattern as GET /api/cron/refresh-
@@ -54555,9 +54772,9 @@ Write 1-3 concrete, specific observations as a single short paragraph (this is a
         }
         stmts.push({ sql: 'INSERT INTO account_website_users_monthly (accountId, year, month, region, users, updatedAt) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(accountId, year, month, region) DO UPDATE SET users = excluded.users, updatedAt = excluded.updatedAt', params: [accountId, year, month, region, users, now] });
       }
-      try { db.batch(stmts, 60000); }
-      catch (e){ console.error('[website-users-monthly] save failed, nothing changed:', e.message); return sendJson(res, 500, { error: `Not saved: ${e.message}. Your existing numbers are unchanged.` }); }
-      return sendJson(res, 200, { accountId, year, saved: rowsIn.length, updatedAt: now });
+      const wuOut = savedAndVerified(accountId, 'website_users_monthly', body.fileName, 'account_website_users_monthly', ['year', 'month', 'region'], ['users'], rowsIn.map(r => ({ year, month: parseInt(r.month, 10), region: String(r.region || '').trim(), users: r.users })), stmts, now);
+      if (wuOut.error) return sendJson(res, 500, { error: wuOut.error });
+      return sendJson(res, 200, { accountId, year, saved: rowsIn.length, updatedAt: now, receipt: wuOut.receipt });
     }
 
     // GET /api/accounts/:id/marketable-sizes — first-party DM/EM Marketable
@@ -54594,17 +54811,19 @@ Write 1-3 concrete, specific observations as a single short paragraph (this is a
         if (!(Number.isFinite(n) && n >= 0 && Number.isInteger(n))) throw new Error(`${label} must be a non-negative whole number or blank`);
         return n;
       };
+      const msStmts = [], msRows = [];
       for (const row of rowsIn){
         const generationKey = String(row.generationKey || '').trim();
         if (!MARKETABLE_SIZE_AUDIENCE_LABELS[generationKey]) return sendJson(res, 400, { error: `unknown generationKey: ${row.generationKey}` });
         let dm, em;
         try { dm = numOrNull(row.dmMarketable, 'dmMarketable'); em = numOrNull(row.emMarketable, 'emMarketable'); }
         catch (e){ return sendJson(res, 400, { error: e.message }); }
-        const existing = db.prepare('SELECT 1 FROM account_marketable_sizes WHERE accountId = ? AND "generationKey" = ?').get(accountId, generationKey);
-        if (existing) db.prepare('UPDATE account_marketable_sizes SET "dmMarketable" = ?, "emMarketable" = ?, updatedAt = ? WHERE accountId = ? AND "generationKey" = ?').run(dm, em, now, accountId, generationKey);
-        else db.prepare('INSERT INTO account_marketable_sizes (accountId, "generationKey", "dmMarketable", "emMarketable", updatedAt) VALUES (?, ?, ?, ?, ?)').run(accountId, generationKey, dm, em, now);
+        msStmts.push({ sql: 'INSERT INTO account_marketable_sizes (accountId, "generationKey", "dmMarketable", "emMarketable", updatedAt) VALUES (?, ?, ?, ?, ?) ON CONFLICT(accountId, "generationKey") DO UPDATE SET "dmMarketable" = excluded."dmMarketable", "emMarketable" = excluded."emMarketable", updatedAt = excluded.updatedAt', params: [accountId, generationKey, dm, em, now] });
+        msRows.push({ generationKey, dmMarketable: dm, emMarketable: em });
       }
-      return sendJson(res, 200, { accountId, saved: rowsIn.length, updatedAt: now });
+      const msOut = savedAndVerified(accountId, 'marketable_sizes', body.fileName, 'account_marketable_sizes', ['generationKey'], ['dmMarketable', 'emMarketable'], msRows, msStmts, now);
+      if (msOut.error) return sendJson(res, 500, { error: msOut.error });
+      return sendJson(res, 200, { accountId, saved: rowsIn.length, updatedAt: now, receipt: msOut.receipt });
     }
 
     // GET /api/accounts/:id/dm-cost-per-piece — first-party Direct Mail
@@ -54633,6 +54852,7 @@ Write 1-3 concrete, specific observations as a single short paragraph (this is a
       const rowsIn = Array.isArray(body.rows) ? body.rows : [];
       if (!rowsIn.length) return sendJson(res, 400, { error: 'rows is required' });
       const now = new Date().toISOString();
+      const dmStmts = [], dmRows = [];
       for (const row of rowsIn){
         const channel = String(row.channel || '').trim();
         if (!ACCOUNT_DM_CHANNELS.includes(channel)) return sendJson(res, 400, { error: `unknown channel: ${row.channel}` });
@@ -54642,11 +54862,12 @@ Write 1-3 concrete, specific observations as a single short paragraph (this is a
           if (!(Number.isFinite(n) && n >= 0)) return sendJson(res, 400, { error: 'costPerPiece must be a non-negative number or blank' });
           cost = n;
         }
-        const existing = db.prepare('SELECT 1 FROM account_dm_cost_per_piece WHERE accountId = ? AND channel = ?').get(accountId, channel);
-        if (existing) db.prepare('UPDATE account_dm_cost_per_piece SET "costPerPiece" = ?, updatedAt = ? WHERE accountId = ? AND channel = ?').run(cost, now, accountId, channel);
-        else db.prepare('INSERT INTO account_dm_cost_per_piece (accountId, channel, "costPerPiece", updatedAt) VALUES (?, ?, ?, ?)').run(accountId, channel, cost, now);
+        dmStmts.push({ sql: 'INSERT INTO account_dm_cost_per_piece (accountId, channel, "costPerPiece", updatedAt) VALUES (?, ?, ?, ?) ON CONFLICT(accountId, channel) DO UPDATE SET "costPerPiece" = excluded."costPerPiece", updatedAt = excluded.updatedAt', params: [accountId, channel, cost, now] });
+        dmRows.push({ channel, costPerPiece: cost });
       }
-      return sendJson(res, 200, { accountId, saved: rowsIn.length, updatedAt: now });
+      const dmOut = savedAndVerified(accountId, 'dm_cost_per_piece', body.fileName, 'account_dm_cost_per_piece', ['channel'], ['costPerPiece'], dmRows, dmStmts, now);
+      if (dmOut.error) return sendJson(res, 500, { error: dmOut.error });
+      return sendJson(res, 200, { accountId, saved: rowsIn.length, updatedAt: now, receipt: dmOut.receipt });
     }
 
     // GET /api/accounts/:id/dm-format-cost — Direct Mail cost-per-piece by
@@ -54849,6 +55070,7 @@ Write 1-3 concrete, specific observations as a single short paragraph (this is a
       const rowsIn = Array.isArray(body.rows) ? body.rows : [];
       if (!rowsIn.length) return sendJson(res, 400, { error: 'rows is required' });
       const now = new Date().toISOString();
+      const mgStmts = [], mgRows = [];
       for (const row of rowsIn){
         const publication = String(row.publication || '').trim();
         const adFormat = String(row.adFormat || '').trim();
@@ -54859,11 +55081,12 @@ Write 1-3 concrete, specific observations as a single short paragraph (this is a
           if (!(Number.isFinite(n) && n >= 0)) return sendJson(res, 400, { error: 'costPerInsertion must be a non-negative number or blank' });
           cost = n;
         }
-        const existing = db.prepare('SELECT 1 FROM account_magazine_cost WHERE accountId = ? AND publication = ? AND "adFormat" = ?').get(accountId, publication, adFormat);
-        if (existing) db.prepare('UPDATE account_magazine_cost SET "costPerInsertion" = ?, updatedAt = ? WHERE accountId = ? AND publication = ? AND "adFormat" = ?').run(cost, now, accountId, publication, adFormat);
-        else db.prepare('INSERT INTO account_magazine_cost (accountId, publication, "adFormat", "costPerInsertion", updatedAt) VALUES (?, ?, ?, ?, ?)').run(accountId, publication, adFormat, cost, now);
+        mgStmts.push({ sql: 'INSERT INTO account_magazine_cost (accountId, publication, "adFormat", "costPerInsertion", updatedAt) VALUES (?, ?, ?, ?, ?) ON CONFLICT(accountId, publication, "adFormat") DO UPDATE SET "costPerInsertion" = excluded."costPerInsertion", updatedAt = excluded.updatedAt', params: [accountId, publication, adFormat, cost, now] });
+        mgRows.push({ publication, adFormat, costPerInsertion: cost });
       }
-      return sendJson(res, 200, { accountId, saved: rowsIn.length, updatedAt: now });
+      const mgOut = savedAndVerified(accountId, 'magazine_cost', body.fileName, 'account_magazine_cost', ['publication', 'adFormat'], ['costPerInsertion'], mgRows, mgStmts, now);
+      if (mgOut.error) return sendJson(res, 500, { error: mgOut.error });
+      return sendJson(res, 200, { accountId, saved: rowsIn.length, updatedAt: now, receipt: mgOut.receipt });
     }
 
 
@@ -55361,6 +55584,22 @@ Write 1-3 concrete, specific observations as a single short paragraph (this is a
       return sendJson(res, 200, { accountId, batchId: bid, restored: retiredN, months: per.length, rollup });
     }
 
+    // GET  /api/accounts/:id/ai-opportunity       — where competitors are cited in AI answers and the client is not, by source, with the team that would act
+    // POST /api/accounts/:id/ai-opportunity/run  — ask each connected AI assistant the competitor questions now
+    if (parts[0] === 'api' && parts[1] === 'accounts' && parts[3] === 'ai-opportunity' && parts.length <= 5){
+      const accountId = decodeURIComponent(parts[2]);
+      if (!requireAccount(req, res, accountId)) return;
+      const account = db.prepare('SELECT * FROM accounts WHERE accountId = ?').get(accountId);
+      if (!account) return sendJson(res, 404, { error: 'account not found' });
+      if (req.method === 'GET' && parts.length === 4) return sendJson(res, 200, aicOpportunity(accountId, account));
+      if (req.method === 'POST' && parts[4] === 'run'){
+        const qs = aicCompetitorQuestions(accountId, account);
+        const r = aicStartRun(accountId, account, 'user', null, qs, 1);
+        if (r.error) return sendJson(res, 400, { error: r.error });
+        return sendJson(res, 200, r);
+      }
+      return sendJson(res, 404, { error: 'not found' });
+    }
     // GET  /api/accounts/:id/competitor-gaps       — the saved across-all-competitors read
     // POST /api/accounts/:id/competitor-gaps       — build (or rebuild) it from the saved briefs, prices and events
     if (parts[0] === 'api' && parts[1] === 'accounts' && parts[3] === 'competitor-gaps' && parts.length === 4){
@@ -55755,13 +55994,17 @@ Write 1-3 concrete, specific observations as a single short paragraph (this is a
         if (Number.isNaN(transactions) || Number.isNaN(revenue)) return sendJson(res, 400, { error: `${productGroup || '(all)'} ${year}-${month}: transactions / revenue must be non-negative numbers or blank` });
         clean.push({ year, month, productGroup, transactions, revenue });
       }
-      // Optional "replace these months": clears typed-in rows for those months first. Rows calculated from the booking file are left alone (the upsert below still updates a matching one).
-      (Array.isArray(body.replacePeriods) ? body.replacePeriods : []).forEach(rp => { const ry = parseInt(rp.year, 10), rm = parseInt(rp.month, 10); if (ry >= 2000 && rm >= 1 && rm <= 12){ try { db.prepare("DELETE FROM account_transactions_monthly WHERE accountId = ? AND year = ? AND month = ? AND (source IS NULL OR source <> 'guest_bookings')").run(accountId, ry, rm); } catch (e){ console.warn('transactions replace failed', e.message); } } });
-      const upsert = db.prepare(`INSERT INTO account_transactions_monthly (accountId, year, month, "productGroup", transactions, revenue, updatedAt)
+      // Optional "replace these months": clears typed-in rows for those months first. Rows calculated from the booking file are left alone.
+      // 2026-12-04: the clear and every upsert now run as ONE transaction with a read-back receipt; a failure leaves the live rows untouched (was row by row, errors swallowed).
+      const stmts = [];
+      (Array.isArray(body.replacePeriods) ? body.replacePeriods : []).forEach(rp => { const ry = parseInt(rp.year, 10), rm = parseInt(rp.month, 10); if (ry >= 2000 && rm >= 1 && rm <= 12) stmts.push({ sql: "DELETE FROM account_transactions_monthly WHERE accountId = ? AND year = ? AND month = ? AND (source IS NULL OR source <> 'guest_bookings')", params: [accountId, ry, rm] }); });
+      const upsertSql = `INSERT INTO account_transactions_monthly (accountId, year, month, "productGroup", transactions, revenue, updatedAt)
         VALUES (?, ?, ?, ?, ?, ?, ?)
-        ON CONFLICT(accountId, year, month, "productGroup") DO UPDATE SET transactions = excluded.transactions, revenue = excluded.revenue, updatedAt = excluded.updatedAt`);
-      clean.forEach(r => upsert.run(accountId, r.year, r.month, r.productGroup, r.transactions, r.revenue, now));
-      return sendJson(res, 200, { accountId, saved: clean.length, updatedAt: now });
+        ON CONFLICT(accountId, year, month, "productGroup") DO UPDATE SET transactions = excluded.transactions, revenue = excluded.revenue, updatedAt = excluded.updatedAt`;
+      clean.forEach(r => stmts.push({ sql: upsertSql, params: [accountId, r.year, r.month, r.productGroup, r.transactions, r.revenue, now] }));
+      const out = savedAndVerified(accountId, 'transactions_monthly', body.fileName, 'account_transactions_monthly', ['year', 'month', 'productGroup'], ['transactions', 'revenue'], clean, stmts, now);
+      if (out.error) return sendJson(res, 500, { error: out.error });
+      return sendJson(res, 200, { accountId, saved: clean.length, updatedAt: now, receipt: out.receipt });
     }
     // DELETE /api/accounts/:id/transactions-monthly?year=&month=[&productGroup=]
     if (req.method === 'DELETE' && parts.length === 4 && parts[0] === 'api' && parts[1] === 'accounts' && parts[3] === 'transactions-monthly'){
@@ -56270,9 +56513,9 @@ Write 1-3 concrete, specific observations as a single short paragraph (this is a
         }
         stmts.push({ sql: planSql, params: [accountId, year, kind, label, ...ANNUAL_PLAN_NUMERIC_FIELDS.map(f => vals[f]), notes, detailsJson, now] });
       }
-      try { db.batch(stmts, 60000); }
-      catch (e){ console.error('[annual-plan] save failed, nothing changed:', e.message); return sendJson(res, 500, { error: `Not saved: ${e.message}. Your existing plan is unchanged.` }); }
-      return sendJson(res, 200, { accountId, saved: rowsIn.length, updatedAt: now });
+      const apOut = savedAndVerified(accountId, 'annual_plan', body.fileName, 'account_annual_plan', ['year', 'kind'], ANNUAL_PLAN_NUMERIC_FIELDS, rowsIn.map(r => Object.assign({ year: parseInt(r.year, 10), kind: String(r.kind || '').trim() }, ANNUAL_PLAN_NUMERIC_FIELDS.reduce((o, f) => { o[f] = (r[f] === '' || r[f] == null) ? 0 : r[f]; return o; }, {}))), stmts, now);
+      if (apOut.error) return sendJson(res, 500, { error: apOut.error });
+      return sendJson(res, 200, { accountId, saved: rowsIn.length, updatedAt: now, receipt: apOut.receipt });
     }
 
     // GET /api/accounts/:id/marketing-budget-uploads — history, most recent
@@ -58089,7 +58332,7 @@ if (require.main === module) {
   server.listen(PORT, () => { console.log(`CXMedia.AI demo backend listening on http://localhost:${PORT}`); setTimeout(enforceRlsEverywhere, 20000); setInterval(enforceRlsEverywhere, 10 * 60 * 1000); });
   setTimeout(enforceRlsOnPublicTables, 5000);
   try { startModelWatch(); } catch (e){ console.error('[model-watch] could not start:', e && e.message); }
-  try { startWebsiteMonitor(); startPriceQuarterly(); startCompetitorEventsWatch(); } catch (e){ console.error('[website-monitor] could not start:', e && e.message); }
+  try { startWebsiteMonitor(); startPriceQuarterly(); startCompetitorEventsWatch(); startAicWeekly(); startUploadChecks(); } catch (e){ console.error('[website-monitor] could not start:', e && e.message); }
   // One-time cleanup: earlier builds saved templated "Claude reasoning from
   // known category patterns" trends text and templated competitor notes into
   // account records. Those must never display, so blank them (idempotent).
