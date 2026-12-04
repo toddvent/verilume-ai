@@ -98,7 +98,7 @@ const path = require('path');
 // any DATABASE_URL question. If a request's logs don't show this exact
 // line, the crash-fix deploy hasn't actually taken effect yet, no matter
 // what the deploy dashboard says.
-console.log('[server.js] BUILD MARKER: 2026-12-01-illum-pdf-1 (also check GET /api/health -> buildStamp)');
+console.log('[server.js] BUILD MARKER: 2026-12-04-battle-partners-1 (also check GET /api/health -> buildStamp)');
 const crypto = require('crypto');
 const fs = require('fs');
 const { spawn } = require('child_process');
@@ -2879,6 +2879,168 @@ function commitMonthlyUpload(accountId, kind, fileName, stmts, fileMap, readBack
   try { db.prepare('INSERT INTO upload_receipts (id, accountId, kind, "batchId", "fileName", "createdAt", "fileJson", "dbJson", matched, note) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').run(id, accountId, kind, null, fileName || null, now, JSON.stringify(fileSide), JSON.stringify(dbSide), matched, note); }
   catch (e){ console.warn(`[${kind}] could not store the receipt:`, e.message); }
   return { receipt: { id, kind, batchId: null, fileName: fileName || null, createdAt: now, file: fileSide, database: dbSide, matched, note } };
+}
+// ---- savedAndVerified (2026-12-04): one all-or-nothing save with a read-back receipt for the smaller uploaders.
+// rows: plain objects carrying the key and measure columns as they were sent. stmts: every delete and upsert, run as ONE transaction.
+// Reads the table back after the commit and compares count and the sum of each measure over the same keys. Any failure leaves live data untouched.
+function savedAndVerified(accountId, kind, fileName, table, keyCols, measureCols, rows, stmts, now){
+  const num = v => { const x = Number(v); return Number.isFinite(x) ? x : 0; };
+  const keyOf = o => keyCols.map(k => String(o[k] == null ? '' : o[k]).trim()).join('|');
+  const fileMap = new Map();
+  rows.forEach(r => { const m = {}; measureCols.forEach(c => { m[c] = num(r[c]); }); fileMap.set(keyOf(r), m); });
+  const readBack = () => {
+    const cols = keyCols.concat(measureCols).map(c => '"' + c + '"').join(', ');
+    const out = new Map();
+    db.prepare(`SELECT ${cols} FROM ${table} WHERE accountId = ?`).all(accountId).forEach(r => {
+      const m = {}; measureCols.forEach(c => { m[c] = num(r[c]); });
+      out.set(keyOf(r), m);
+    });
+    return out;
+  };
+  return commitMonthlyUpload(accountId, kind, fileName, stmts, fileMap, readBack, measureCols.map(c => ({ key: c, label: c })), 0, now);
+}
+// ---- Upload self-test and nightly reconciliation (2026-12-04)
+// The self-test sends a small real upload to each hardened uploader's own route, on a throwaway account (CXM-SELFTEST, never a client),
+// and confirms the receipt says match AND an independent count of the table agrees. The reconciliation re-counts every client's customer
+// transaction file against the last receipt so drift is caught before a client sees it. Results land in upload_checks and /api/admin/upload-health.
+db.exec(`
+  CREATE TABLE IF NOT EXISTS upload_checks (
+    id TEXT PRIMARY KEY,
+    kind TEXT NOT NULL,
+    "checkedAt" TEXT NOT NULL,
+    ok INTEGER,
+    detail TEXT
+  );
+`);
+// ---- Partnership opportunities for Verilume itself (2026-12-04): staff-only pipeline in the Team Console (Partnerships tab).
+db.exec(`
+  CREATE TABLE IF NOT EXISTS partnership_opportunities (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    status TEXT NOT NULL,
+    fit TEXT,
+    pitch TEXT,
+    owner TEXT,
+    "nextStep" TEXT,
+    "nextStepDate" TEXT,
+    notes TEXT,
+    "sourceUrl" TEXT,
+    "battleLink" TEXT,
+    "createdAt" TEXT NOT NULL,
+    "updatedAt" TEXT NOT NULL
+  );
+`);
+const PARTNER_KINDS = ['complementary', 'marketplace', 'agency'];
+const PARTNER_STATUSES = ['idea', 'researching', 'conversation', 'pilot', 'live', 'parked'];
+function partnershipSeedIfEmpty(){
+  try {
+    const n = db.prepare('SELECT COUNT(*) AS n FROM partnership_opportunities').get();
+    if (Number(aliasVal(n, 'n')) > 0) return;
+    const now = new Date().toISOString();
+    const ins = db.prepare('INSERT INTO partnership_opportunities (id, name, kind, status, fit, pitch, owner, "nextStep", "nextStepDate", notes, "sourceUrl", "battleLink", "createdAt", "updatedAt") VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)');
+    ins.run(generateId('PRT'), 'Nexus AI', 'complementary', 'researching',
+      'Nexus optimizes bids and audiences inside its advertising platform for media buyers and owners. Verilume plans, drafts, forecasts and measures above it for the CMO and marketing team.',
+      'Verilume sets the budget and mix, Nexus buys inside it, and Verilume reads the results across channels to recommend the next move. Delivery results reach Verilume by file upload or an existing partner integration; there is no direct connection today.',
+      'Todd', 'Get Nexus pricing from a contact who uses it at an agency', null,
+      'Nexus is ahead on full automation for clients ready for it. Verilume has no existing clients to bring to a partnership yet, so Nexus could also build this itself. Nexus does not publish pricing (request access).',
+      'https://nexus-clouds.com/nexus-ai', 'Nexus AI', now, now);
+    ins.run(generateId('PRT'), 'Nexus marketplace listing', 'marketplace', 'idea',
+      'A way for Nexus clients to add Verilume planning and measurement without leaving their buying platform.',
+      'Offer the Verilume comparison to Nexus clients and explore a listing or referral arrangement.',
+      'Todd', 'Decide whether to approach Nexus before there are client results to show', null,
+      'Not started. No contact with Nexus yet.', null, 'Nexus AI', now, now);
+    ins.run(generateId('PRT'), 'Agency that uses Nexus (contact of Todd)', 'agency', 'idea',
+      'An agency already running programmatic on Nexus is the closest real user of the comparison and can say how the two would fit.',
+      'Share the Verilume and Nexus comparison and ask what they would want above the buying platform.',
+      'Todd', 'Ask the contact for Nexus pricing and what they like or miss', null,
+      'The contact was curious how Verilume is different.', null, 'Nexus AI', now, now);
+  } catch (e){ console.error('[partnerships] seed failed:', e.message); }
+}
+const SELFTEST_ACCOUNT = 'CXM-SELFTEST';
+function recordUploadCheck(kind, ok, detail){
+  try { db.prepare('INSERT INTO upload_checks (id, kind, "checkedAt", ok, detail) VALUES (?, ?, ?, ?, ?)').run(generateId('UCK'), kind, new Date().toISOString(), ok ? 1 : 0, JSON.stringify(detail).slice(0, 60000)); }
+  catch (e){ console.error('[upload-check] could not record:', e.message); }
+}
+async function runUploadSelfTest(){
+  const started = new Date().toISOString();
+  const results = [];
+  const port = process.env.PORT || 8787;
+  const token = 'selftest_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 10);
+  const tables = ['account_transactions_monthly', 'account_kpi_metrics', 'account_website_users_monthly', 'account_annual_plan', 'account_marketable_sizes', 'account_dm_cost_per_piece', 'account_magazine_cost'];
+  const cleanup = () => {
+    tables.forEach(t => { try { db.prepare(`DELETE FROM ${t} WHERE accountId = ?`).run(SELFTEST_ACCOUNT); } catch (e){ /* table cleanup is best effort */ } });
+    try { db.prepare('DELETE FROM upload_receipts WHERE accountId = ?').run(SELFTEST_ACCOUNT); } catch (e){}
+    try { db.prepare('DELETE FROM sessions WHERE token = ?').run(token); } catch (e){}
+  };
+  try {
+    if (typeof fetch !== 'function') throw new Error('this server has no fetch');
+    if (!db.prepare('SELECT 1 FROM accounts WHERE accountId = ?').get(SELFTEST_ACCOUNT)) db.prepare('INSERT INTO accounts (accountId, company, createdAt) VALUES (?, ?, ?)').run(SELFTEST_ACCOUNT, 'Upload self-test (not a client)', started);
+    db.prepare('INSERT INTO sessions (token, accountId, memberId, createdAt, expiresAt) VALUES (?,?,?,?,?)').run(token, SELFTEST_ACCOUNT, null, started, new Date(Date.now() + 10 * 60 * 1000).toISOString());
+  } catch (e){
+    const out = { ok: false, startedAt: started, setupError: e.message, results };
+    recordUploadCheck('selftest', false, out); return out;
+  }
+  const msKey = Object.keys(MARKETABLE_SIZE_AUDIENCE_LABELS)[0];
+  const cases = [
+    { name: 'Monthly transactions', route: 'transactions-monthly', table: 'account_transactions_monthly', expect: 2, body: { fileName: 'selftest.csv', rows: [{ year: 2026, month: 1, productGroup: 'A', transactions: 10, revenue: 1000.5 }, { year: 2026, month: 2, productGroup: 'A', transactions: 12, revenue: 1200 }] } },
+    { name: 'Monthly KPI entries', route: 'kpi-metrics', table: 'account_kpi_metrics', expect: 2, body: { fileName: 'selftest.csv', metrics: [{ metricKey: 'selftest_kpi', label: 'Self-test', fmt: 'num', period: '2026-01', value: 5 }, { metricKey: 'selftest_kpi', label: 'Self-test', fmt: 'num', period: '2026-02', value: 7 }] } },
+    { name: 'Website users by region', route: 'website-users-monthly', table: 'account_website_users_monthly', expect: 2, body: { fileName: 'selftest.csv', year: 2026, rows: [{ month: 1, region: 'US', users: 100 }, { month: 1, region: 'CAN', users: 20 }] } },
+    { name: 'Annual plan and targets', route: 'annual-plan', table: 'account_annual_plan', expect: 2, body: { fileName: 'selftest.csv', rows: [{ year: 2026, kind: 'baseline', bookings: 10, grossRevenue: 1000 }, { year: 2026, kind: 'target', bookings: 12, grossRevenue: 1200 }] } },
+    { name: 'Marketable audience sizes', route: 'marketable-sizes', table: 'account_marketable_sizes', expect: 1, body: { fileName: 'selftest.csv', rows: [{ generationKey: msKey, dmMarketable: 1000, emMarketable: 2000 }] } },
+    { name: 'Direct mail cost per piece', route: 'dm-cost-per-piece', table: 'account_dm_cost_per_piece', expect: 1, body: { fileName: 'selftest.csv', rows: [{ channel: ACCOUNT_DM_CHANNELS[0], costPerPiece: 0.55 }] } },
+    { name: 'Magazine cost', route: 'magazine-cost', table: 'account_magazine_cost', expect: 1, body: { fileName: 'selftest.csv', rows: [{ publication: 'Selftest Mag', adFormat: 'Full Page', costPerInsertion: 9000 }] } }
+  ];
+  for (const c of cases){
+    const r = { name: c.name, ok: false };
+    try {
+      const resp = await fetch(`http://127.0.0.1:${port}/api/accounts/${SELFTEST_ACCOUNT}/${c.route}`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` }, body: JSON.stringify(c.body) });
+      const j = await resp.json().catch(() => ({}));
+      r.status = resp.status;
+      const n = db.prepare(`SELECT COUNT(*) AS n FROM ${c.table} WHERE accountId = ?`).get(SELFTEST_ACCOUNT);
+      r.rowsInDatabase = Number(aliasVal(n, 'n')) || 0; r.rowsExpected = c.expect;
+      r.receiptMatched = j && j.receipt ? j.receipt.matched === 1 : null;
+      r.note = j && j.receipt ? j.receipt.note : (j && j.error) || null;
+      r.ok = resp.status === 200 && r.receiptMatched === true && r.rowsInDatabase === c.expect;
+    } catch (e){ r.error = e.message; }
+    results.push(r);
+  }
+  cleanup();
+  const out = { ok: results.every(x => x.ok), startedAt: started, finishedAt: new Date().toISOString(), results,
+    notCovered: ['customer transaction file', 'leads', 'call counts', 'digital performance', 'website engagement', 'GA4 sources and search', 'customer files', 'Snowflake and partner syncs'] };
+  recordUploadCheck('selftest', out.ok, out);
+  if (!out.ok) console.error('[upload-selftest] FAILED:', JSON.stringify(results.filter(x => !x.ok)));
+  return out;
+}
+function reconcileUploads(){
+  const found = []; let checked = 0;
+  let accts = [];
+  try { accts = db.prepare('SELECT DISTINCT accountId FROM account_guest_bookings').all().map(r => aliasVal(r, 'accountId')); } catch (e){ found.push({ accountId: null, problem: 'could not list accounts: ' + e.message }); }
+  accts.forEach(accountId => {
+    if (!accountId || accountId === SELFTEST_ACCOUNT) return;
+    checked++;
+    try {
+      const live = db.prepare('SELECT COUNT(*) AS n, SUM("grossRevenue") AS g FROM account_guest_bookings WHERE accountId = ?').get(accountId);
+      const liveRows = Number(aliasVal(live, 'n')) || 0, liveGross = Number(aliasVal(live, 'g')) || 0;
+      const rc = db.prepare("SELECT * FROM upload_receipts WHERE accountId = ? AND kind = 'guest_bookings' ORDER BY \"createdAt\" DESC LIMIT 1").get(accountId);
+      if (!rc){ found.push({ accountId, problem: 'transaction rows exist but no upload receipt', liveRows }); return; }
+      const dbSide = JSON.parse(aliasVal(rc, 'dbJson') || '{}');
+      // A later upload that covered only some months leaves older months in place, so live can exceed the last receipt but never fall below it.
+      if (liveRows < (Number(dbSide.rows) || 0)) found.push({ accountId, problem: 'rows have gone missing since the last upload', receiptRows: dbSide.rows, liveRows });
+      if (liveGross + 1 < (Number(dbSide.gross) || 0)) found.push({ accountId, problem: 'revenue is lower than the last upload receipt', receiptGross: dbSide.gross, liveGross: Math.round(liveGross) });
+      const nulls = db.prepare('SELECT COUNT(*) AS n FROM account_guest_bookings WHERE accountId = ? AND ("grossRevenue" IS NULL OR "bookingDate" IS NULL)').get(accountId);
+      if (Number(aliasVal(nulls, 'n')) > 0) found.push({ accountId, problem: 'rows with no revenue or no date', count: Number(aliasVal(nulls, 'n')) });
+    } catch (e){ found.push({ accountId, problem: 'check failed: ' + e.message }); }
+  });
+  const out = { ok: found.length === 0, checkedAt: new Date().toISOString(), accountsChecked: checked, problems: found };
+  recordUploadCheck('reconcile', out.ok, out);
+  if (!out.ok) console.error('[upload-reconcile] PROBLEMS:', JSON.stringify(found));
+  return out;
+}
+function startUploadChecks(){
+  if (process.env.UPLOAD_CHECKS === '0') return;
+  const run = async () => { try { reconcileUploads(); } catch (e){ console.error('[upload-reconcile] failed:', e.message); } try { await runUploadSelfTest(); } catch (e){ console.error('[upload-selftest] failed:', e.message); } };
+  setTimeout(run, 5 * 60 * 1000); setInterval(run, 24 * 60 * 60 * 1000);
 }
 ensureColumn('account_transactions_monthly', 'guests', 'REAL');
 ensureColumn('account_transactions_monthly', 'netRevenue', 'REAL');
@@ -24146,6 +24308,72 @@ function bdExternalFromIntelligence(accountId){
     return { items: items.slice(0, 4), refreshedAt: aliasVal(row, 'accountIntelligenceGeneratedAt') || null };
   } catch (e){ return { items: [], refreshedAt: null }; }
 }
+
+// 2026-12-02: Competitor watch inside the Brain Dump. Recent events (competitor_events, last 7 days, with links) plus a
+// plain-language account of what changed on each monitored competitor profile since the last posted edition.
+// Changes are found by comparing a snapshot (hash per profile field and brief) frozen in the previous edition.
+function bdHash(v){ try { return require('crypto').createHash('sha1').update(typeof v === 'string' ? v : JSON.stringify(v == null ? null : v)).digest('hex').slice(0, 12); } catch (e){ return ''; } }
+function bdPj(t){ try { return t ? JSON.parse(t) : null; } catch (e){ return null; } }
+function bdCompSnapshot(accountId){
+  const snap = {};
+  let rows = [];
+  try { rows = db.prepare('SELECT * FROM competitor_profiles WHERE accountId = ?').all(accountId); } catch (e){ return snap; }
+  rows.forEach(r => {
+    const key = aliasVal(r, 'competitorKey'); if (!key) return;
+    const prof = bdPj(aliasVal(r, 'profileJson')) || {}; const brief = bdPj(aliasVal(r, 'battleBriefJson'));
+    const fields = {}; const vals = {};
+    if (prof && typeof prof === 'object') Object.keys(prof).forEach(k => { fields[k] = bdHash(prof[k]); vals[k] = prof[k]; });
+    snap[key] = { name: aliasVal(r, 'competitorName'), fields, brief: brief ? bdHash(brief) : null, profileAt: aliasVal(r, 'profileGeneratedAt') || null, briefAt: aliasVal(r, 'battleGeneratedAt') || null, sourcesAt: aliasVal(r, 'sourcesFetchedAt') || null, _vals: vals };
+  });
+  return snap;
+}
+function bdFieldLabel(k){ return String(k).replace(/([a-z])([A-Z])/g, '$1 $2').replace(/[_-]+/g, ' ').toLowerCase(); }
+function bdShort(v){ let t = typeof v === 'string' ? v : JSON.stringify(v); t = String(t || '').replace(/\s+/g, ' '); return t.length > 260 ? t.slice(0, 257) + '...' : t; }
+async function bdCompetitorWatch(accountId, now, prevComp){
+  const out = { events: [], changes: [], monitored: 0, baseline: false, snapshot: {} };
+  const since = new Date(now.getTime() - 7 * 86400000).toISOString();
+  try {
+    out.events = db.prepare('SELECT * FROM competitor_events WHERE accountId = ? AND dismissed = 0 ORDER BY COALESCE(evdate, seenat) DESC LIMIT 60').all(accountId)
+      .map(r => ({ competitor: aliasVal(r, 'cname'), date: aliasVal(r, 'evdate') || null, category: r.category || 'other', headline: r.headline, summary: r.summary, url: r.url, source: r.source, seen: aliasVal(r, 'seenat') || null }))
+      .filter(e => e.headline && e.url && ((e.seen && e.seen >= since) || (e.date && e.date >= since.slice(0, 10))))
+      .slice(0, 8).map(e => { delete e.seen; return e; });
+  } catch (e){ console.warn('[brain-dump] competitor events read failed:', e.message); }
+  try { const acct = db.prepare('SELECT * FROM accounts WHERE accountId = ?').get(accountId); const o = acct ? aicOpportunity(accountId, acct) : null; if (o && o.totals.questions) out.ai = { questions: o.totals.questions, contested: o.totals.contested, lost: o.totals.lost, topSource: o.opportunities[0] ? { host: o.opportunities[0].host, type: o.opportunities[0].typeLabel, questions: o.opportunities[0].questions } : null, lastRun: o.lastRun }; } catch (e){}
+  const snap = bdCompSnapshot(accountId);
+  out.monitored = Object.keys(snap).length;
+  const prevSnap = prevComp && prevComp.snapshot;
+  const raw = [];
+  if (!prevSnap){ out.baseline = out.monitored > 0; }
+  else {
+    Object.keys(snap).forEach(key => {
+      const cur = snap[key], prev = prevSnap[key];
+      if (!prev){ raw.push({ competitor: cur.name, kind: 'added', fields: [], detail: [] }); return; }
+      const changed = Object.keys(cur.fields).filter(k => prev.fields && prev.fields[k] !== undefined && prev.fields[k] !== cur.fields[k]);
+      const fresh = Object.keys(cur.fields).filter(k => !prev.fields || prev.fields[k] === undefined);
+      const briefChanged = !!(cur.brief && prev.brief && cur.brief !== prev.brief);
+      if (changed.length || fresh.length || briefChanged){
+        raw.push({ competitor: cur.name, kind: 'changed', fields: changed.concat(fresh).slice(0, 6), briefChanged, detail: changed.slice(0, 4).map(k => ({ field: bdFieldLabel(k), now: bdShort(cur._vals[k]) })) });
+      }
+    });
+    Object.keys(prevSnap).forEach(key => { if (!snap[key]) raw.push({ competitor: prevSnap[key].name, kind: 'removed', fields: [], detail: [] }); });
+  }
+  // Plain-language line per competitor. A model call (checked against the facts) when available, otherwise a template.
+  const tmpl = c => c.kind === 'added' ? `${c.competitor} is newly monitored.` : c.kind === 'removed' ? `${c.competitor} is no longer monitored.`
+    : `${c.competitor}'s profile changed: ${c.fields.map(bdFieldLabel).join(', ') || 'battle brief'}${c.briefChanged ? '; the battle brief was rewritten' : ''}.`;
+  const changedOnes = raw.filter(c => c.kind === 'changed' && c.detail.length);
+  let aiLines = {};
+  if (changedOnes.length && process.env.ANTHROPIC_API_KEY){
+    try {
+      const schema = { type: 'object', properties: { lines: { type: 'array', items: { type: 'object', properties: { competitor: { type: 'string' }, line: { type: 'string', description: 'One plain sentence, at most 35 words, saying what changed on this competitor profile.' } }, required: ['competitor', 'line'] } } }, required: ['lines'] };
+      const o = await callClaudeForJSON({ model: ANTHROPIC_STANDARD_MODEL, maxTokens: 700, timeoutMs: 25000, toolName: 'submit_lines', toolDescription: 'Submit one line per competitor.', schema,
+        content: 'You are the AI Brain writing a weekly standup. For each competitor below, state in one plain sentence what changed on its monitored profile this week. The "now" text is the new value of each changed field; the old value is not available, so say what the profile now says rather than inventing what it said before. Use no numbers that are not in the text. Do not use em dashes.\n\n' + JSON.stringify(changedOnes.map(c => ({ competitor: c.competitor, briefRewritten: !!c.briefChanged, changedFields: c.detail }))) });
+      (o.lines || []).forEach(l => { if (l && l.competitor && typeof l.line === 'string' && l.line.trim()) aiLines[ciKey(l.competitor)] = l.line.trim(); });
+    } catch (e){ console.warn('[brain-dump] competitor change lines failed, using template:', e.message); }
+  }
+  out.changes = raw.map(c => ({ competitor: c.competitor, kind: c.kind, fields: c.fields.map(bdFieldLabel), briefChanged: !!c.briefChanged, line: aiLines[ciKey(c.competitor)] || tmpl(c) }));
+  Object.keys(snap).forEach(k => { const x = snap[k]; out.snapshot[k] = { name: x.name, fields: x.fields, brief: x.brief, profileAt: x.profileAt, briefAt: x.briefAt, sourcesAt: x.sourcesAt }; });
+  return out;
+}
 // Read the latest POSTED edition. Never generates: the Brain Dump is static between runs.
 function readBrainDump(accountId, weekStart){
   const row = weekStart
@@ -24160,7 +24388,9 @@ async function postBrainDump(accountId){
   const prevRow = db.prepare('SELECT factsJson FROM brain_dump_weeks WHERE accountId = ? AND weekStart < ? ORDER BY weekStart DESC').get(accountId, weekStart);
   let prevFacts = null; try { prevFacts = prevRow ? JSON.parse(aliasVal(prevRow, 'factsJson')) : null; } catch (e) {}
   const facts = buildBrainDumpFacts(accountId, now, prevFacts);
-  const w = await writeBrainDumpText(facts); const ext = bdExternalFromIntelligence(accountId); ext.news = newsPicksForBrainDump(accountId); const iso = now.toISOString();
+  let prevComp = null; try { const pe = db.prepare('SELECT externalJson FROM brain_dump_weeks WHERE accountId = ? AND weekStart < ? ORDER BY weekStart DESC').get(accountId, weekStart); const pj = pe && JSON.parse(aliasVal(pe, 'externalJson') || 'null'); prevComp = pj && pj.competitors || null; } catch (e) {}
+  const w = await writeBrainDumpText(facts); const ext = bdExternalFromIntelligence(accountId); ext.news = newsPicksForBrainDump(accountId);
+  try { ext.competitors = await bdCompetitorWatch(accountId, now, prevComp); } catch (e){ console.warn('[brain-dump] competitor watch failed:', e.message); } const iso = now.toISOString();
   db.prepare('INSERT INTO brain_dump_weeks (accountId, weekStart, factsJson, textJson, writtenBy, createdAt, externalJson, postedAt) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(accountId, weekStart) DO UPDATE SET factsJson = excluded.factsJson, textJson = excluded.textJson, writtenBy = excluded.writtenBy, createdAt = excluded.createdAt, externalJson = excluded.externalJson, postedAt = excluded.postedAt').run(accountId, weekStart, JSON.stringify(facts), JSON.stringify(Object.assign({}, w.text, { _models: w.models || {} })), w.writtenBy, iso, JSON.stringify(ext), iso);
   return readBrainDump(accountId, weekStart);
 }
@@ -24938,6 +25168,9 @@ function brainDumpContextBlock(accountId, question){
   const chg = (d.facts && d.facts._changes) || [];
   if (chg.length) lines.push('- Since the last edition: ' + chg.slice(0, 6).join(' '));
   const news = (d.external && Array.isArray(d.external.news)) ? d.external.news : [];
+  const cw = d.external && d.external.competitors;
+  if (cw && Array.isArray(cw.events) && cw.events.length) lines.push('- Competitor events this week (external sources): ' + cw.events.slice(0, 5).map(x => `${x.competitor}: ${x.headline}${x.date ? ' (' + x.date + ')' : ''}`).join('; '));
+  if (cw && Array.isArray(cw.changes) && cw.changes.length) lines.push('- Changes to monitored competitor profiles: ' + cw.changes.slice(0, 5).map(x => x.line).join(' '));
   if (news.length) lines.push('- News from outside (external sources, not this account\'s data): ' + news.slice(0, 6).map(x => `${x.title}${x.label ? ' (' + x.label + ')' : ''}`).join('; '));
   return lines.join('\n');
 }
@@ -31473,6 +31706,7 @@ createTableIfNeeded(`
     triggeredBy TEXT
   );
 `);
+ensureColumn('ai_citation_checks', 'competitorsJson', 'TEXT');
 try { db.exec('CREATE INDEX IF NOT EXISTS idx_aic_account ON ai_citation_checks (accountId, queryKey, providerKey, ranAt)'); } catch (e){ /* index is an optimisation only */ }
 const AIC_PROVIDERS = [
   { key: 'perplexity', label: 'Perplexity', envVar: 'PERPLEXITY_API_KEY' },
@@ -31545,6 +31779,18 @@ function aicBrandTerms(accountId, account){
   try { gscConfirmedTerms(accountId).forEach(x => { x = String(x || '').toLowerCase().trim(); if (x.length >= 4) t.add(x); }); } catch (e){}
   return [...t];
 }
+// Competitors named in an AI answer, for share-of-answer. Names come from the account's monitored competitor profiles; a competitor counts as "named" when its name appears in the answer text and as "cited" when one of its pages is a listed source.
+function aicCompetitorList(accountId){
+  try {
+    return db.prepare('SELECT competitorName, websiteUrl FROM competitor_profiles WHERE accountId = ?').all(accountId).map(r => {
+      const name = String(aliasVal(r, 'competitorName') || '').trim(); if (!name) return null;
+      let host = null; try { const u = String(aliasVal(r, 'websiteUrl') || '').trim(); if (u) host = new URL(/^https?:/i.test(u) ? u : 'https://' + u).hostname.replace(/^www\./, ''); } catch (e){}
+      const clean = name.toLowerCase().replace(/\b(inc|llc|ltd|us|usa|co|company)\b\.?/g, ' ').replace(/\s+/g, ' ').trim();
+      const terms = new Set(); if (clean.length >= 4) terms.add(clean); if (name.toLowerCase().length >= 4) terms.add(name.toLowerCase());
+      return { name, host, terms: [...terms] };
+    }).filter(Boolean);
+  } catch (e){ return []; }
+}
 function aicAnalyze(accountId, account, text, cited){
   const siteHost = aicSiteHost(account);
   const lower = String(text || '').toLowerCase();
@@ -31553,7 +31799,8 @@ function aicAnalyze(accountId, account, text, cited){
   const rel = db.prepare("SELECT id, publishedUrl FROM press_releases WHERE accountId = ? AND status = 'distributed' AND publishedUrl IS NOT NULL AND publishedUrl <> ''").all(accountId);
   const keys = new Set(cited.map(c => gscUrlKey(c.url)));
   const releaseIds = rel.filter(r => keys.has(gscUrlKey(r.publishedUrl))).map(r => r.id);
-  return { brandMentioned, siteCited: siteUrls.length > 0, siteUrls, releaseIds };
+  const competitors = aicCompetitorList(accountId).map(c => ({ name: c.name, named: c.terms.some(w => new RegExp('(^|[^a-z0-9])' + w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '([^a-z0-9]|$)').test(lower)), cited: !!c.host && cited.some(x => aicHostMatches(repHost(x.url), c.host)) })).filter(c => c.named || c.cited);
+  return { brandMentioned, siteCited: siteUrls.length > 0, siteUrls, releaseIds, competitors };
 }
 function aicLatest(accountId){
   const rows = db.prepare('SELECT * FROM ai_citation_checks WHERE accountId = ? ORDER BY ranAt DESC').all(accountId);
@@ -31561,8 +31808,19 @@ function aicLatest(accountId){
   rows.forEach(r => { const k = r.queryKey + '|' + r.providerKey; if (seen[k]) return; seen[k] = 1; out.push(r); });
   return out;
 }
+function aicCompetitorShare(ok){
+  const withData = ok.filter(r => r.competitorsJson != null);
+  if (!withData.length) return { checks: 0, rows: [], you: null };
+  const tally = {}; let youCited = 0, youNamed = 0;
+  withData.forEach(r => {
+    if (r.siteCited === 1) youCited++; else if (r.brandMentioned === 1) youNamed++;
+    let list = []; try { list = JSON.parse(r.competitorsJson || '[]'); } catch (e){}
+    list.forEach(c => { const t = tally[c.name] = tally[c.name] || { name: c.name, named: 0, cited: 0 }; if (c.cited) t.cited++; else if (c.named) t.named++; });
+  });
+  return { checks: withData.length, you: { cited: youCited, named: youNamed }, rows: Object.values(tally).sort((a, b) => (b.cited + b.named) - (a.cited + a.named)) };
+}
 function aicSummary(accountId, account){
-  const provs = aicProviders(); const latest = aicLatest(accountId); const ok = latest.filter(r => r.ok === 1);
+  const provs = aicProviders(); const latest = aicLatest(accountId).filter(r => !String(r.queryKey).startsWith('cmp-')); const ok = latest.filter(r => r.ok === 1);
   const siteHost = aicSiteHost(account);
   const byQuery = {};
   latest.forEach(r => { (byQuery[r.queryKey] = byQuery[r.queryKey] || []).push({ provider: r.providerKey, label: aicProviderLabel(r.providerKey), ranAt: r.ranAt, ok: r.ok === 1, error: r.ok === 1 ? null : r.errorText, siteCited: r.siteCited === 1, brandMentioned: r.brandMentioned === 1, citedCount: r.citedJson ? (JSON.parse(r.citedJson) || []).length : 0 }); });
@@ -31577,6 +31835,7 @@ function aicSummary(accountId, account){
   const run = aicRunning[accountId] || null;
   return { providers: provs.map(p => ({ key: p.key, label: p.label })), allProviders: AIC_PROVIDERS.map(p => ({ key: p.key, label: p.label, configured: !!process.env[p.envVar] })), siteHost, byQuery, state,
     totals: { questions: states.length, cited: states.filter(s => s === 'cited').length, mentioned: states.filter(s => s === 'mentioned').length, absent: states.filter(s => s === 'absent').length, error: states.filter(s => s === 'error').length },
+    competitorShare: aicCompetitorShare(ok),
     perProvider: perProv, topHosts, lastRun: last, running: run ? { done: run.done, total: run.total } : null, maxQuestions: AIC_MAX_QUESTIONS, recheckDays: AIC_RECHECK_DAYS };
 }
 function aicReleaseSummary(accountId, releaseId){
@@ -31585,20 +31844,20 @@ function aicReleaseSummary(accountId, releaseId){
   const hit = ok.filter(r => { try { return (JSON.parse(r.releaseIdsJson || '[]')).includes(releaseId); } catch (e){ return false; } });
   return { configured: true, checks: ok.length, cited: hit.length, questions: [...new Set(hit.map(r => r.question))].slice(0, 3), lastRun: ok.length ? ok.map(r => r.ranAt).sort().slice(-1)[0] : null };
 }
-function aicStartRun(accountId, account, actor, onlyKey){
+function aicStartRun(accountId, account, actor, onlyKey, qsOverride, recheckDays){
   if (aicRunning[accountId]) return { running: true };
   const provs = aicProviders(); if (!provs.length) return { error: 'No AI assistant is set up yet. Add a PERPLEXITY_API_KEY or OPENAI_API_KEY to the server settings.' };
-  let qs = gscQuestionList(accountId).filter(q => q.status !== 'skipped');
+  let qs = qsOverride ? qsOverride.slice() : gscQuestionList(accountId).filter(q => q.status !== 'skipped');
   if (onlyKey) qs = qs.filter(q => q.queryKey === onlyKey); else qs = qs.slice(0, AIC_MAX_QUESTIONS);
-  if (!qs.length) return { error: onlyKey ? 'That question is not on the list.' : 'There are no questions to check yet. Upload a Search Console queries file first.' };
-  const cutoff = new Date(Date.now() - AIC_RECHECK_DAYS * 86400000).toISOString();
+  if (!qs.length) return { error: onlyKey ? 'That question is not on the list.' : qsOverride ? 'There are no competitor questions to check yet. Add at least one named competitor first.' : 'There are no questions to check yet. Upload a Search Console queries file first.' };
+  const cutoff = new Date(Date.now() - (recheckDays || AIC_RECHECK_DAYS) * 86400000).toISOString();
   const latest = {}; aicLatest(accountId).forEach(r => { latest[r.queryKey + '|' + r.providerKey] = r; });
   const jobs = [];
   qs.forEach(q => provs.forEach(p => { const l = latest[q.queryKey + '|' + p.key]; if (!onlyKey && l && l.ok === 1 && l.ranAt > cutoff) return; jobs.push({ q, p }); }));
   if (!jobs.length) return { started: false, queued: 0, note: `Every question was already checked in the last ${AIC_RECHECK_DAYS} days.` };
   const st = { done: 0, total: jobs.length }; aicRunning[accountId] = st;
   (async () => {
-    const ins = db.prepare('INSERT INTO ai_citation_checks (id, accountId, queryKey, question, providerKey, ranAt, ok, errorText, answerText, citedJson, brandMentioned, siteCited, siteUrlsJson, releaseIdsJson, triggeredBy) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)');
+    const ins = db.prepare('INSERT INTO ai_citation_checks (id, accountId, queryKey, question, providerKey, ranAt, ok, errorText, answerText, citedJson, brandMentioned, siteCited, siteUrlsJson, releaseIdsJson, triggeredBy, competitorsJson) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)');
     let i = 0;
     const worker = async () => {
       while (i < jobs.length){
@@ -31606,9 +31865,9 @@ function aicStartRun(accountId, account, actor, onlyKey){
         try {
           const r = await aicAsk(j.p.key, gscQTitleServer(j.q.question));
           const a = aicAnalyze(accountId, account, r.text, r.cited);
-          ins.run(generateId('AIC'), accountId, j.q.queryKey, j.q.question, j.p.key, ran, 1, null, String(r.text || '').slice(0, 6000), JSON.stringify(r.cited), a.brandMentioned ? 1 : 0, a.siteCited ? 1 : 0, JSON.stringify(a.siteUrls), JSON.stringify(a.releaseIds), actor || 'user');
+          ins.run(generateId('AIC'), accountId, j.q.queryKey, j.q.question, j.p.key, ran, 1, null, String(r.text || '').slice(0, 6000), JSON.stringify(r.cited), a.brandMentioned ? 1 : 0, a.siteCited ? 1 : 0, JSON.stringify(a.siteUrls), JSON.stringify(a.releaseIds), actor || 'user', JSON.stringify(a.competitors || []));
         } catch (e){
-          ins.run(generateId('AIC'), accountId, j.q.queryKey, j.q.question, j.p.key, ran, 0, String(e && e.message ? e.message : e).slice(0, 240), null, null, 0, 0, null, null, actor || 'user');
+          ins.run(generateId('AIC'), accountId, j.q.queryKey, j.q.question, j.p.key, ran, 0, String(e && e.message ? e.message : e).slice(0, 240), null, null, 0, 0, null, null, actor || 'user', null);
         }
         st.done++;
       }
@@ -31617,6 +31876,92 @@ function aicStartRun(accountId, account, actor, onlyKey){
     delete aicRunning[accountId];
   })();
   return { started: true, queued: jobs.length };
+}
+
+// ---- 2026-12-02: AI opportunity read. Which pages the AI assistants cite when a competitor appears in an answer and the client's site does not, grouped by source, with the team that would act on each. Built only from saved checks (no extra AI call). ----
+function aicSlug(t){ return String(t || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60); }
+function aicCompetitorQuestions(accountId, account){
+  const client = String(account && account.company || '').trim(); const comps = aicCompetitorList(accountId); const out = []; if (!client || !comps.length) return out;
+  const industry = String(account.industry || '').trim();
+  comps.slice(0, 4).forEach(c => out.push({ queryKey: 'cmp-vs-' + aicSlug(c.name), question: `${client} vs ${c.name}: which is better and why` }));
+  comps.slice(0, 3).forEach(c => out.push({ queryKey: 'cmp-alt-' + aicSlug(c.name), question: `What are the best alternatives to ${c.name}` }));
+  if (industry) out.push({ queryKey: 'cmp-best-' + aicSlug(industry), question: `Who are the best ${industry} companies` });
+  return out.slice(0, 8);
+}
+const AIC_REVIEW_HOSTS = /(^|\.)(tripadvisor\.[a-z.]+|cruisecritic\.com|trustpilot\.com|yelp\.com|reddit\.com|quora\.com|flyertalk\.com)$/;
+const AIC_SOCIAL_HOSTS = /(^|\.)(youtube\.com|facebook\.com|instagram\.com|tiktok\.com|x\.com|twitter\.com|linkedin\.com)$/;
+const AIC_REF_HOSTS = /(^|\.)(wikipedia\.org|wikitravel\.org|britannica\.com)$/;
+function aicSourceType(host, siteHost, comps){
+  if (!host) return { type: 'publisher' };
+  if (aicHostMatches(host, siteHost)) return { type: 'you' };
+  const c = comps.find(x => x.host && aicHostMatches(host, x.host)); if (c) return { type: 'competitor', competitor: c.name };
+  if (AIC_REVIEW_HOSTS.test(host)) return { type: 'review' };
+  if (AIC_SOCIAL_HOSTS.test(host)) return { type: 'social' };
+  if (AIC_REF_HOSTS.test(host)) return { type: 'reference' };
+  return { type: 'publisher' };
+}
+const AIC_TYPE_LABEL = { review: 'Review or community site', social: 'Social or video site', reference: 'Reference site', publisher: 'Publisher or other site', competitor: "Competitor's own site", you: 'Your site' };
+function aicActionFor(o){
+  if (o.type === 'review') return { owner: 'Reputation', text: `Be present on ${o.host}: a claimed profile and recent reviews or answers.` };
+  if (o.type === 'competitor') return { owner: 'Copywriting', text: `${o.competitor || 'A competitor'}'s own page answers these questions. Publish a clear answer page on your site.` };
+  if (o.type === 'social') return { owner: 'Copywriting', text: `Publish or earn content on ${o.host} that answers these questions.` };
+  if (o.type === 'reference') return { owner: 'PR', text: `Check that what ${o.host} says about you is accurate and sourced.` };
+  return { owner: 'PR', text: `Earn coverage on ${o.host}: a pitch, expert comment or story.` };
+}
+function aicOpportunity(accountId, account){
+  const provs = aicProviders(); const siteHost = aicSiteHost(account); const comps = aicCompetitorList(accountId);
+  const rows = aicLatest(accountId).filter(r => r.ok === 1 && r.competitorsJson != null);
+  const byQ = {};
+  rows.forEach(r => { (byQ[r.queryKey] = byQ[r.queryKey] || { question: r.question, rows: [] }).rows.push(r); });
+  const questions = [];
+  Object.keys(byQ).forEach(k => {
+    const q = byQ[k]; const comp = {}; const src = {}; let youCited = false, youNamed = false;
+    q.rows.forEach(r => {
+      if (r.siteCited === 1) youCited = true; else if (r.brandMentioned === 1) youNamed = true;
+      let list = []; try { list = JSON.parse(r.competitorsJson || '[]'); } catch (e){}
+      list.forEach(c => { const t = comp[c.name] = comp[c.name] || { name: c.name, cited: 0, named: 0 }; if (c.cited) t.cited++; else if (c.named) t.named++; });
+      let cited = []; try { cited = JSON.parse(r.citedJson || '[]'); } catch (e){}
+      cited.forEach(c => { if (!c || !c.url) return; if (!src[c.url]) { const h = repHost(c.url); const t = aicSourceType(h, siteHost, comps); src[c.url] = Object.assign({ url: c.url, host: h }, t); } });
+    });
+    const competitors = Object.values(comp).sort((a, b) => (b.cited + b.named) - (a.cited + a.named));
+    questions.push({ queryKey: k, question: q.question, answers: q.rows.length, youCited, youNamed, competitors, contested: competitors.length > 0, lost: competitors.length > 0 && !youCited, sources: Object.values(src) });
+  });
+  const lostQs = questions.filter(q => q.lost);
+  const byHost = {};
+  lostQs.forEach(q => { const seen = new Set(); q.sources.forEach(s => { if (s.type === 'you' || !s.host) return; const key = s.host; if (!byHost[key]) byHost[key] = { host: s.host, type: s.type, competitor: s.competitor || null, questions: new Set(), competitors: new Set(), urls: [] }; const o = byHost[key]; if (!seen.has(key)){ seen.add(key); o.questions.add(q.queryKey); q.competitors.forEach(c => o.competitors.add(c.name)); } if (o.urls.length < 3 && !o.urls.includes(s.url)) o.urls.push(s.url); }); });
+  const opportunities = Object.values(byHost).map(o => { const a = aicActionFor(o); return { host: o.host, type: o.type, typeLabel: AIC_TYPE_LABEL[o.type], questions: o.questions.size, competitors: [...o.competitors], urls: o.urls, owner: a.owner, action: a.text }; })
+    .sort((a, b) => b.questions - a.questions || a.host.localeCompare(b.host)).slice(0, 10);
+  const planned = aicCompetitorQuestions(accountId, account);
+  const last = rows.length ? rows.map(r => r.ranAt).sort().slice(-1)[0] : null;
+  return {
+    configured: provs.length > 0, providers: provs.map(p => p.label), competitors: comps.map(c => c.name), planned: planned.length, plannedChecks: planned.length * provs.length,
+    totals: { questions: questions.length, contested: questions.filter(q => q.contested).length, lost: lostQs.length, won: questions.filter(q => q.contested && q.youCited).length, answers: rows.length },
+    opportunities, lostQuestions: lostQs.slice(0, 12).map(q => ({ question: q.question, youNamed: q.youNamed, competitors: q.competitors, sources: q.sources.filter(s => s.type !== 'you').slice(0, 4).map(s => ({ host: s.host, url: s.url, typeLabel: AIC_TYPE_LABEL[s.type] })) })),
+    share: aicCompetitorShare(rows), lastRun: last, running: aicRunning[accountId] ? { done: aicRunning[accountId].done, total: aicRunning[accountId].total } : null,
+    thin: questions.length < 4 || rows.length < 8
+  };
+}
+let aicWeeklyTimer = null;
+function startAicWeekly(){
+  if (aicWeeklyTimer) return;
+  if (process.env.AIC_WEEKLY !== '1'){ console.log('[aic-weekly] off (set AIC_WEEKLY=1 to run competitor AI answer checks weekly)'); return; }
+  const tick = async () => {
+    try {
+      if (!aicProviders().length) return;
+      const accts = db.prepare('SELECT DISTINCT accountId FROM competitor_profiles').all().map(r => aliasVal(r, 'accountId')).filter(Boolean);
+      let ran = 0;
+      for (const accountId of accts){
+        if (ran >= 2) break; if (aicRunning[accountId]) continue;
+        const last = db.prepare("SELECT MAX(ranAt) AS t FROM ai_citation_checks WHERE accountId = ? AND triggeredBy = 'weekly'").get(accountId); const lt = last && aliasVal(last, 't') ? new Date(aliasVal(last, 't')).getTime() : 0;
+        if (lt && Date.now() - lt < 6.5 * 86400000) continue;
+        const account = db.prepare('SELECT * FROM accounts WHERE accountId = ?').get(accountId); if (!account) continue;
+        const qs = aicCompetitorQuestions(accountId, account); if (!qs.length) continue;
+        const r = aicStartRun(accountId, account, 'weekly', null, qs, 6); if (r && r.started) ran++;
+      }
+    } catch (e){ console.error('[aic-weekly]', e && e.message); }
+  };
+  setTimeout(tick, 480 * 1000);
+  aicWeeklyTimer = setInterval(tick, 6 * 60 * 60 * 1000);
 }
 function gscQTitleServer(q){ const t = String(q || '').trim(); return t.charAt(0).toUpperCase() + t.slice(1) + (t.endsWith('?') ? '' : '?'); }
 
@@ -34532,7 +34877,7 @@ function parseHxPrices(html, nowMs){
       const was = Number(a.strikethroughPrice) > price ? Number(a.strikethroughPrice) : null;
       const codes = (v.promotions || []).filter(Boolean);
       out.push({ region, itinerary: String(title).trim().slice(0, 160), departureDate: String(a.date).slice(0, 10), lengthDays: days, pricePerPerson: price, listPrice: was,
-        promoFlag: (codes.length || was) ? 'yes' : 'no', promoText: was ? `Advertised savings of ${Math.round(100 * (1 - price / was))}% against the list price` : (codes.length ? 'Promotion code applies' : ''), promoCodes: codes.join('|'), scarcity: '' });
+        promoFlag: was ? 'yes' : (codes.length ? 'unknown' : 'no'), promoText: was ? `Advertised savings of ${Math.round(100 * (1 - price / was))}% against the list price` : (codes.length ? 'The site lists a promotion on this voyage, but no reduced price is shown. Check the page.' : ''), promoCodes: codes.join('|'), scarcity: '' });
     });
   });
   return out;
@@ -34603,6 +34948,10 @@ function priceSpread(points){
 }
 
 // The client's own side of the comparison: price PAID per person per day, from the transaction file, by Creative Focus region and sail month. The "floor" is the 10th percentile (a statistical floor, not a rate card).
+const PRICE_MATCH_NOTES = [
+  'How the comparison is matched: by calendar month, not by a number of days. Every captured competitor price is grouped by region and the month of its departure date (the Departs column; Prices is how many departures are in that group). Your side is every booking in your transaction file whose sail date falls in the same calendar month and whose Creative Focus maps to the same region. A departure on the 3rd and one on the 28th are compared with the same pool of your sailings for that month.',
+  'There is no matching on trip length, cabin type, inclusions or booking date. Dividing by trip days lets different lengths compare, but a month can mix short and long itineraries, so read a gap as a direction to check, not an exact price difference. Groups with few competitor departures are less reliable.'
+];
 function atlasPriceSide(accountId){
   let rows = [];
   try { rows = db.prepare('SELECT "creativeFocus", "sailDate", "grossRevenue", "tripDays", "bookingStatus", "bookingType", "promoType", "productGroup" FROM account_guest_bookings WHERE accountId = ? AND "sailDate" IS NOT NULL AND "tripDays" > 0 AND "grossRevenue" > 0').all(accountId); } catch (e){ return []; }
@@ -34618,8 +34967,48 @@ function atlasPriceSide(accountId){
     const k = region + '|' + sd; (by[k] = by[k] || { region, month: sd, v: [] }).v.push(pd);
   });
   const q = (a, p) => a[Math.min(a.length - 1, Math.floor(a.length * p))];
-  return Object.values(by).filter(b => b.v.length >= 5).map(b => { b.v.sort((x, y) => x - y); return { region: b.region, month: b.month, n: b.v.length, floor: Math.round(q(b.v, 0.1)), median: Math.round(q(b.v, 0.5)) }; })
-    .sort((a, b) => (a.region + a.month).localeCompare(b.region + b.month));
+  const cells = Object.values(by).filter(b => b.v.length >= 20).map(b => { b.v.sort((x, y) => x - y); return { region: b.region, month: b.month, n: b.v.length, floor: Math.round(q(b.v, 0.1)), median: Math.round(q(b.v, 0.5)) }; });
+  // A cell far from the same region's other months is usually a data oddity (a few free or package bookings), so it is left out of comparisons rather than shown as a huge gap.
+  const regMed = {}; Object.keys(by).forEach(k => { const b = by[k]; (regMed[b.region] = regMed[b.region] || []).push(...b.v); });
+  Object.keys(regMed).forEach(r => { regMed[r].sort((x, y) => x - y); regMed[r] = regMed[r][Math.floor(regMed[r].length / 2)]; });
+  return cells.filter(c => regMed[c.region] && c.median >= regMed[c.region] * 0.4 && c.median <= regMed[c.region] * 2.5).sort((a, b) => (a.region + a.month).localeCompare(b.region + b.month));
+}
+
+// A short, plain observation about one competitor's advertised prices against what the client's guests paid. Built from the saved numbers only (no AI), so it can go straight into the Battle Brief.
+function priceSynopsis(accountId, competitorName){
+  const key = ciKey(competitorName);
+  const pts = db.prepare('SELECT * FROM competitor_price_points WHERE accountId = ? AND competitorKey = ?').all(accountId, key).map(pricePointOut);
+  if (!pts.length) return null;
+  const money = n => '$' + Math.round(n).toLocaleString('en-US');
+  const med = a => { const v = a.filter(x => x != null).sort((x, y) => x - y); return v.length ? v[Math.floor(v.length / 2)] : null; };
+  const dated = pts.map(p => p.capturedAt).filter(Boolean).sort().pop();
+  const ver = pts.filter(p => p.verified === 'Y').length;
+  const byReg = {}; pts.forEach(p => { if (p.perDay) (byReg[p.region || 'Other'] = byReg[p.region || 'Other'] || []).push(p.perDay); });
+  const regs = Object.keys(byReg).sort((a, b) => byReg[b].length - byReg[a].length);
+  const out = [];
+  out.push(`${pts.length} advertised ${competitorName} prices were captured${dated ? ' on ' + new Date(dated).toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric' }) : ''}; ${ver ? ver + ' have been checked by a person' : 'none has been checked by a person yet'}.`);
+  if (regs.length) out.push('Median advertised price per person per day: ' + regs.slice(0, 3).map(r => `${r} ${money(med(byReg[r]))} (${money(Math.min(...byReg[r]))} to ${money(Math.max(...byReg[r]))})`).join('; ') + '.');
+  const atlas = atlasPriceSide(accountId); const sp = priceSpread(pts);
+  const cmp = []; sp.forEach(x => { const a = atlas.find(y => y.region === x.region && y.month === x.month); if (a && x.perDayMedian) cmp.push({ region: x.region, month: x.month, gap: (x.perDayMedian - a.median) / a.median, a: a.median, c: x.perDayMedian, n: a.n }); });
+  if (cmp.length){
+    const below = cmp.filter(c => c.gap <= -0.08), above = cmp.filter(c => c.gap >= 0.08);
+    const avg = Math.round(cmp.reduce((n, c) => n + c.gap, 0) / cmp.length * 100);
+    out.push(`Against what your guests paid per day, ${competitorName} advertises ${Math.abs(avg)}% ${avg < 0 ? 'below' : 'above'} on average across ${cmp.length} comparable region-months (${below.length} at least 8% below, ${above.length} at least 8% above).`);
+    const big = cmp.slice().sort((a, b) => Math.abs(b.gap) - Math.abs(a.gap))[0];
+    out.push(`The widest gap is ${big.region} ${big.month}: ${money(big.c)} advertised against ${money(big.a)} paid (${Math.round(big.gap * 100)}%, ${big.n} guests).`);
+  } else out.push('No region-month has enough of your own sales (at least 20 guests, in line with the region) to compare fairly yet.');
+  const saved = pts.filter(p => p.promoFlag === 'yes'); const disc = pts.filter(p => p.listPerDay && p.perDay && p.listPerDay > p.perDay).map(p => 1 - p.perDay / p.listPerDay);
+  out.push(saved.length ? `${saved.length} of ${pts.length} prices show a reduction from list${disc.length ? ', a median ' + Math.round(med(disc) * 100) + '% off' : ''}.` : 'No reduction from list price is shown on the captured prices.');
+  const perItin = pts.every(p => p.priceLevel === 'itinerary');
+  out.push('Rules and limits: advertised prices are per person and divided by trip length; your side is the median paid on future sailings with at least 20 guests, in line with the region, matched by Creative Focus and by calendar month of departure (not by days, trip length or cabin type); a promotion counts only where a struck-through list price is shown; ' + (perItin ? 'this competitor is captured per itinerary without departure dates, so the month comparison is not available and confidence is low; ' : 'only HX and Quark are captured automatically today, and cabin types and inclusions may differ from what you sell; ') + 'advertised prices are not what guests pay and need a person to confirm them before they are quoted.');
+  return out.join(' ');
+}
+function priceExportRows(accountId, competitorName){
+  const key = competitorName ? ciKey(competitorName) : null;
+  const pts = db.prepare('SELECT * FROM competitor_price_points WHERE accountId = ?' + (key ? ' AND competitorKey = ?' : '') + ' ORDER BY competitorName, region, departureDate').all(...(key ? [accountId, key] : [accountId])).map(pricePointOut);
+  const atlas = atlasPriceSide(accountId);
+  const spread = priceSpread(pts).map(x => { const a = atlas.find(y => y.region === x.region && y.month === x.month); return { competitor: x.competitor, region: x.region, month: x.month || 'Itinerary', prices: x.departures, low: x.perDayLow, median: x.perDayMedian, high: x.perDayHigh, paidMedian: a ? a.median : null, paidFloor: a ? a.floor : null, paidGuests: a ? a.n : null, gapPct: a && x.perDayMedian ? Math.round((x.perDayMedian - a.median) / a.median * 100) : null, savings: x.avgAdvertisedSavingsPct || null, promo: x.promoYes }; });
+  return { pts, spread };
 }
 let priceQuarterTimer = null;
 function startPriceQuarterly(){
@@ -35369,6 +35758,7 @@ function ciBattleDoc(account, row){
   pts('Where ' + comp + ' holds the advantage over ' + co, b.whereTheyWin);
   if ((b.differentiation || []).length) sections.push({ heading: co + ' can separate from ' + comp + ' in these ways', bullets: b.differentiation.map(d => P.splitLead(d, 'Differentiate.')) });
   if ((b.messagingAngles || []).length) sections.push({ heading: 'These messaging angles are worth testing against ' + comp, bullets: b.messagingAngles.map(a => ({ lead: a.angle, text: 'Example line: "' + a.sampleLine + '"' })) });
+  if (row._priceSynopsis) sections.push({ heading: 'What the advertised prices show against what your guests paid', bullets: [{ lead: 'Price observation.', text: row._priceSynopsis }] });
   if (b.mediaImplications) sections.push({ heading: 'What this means for media planning', bullets: [{ lead: 'Media implication.', text: b.mediaImplications }] });
   const mm = p.mediaMixEstimate; if (mm && mm.summary) sections.push({ heading: 'How ' + comp + ' appears to spend its media (estimate)', bullets: [{ lead: 'Estimated mix, ' + mm.confidence + ' confidence.', text: mm.summary + ' Basis: ' + mm.basis + P.cite(mm.sources) }] });
   if ((b.watchList || []).length) sections.push({ heading: 'Watch these signals over the next quarter', bullets: b.watchList.map(w => P.splitLead(w, 'Watch.')) });
@@ -36269,6 +36659,41 @@ async function handleRequestInner(req, res) {
         return sendJson(res, 404, { error: 'not found' });
       }
       // GET/POST /api/platform/spark-settings — trial length and the Starter Kit monthly draft allowance (Spark gets the prorated share).
+      // GET/POST/DELETE /api/platform/partnerships — staff-only pipeline of partnership opportunities for Verilume (Team Console, Partnerships tab).
+      if (parts.length === 3 && sub === 'partnerships'){
+        const clip = (v, n) => (v == null || v === '') ? null : String(v).slice(0, n);
+        if (req.method === 'GET'){
+          partnershipSeedIfEmpty();
+          const rows = db.prepare('SELECT * FROM partnership_opportunities ORDER BY "updatedAt" DESC').all().map(r => ({ id: r.id, name: aliasVal(r, 'name'), kind: aliasVal(r, 'kind'), status: aliasVal(r, 'status'), fit: aliasVal(r, 'fit'), pitch: aliasVal(r, 'pitch'), owner: aliasVal(r, 'owner'), nextStep: aliasVal(r, 'nextStep'), nextStepDate: aliasVal(r, 'nextStepDate'), notes: aliasVal(r, 'notes'), sourceUrl: aliasVal(r, 'sourceUrl'), battleLink: aliasVal(r, 'battleLink'), createdAt: aliasVal(r, 'createdAt'), updatedAt: aliasVal(r, 'updatedAt') }));
+          return sendJson(res, 200, { opportunities: rows, kinds: PARTNER_KINDS, statuses: PARTNER_STATUSES });
+        }
+        if (req.method === 'POST'){
+          if (me.role === 'readonly') return sendJson(res, 403, { error: 'Read-only team members cannot change partnership opportunities.' });
+          const b = await readBody(req) || {};
+          const name = clip(b.name, 160), kind = String(b.kind || ''), status = String(b.status || 'idea');
+          if (!name) return sendJson(res, 400, { error: 'Name is required.' });
+          if (!PARTNER_KINDS.includes(kind)) return sendJson(res, 400, { error: 'Type must be one of: ' + PARTNER_KINDS.join(', ') });
+          if (!PARTNER_STATUSES.includes(status)) return sendJson(res, 400, { error: 'Status must be one of: ' + PARTNER_STATUSES.join(', ') });
+          const now = new Date().toISOString();
+          const vals = [name, kind, status, clip(b.fit, 2000), clip(b.pitch, 2000), clip(b.owner, 120), clip(b.nextStep, 400), clip(b.nextStepDate, 20), clip(b.notes, 4000), clip(b.sourceUrl, 400), clip(b.battleLink, 160)];
+          if (b.id){
+            const ex = db.prepare('SELECT id FROM partnership_opportunities WHERE id = ?').get(String(b.id));
+            if (!ex) return sendJson(res, 404, { error: 'That opportunity was not found.' });
+            db.prepare('UPDATE partnership_opportunities SET name = ?, kind = ?, status = ?, fit = ?, pitch = ?, owner = ?, "nextStep" = ?, "nextStepDate" = ?, notes = ?, "sourceUrl" = ?, "battleLink" = ?, "updatedAt" = ? WHERE id = ?').run(...vals, now, ex.id);
+            return sendJson(res, 200, { id: ex.id, saved: true });
+          }
+          const id = generateId('PRT');
+          db.prepare('INSERT INTO partnership_opportunities (id, name, kind, status, fit, pitch, owner, "nextStep", "nextStepDate", notes, "sourceUrl", "battleLink", "createdAt", "updatedAt") VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)').run(id, ...vals, now, now);
+          return sendJson(res, 200, { id, saved: true });
+        }
+        if (req.method === 'DELETE'){
+          if (!isOwnerOrAdmin) return sendJson(res, 403, { error: 'Only Owners and Admins delete partnership opportunities.' });
+          const id = new URL(req.url, 'http://localhost').searchParams.get('id');
+          if (!id) return sendJson(res, 400, { error: 'id is required' });
+          db.prepare('DELETE FROM partnership_opportunities WHERE id = ?').run(id);
+          return sendJson(res, 200, { deleted: true });
+        }
+      }
       if (parts.length === 3 && sub === 'spark-settings'){
         if (req.method === 'GET') return sendJson(res, 200, getSparkSettings());
         if (req.method === 'POST'){
@@ -36763,7 +37188,7 @@ async function handleRequestInner(req, res) {
         dbReachable, dbMs, ...(dbError ? { dbError } : {}),
         queues: { claude: aiQueues.anthropic.snapshot(), openai: aiQueues.openai.snapshot(), xai: aiQueues.xai.snapshot(), gemini: aiQueues.gemini.snapshot(), voice: voiceQueue.snapshot() },
         dbHost: (() => { try { return process.env.DATABASE_URL ? new URL(process.env.DATABASE_URL).hostname : null; } catch (e){ return 'unparseable DATABASE_URL'; } })(),
-        buildStamp: '2026-12-01-illum-pdf-1', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
+        buildStamp: '2026-12-04-battle-partners-1', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
         interviewWeeklyCap: INTERVIEW_WEEKLY_CAP,
         xaiPrModel: (process.env.XAI_PR_MODEL || '').trim() || null,
         // 2026-09-27 — which vendor integrations this running instance has
@@ -38941,13 +39366,14 @@ async function handleRequestInner(req, res) {
       const session = isStaffCaller ? null : authenticate(req);
       const now = new Date().toISOString();
       const source = (typeof body.source === 'string' && body.source.trim()) ? body.source.trim() : (isStaffCaller ? 'account_management_upload' : 'manual');
-      const upsert = db.prepare(`INSERT INTO account_kpi_metrics (id, accountId, metricKey, label, fmt, period, value, yoyLabel, source, createdAt, updatedAt, updatedByMemberId) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
-        ON CONFLICT(accountId, metricKey, period) DO UPDATE SET label = excluded.label, fmt = excluded.fmt, value = excluded.value, yoyLabel = excluded.yoyLabel, source = excluded.source, updatedAt = excluded.updatedAt, updatedByMemberId = excluded.updatedByMemberId`);
-      metrics.forEach(m => {
-        upsert.run(generateId('AKM'), accountId, m.metricKey.trim(), m.label.trim(), m.fmt, m.period, (m.value === undefined ? null : m.value), (typeof m.yoyLabel === 'string' && m.yoyLabel.trim()) ? m.yoyLabel.trim() : null, source, now, now, session ? (session.memberId || null) : null);
-      });
+      const kpiSql = `INSERT INTO account_kpi_metrics (id, accountId, metricKey, label, fmt, period, value, yoyLabel, source, createdAt, updatedAt, updatedByMemberId) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
+        ON CONFLICT(accountId, metricKey, period) DO UPDATE SET label = excluded.label, fmt = excluded.fmt, value = excluded.value, yoyLabel = excluded.yoyLabel, source = excluded.source, updatedAt = excluded.updatedAt, updatedByMemberId = excluded.updatedByMemberId`;
+      // 2026-12-04: one transaction and a read-back receipt (was one write per row with no check).
+      const kpiStmts = metrics.map(m => ({ sql: kpiSql, params: [generateId('AKM'), accountId, m.metricKey.trim(), m.label.trim(), m.fmt, m.period, (m.value === undefined ? null : m.value), (typeof m.yoyLabel === 'string' && m.yoyLabel.trim()) ? m.yoyLabel.trim() : null, source, now, now, session ? (session.memberId || null) : null] }));
+      const kpiOut = savedAndVerified(accountId, 'kpi_metrics', body.fileName, 'account_kpi_metrics', ['metricKey', 'period'], ['value'], metrics.map(m => ({ metricKey: m.metricKey.trim(), period: m.period, value: m.value })), kpiStmts, now);
+      if (kpiOut.error) return sendJson(res, 500, { error: kpiOut.error });
       logAccountDataAccess({ accountId, resource: 'account_kpi_metrics', action: 'write', actorType: isStaffCaller ? 'admin' : 'member', actorId: session ? (session.memberId || null) : null, actorAccountId: session ? session.accountId : accountId, recordCount: metrics.length, requestPath: req.url, detail: { source } });
-      return sendJson(res, 200, { saved: metrics.length, source });
+      return sendJson(res, 200, { saved: metrics.length, source, receipt: kpiOut.receipt });
     }
 
     // GET /api/accounts/:id/voice-decisions — 2026-09-12, AI Brain
@@ -42877,6 +43303,18 @@ Submit your response via the campaign_intake_turn tool.`;
       return sendJson(res, 200, { type, count: rows.length, rows: rows.map(r => ({ ...r, rawPayload: r.rawPayload ? JSON.parse(r.rawPayload) : null })) });
     }
 
+    // GET /api/admin/upload-health — the last reconciliation and self-test results. POST /api/admin/upload-selftest — run both now. (2026-12-04)
+    if (parts.length === 3 && parts[0] === 'api' && parts[1] === 'admin' && (parts[2] === 'upload-health' || parts[2] === 'upload-selftest')){
+      if (!adminTokenOk(req)) return sendJson(res, 401, { error: 'admin token required' });
+      if (req.method === 'POST' && parts[2] === 'upload-selftest'){
+        const rec = reconcileUploads(); const st = await runUploadSelfTest();
+        return sendJson(res, 200, { reconcile: rec, selfTest: st });
+      }
+      if (req.method === 'GET' && parts[2] === 'upload-health'){
+        const last = k => { const r = db.prepare('SELECT * FROM upload_checks WHERE kind = ? ORDER BY "checkedAt" DESC LIMIT 1').get(k); return r ? { checkedAt: aliasVal(r, 'checkedAt'), ok: !!r.ok, detail: JSON.parse(r.detail || 'null') } : null; };
+        return sendJson(res, 200, { reconcile: last('reconcile'), selfTest: last('selftest') });
+      }
+    }
     // GET /api/cron/sync-snowflake — 2026-09-13, the Vercel Cron target
     // for the nightly Snowflake sync (see vercel.json's `crons` entry).
     // Same fail-closed CRON_SECRET pattern as GET /api/cron/refresh-
@@ -43543,7 +43981,8 @@ Submit your response via the campaign_intake_turn tool.`;
       const row = ciReadRow(accountId, String(body.competitorName || '').trim());
       if (!row || !row.battleBrief) return sendJson(res, 400, { error: 'Generate the Battle Brief for this competitor first.' });
       let logo = null; try { const m = /^data:image\/png;base64,([A-Za-z0-9+\/=]+)$/.exec(String(body.logoPng || '')); if (m && m[1].length < 1500000) logo = Buffer.from(m[1], 'base64'); } catch (e){}
-      const hashB = docHash({ v: 1, b: row.battleBrief, p: row.profile && row.profile.mediaMixEstimate, s: (row.sources || []).map(x => x.url), c: account.company });
+      try { row._priceSynopsis = priceSynopsis(accountId, row.competitorName); } catch (e){}
+      const hashB = docHash({ v: 2, ps: row._priceSynopsis || '', b: row.battleBrief, p: row.profile && row.profile.mediaMixEstimate, s: (row.sources || []).map(x => x.url), c: account.company });
       const slugB = ciKey(row.competitorName).replace(/\s+/g, '-') || 'competitor';
       if (!body.regenerate){ const hit = docFind(accountId, 'battle_brief', ciKey(row.competitorName), hashB); if (hit && hit.buf.length) return docSendPdf(res, hit.buf, `battle-brief-${slugB}.pdf`, { 'X-VL-Layout': 'branded', 'X-VL-Saved': 'reused' }); }
       let pdf = null, layoutNote = '';
@@ -54413,9 +54852,9 @@ Write 1-3 concrete, specific observations as a single short paragraph (this is a
         }
         stmts.push({ sql: 'INSERT INTO account_website_users_monthly (accountId, year, month, region, users, updatedAt) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(accountId, year, month, region) DO UPDATE SET users = excluded.users, updatedAt = excluded.updatedAt', params: [accountId, year, month, region, users, now] });
       }
-      try { db.batch(stmts, 60000); }
-      catch (e){ console.error('[website-users-monthly] save failed, nothing changed:', e.message); return sendJson(res, 500, { error: `Not saved: ${e.message}. Your existing numbers are unchanged.` }); }
-      return sendJson(res, 200, { accountId, year, saved: rowsIn.length, updatedAt: now });
+      const wuOut = savedAndVerified(accountId, 'website_users_monthly', body.fileName, 'account_website_users_monthly', ['year', 'month', 'region'], ['users'], rowsIn.map(r => ({ year, month: parseInt(r.month, 10), region: String(r.region || '').trim(), users: r.users })), stmts, now);
+      if (wuOut.error) return sendJson(res, 500, { error: wuOut.error });
+      return sendJson(res, 200, { accountId, year, saved: rowsIn.length, updatedAt: now, receipt: wuOut.receipt });
     }
 
     // GET /api/accounts/:id/marketable-sizes — first-party DM/EM Marketable
@@ -54452,17 +54891,19 @@ Write 1-3 concrete, specific observations as a single short paragraph (this is a
         if (!(Number.isFinite(n) && n >= 0 && Number.isInteger(n))) throw new Error(`${label} must be a non-negative whole number or blank`);
         return n;
       };
+      const msStmts = [], msRows = [];
       for (const row of rowsIn){
         const generationKey = String(row.generationKey || '').trim();
         if (!MARKETABLE_SIZE_AUDIENCE_LABELS[generationKey]) return sendJson(res, 400, { error: `unknown generationKey: ${row.generationKey}` });
         let dm, em;
         try { dm = numOrNull(row.dmMarketable, 'dmMarketable'); em = numOrNull(row.emMarketable, 'emMarketable'); }
         catch (e){ return sendJson(res, 400, { error: e.message }); }
-        const existing = db.prepare('SELECT 1 FROM account_marketable_sizes WHERE accountId = ? AND "generationKey" = ?').get(accountId, generationKey);
-        if (existing) db.prepare('UPDATE account_marketable_sizes SET "dmMarketable" = ?, "emMarketable" = ?, updatedAt = ? WHERE accountId = ? AND "generationKey" = ?').run(dm, em, now, accountId, generationKey);
-        else db.prepare('INSERT INTO account_marketable_sizes (accountId, "generationKey", "dmMarketable", "emMarketable", updatedAt) VALUES (?, ?, ?, ?, ?)').run(accountId, generationKey, dm, em, now);
+        msStmts.push({ sql: 'INSERT INTO account_marketable_sizes (accountId, "generationKey", "dmMarketable", "emMarketable", updatedAt) VALUES (?, ?, ?, ?, ?) ON CONFLICT(accountId, "generationKey") DO UPDATE SET "dmMarketable" = excluded."dmMarketable", "emMarketable" = excluded."emMarketable", updatedAt = excluded.updatedAt', params: [accountId, generationKey, dm, em, now] });
+        msRows.push({ generationKey, dmMarketable: dm, emMarketable: em });
       }
-      return sendJson(res, 200, { accountId, saved: rowsIn.length, updatedAt: now });
+      const msOut = savedAndVerified(accountId, 'marketable_sizes', body.fileName, 'account_marketable_sizes', ['generationKey'], ['dmMarketable', 'emMarketable'], msRows, msStmts, now);
+      if (msOut.error) return sendJson(res, 500, { error: msOut.error });
+      return sendJson(res, 200, { accountId, saved: rowsIn.length, updatedAt: now, receipt: msOut.receipt });
     }
 
     // GET /api/accounts/:id/dm-cost-per-piece — first-party Direct Mail
@@ -54491,6 +54932,7 @@ Write 1-3 concrete, specific observations as a single short paragraph (this is a
       const rowsIn = Array.isArray(body.rows) ? body.rows : [];
       if (!rowsIn.length) return sendJson(res, 400, { error: 'rows is required' });
       const now = new Date().toISOString();
+      const dmStmts = [], dmRows = [];
       for (const row of rowsIn){
         const channel = String(row.channel || '').trim();
         if (!ACCOUNT_DM_CHANNELS.includes(channel)) return sendJson(res, 400, { error: `unknown channel: ${row.channel}` });
@@ -54500,11 +54942,12 @@ Write 1-3 concrete, specific observations as a single short paragraph (this is a
           if (!(Number.isFinite(n) && n >= 0)) return sendJson(res, 400, { error: 'costPerPiece must be a non-negative number or blank' });
           cost = n;
         }
-        const existing = db.prepare('SELECT 1 FROM account_dm_cost_per_piece WHERE accountId = ? AND channel = ?').get(accountId, channel);
-        if (existing) db.prepare('UPDATE account_dm_cost_per_piece SET "costPerPiece" = ?, updatedAt = ? WHERE accountId = ? AND channel = ?').run(cost, now, accountId, channel);
-        else db.prepare('INSERT INTO account_dm_cost_per_piece (accountId, channel, "costPerPiece", updatedAt) VALUES (?, ?, ?, ?)').run(accountId, channel, cost, now);
+        dmStmts.push({ sql: 'INSERT INTO account_dm_cost_per_piece (accountId, channel, "costPerPiece", updatedAt) VALUES (?, ?, ?, ?) ON CONFLICT(accountId, channel) DO UPDATE SET "costPerPiece" = excluded."costPerPiece", updatedAt = excluded.updatedAt', params: [accountId, channel, cost, now] });
+        dmRows.push({ channel, costPerPiece: cost });
       }
-      return sendJson(res, 200, { accountId, saved: rowsIn.length, updatedAt: now });
+      const dmOut = savedAndVerified(accountId, 'dm_cost_per_piece', body.fileName, 'account_dm_cost_per_piece', ['channel'], ['costPerPiece'], dmRows, dmStmts, now);
+      if (dmOut.error) return sendJson(res, 500, { error: dmOut.error });
+      return sendJson(res, 200, { accountId, saved: rowsIn.length, updatedAt: now, receipt: dmOut.receipt });
     }
 
     // GET /api/accounts/:id/dm-format-cost — Direct Mail cost-per-piece by
@@ -54707,6 +55150,7 @@ Write 1-3 concrete, specific observations as a single short paragraph (this is a
       const rowsIn = Array.isArray(body.rows) ? body.rows : [];
       if (!rowsIn.length) return sendJson(res, 400, { error: 'rows is required' });
       const now = new Date().toISOString();
+      const mgStmts = [], mgRows = [];
       for (const row of rowsIn){
         const publication = String(row.publication || '').trim();
         const adFormat = String(row.adFormat || '').trim();
@@ -54717,11 +55161,12 @@ Write 1-3 concrete, specific observations as a single short paragraph (this is a
           if (!(Number.isFinite(n) && n >= 0)) return sendJson(res, 400, { error: 'costPerInsertion must be a non-negative number or blank' });
           cost = n;
         }
-        const existing = db.prepare('SELECT 1 FROM account_magazine_cost WHERE accountId = ? AND publication = ? AND "adFormat" = ?').get(accountId, publication, adFormat);
-        if (existing) db.prepare('UPDATE account_magazine_cost SET "costPerInsertion" = ?, updatedAt = ? WHERE accountId = ? AND publication = ? AND "adFormat" = ?').run(cost, now, accountId, publication, adFormat);
-        else db.prepare('INSERT INTO account_magazine_cost (accountId, publication, "adFormat", "costPerInsertion", updatedAt) VALUES (?, ?, ?, ?, ?)').run(accountId, publication, adFormat, cost, now);
+        mgStmts.push({ sql: 'INSERT INTO account_magazine_cost (accountId, publication, "adFormat", "costPerInsertion", updatedAt) VALUES (?, ?, ?, ?, ?) ON CONFLICT(accountId, publication, "adFormat") DO UPDATE SET "costPerInsertion" = excluded."costPerInsertion", updatedAt = excluded.updatedAt', params: [accountId, publication, adFormat, cost, now] });
+        mgRows.push({ publication, adFormat, costPerInsertion: cost });
       }
-      return sendJson(res, 200, { accountId, saved: rowsIn.length, updatedAt: now });
+      const mgOut = savedAndVerified(accountId, 'magazine_cost', body.fileName, 'account_magazine_cost', ['publication', 'adFormat'], ['costPerInsertion'], mgRows, mgStmts, now);
+      if (mgOut.error) return sendJson(res, 500, { error: mgOut.error });
+      return sendJson(res, 200, { accountId, saved: rowsIn.length, updatedAt: now, receipt: mgOut.receipt });
     }
 
 
@@ -55219,6 +55664,22 @@ Write 1-3 concrete, specific observations as a single short paragraph (this is a
       return sendJson(res, 200, { accountId, batchId: bid, restored: retiredN, months: per.length, rollup });
     }
 
+    // GET  /api/accounts/:id/ai-opportunity       — where competitors are cited in AI answers and the client is not, by source, with the team that would act
+    // POST /api/accounts/:id/ai-opportunity/run  — ask each connected AI assistant the competitor questions now
+    if (parts[0] === 'api' && parts[1] === 'accounts' && parts[3] === 'ai-opportunity' && parts.length <= 5){
+      const accountId = decodeURIComponent(parts[2]);
+      if (!requireAccount(req, res, accountId)) return;
+      const account = db.prepare('SELECT * FROM accounts WHERE accountId = ?').get(accountId);
+      if (!account) return sendJson(res, 404, { error: 'account not found' });
+      if (req.method === 'GET' && parts.length === 4) return sendJson(res, 200, aicOpportunity(accountId, account));
+      if (req.method === 'POST' && parts[4] === 'run'){
+        const qs = aicCompetitorQuestions(accountId, account);
+        const r = aicStartRun(accountId, account, 'user', null, qs, 1);
+        if (r.error) return sendJson(res, 400, { error: r.error });
+        return sendJson(res, 200, r);
+      }
+      return sendJson(res, 404, { error: 'not found' });
+    }
     // GET  /api/accounts/:id/competitor-gaps       — the saved across-all-competitors read
     // POST /api/accounts/:id/competitor-gaps       — build (or rebuild) it from the saved briefs, prices and events
     if (parts[0] === 'api' && parts[1] === 'accounts' && parts[3] === 'competitor-gaps' && parts.length === 4){
@@ -55261,10 +55722,32 @@ Write 1-3 concrete, specific observations as a single short paragraph (this is a
     if (parts[0] === 'api' && parts[1] === 'accounts' && (parts[3] === 'price-spread' || parts[3] === 'price-points')){
       const accountId = decodeURIComponent(parts[2]);
       if (!requireAccount(req, res, accountId)) return;
+      if (req.method === 'GET' && parts[3] === 'price-spread' && parts[4] === 'export'){
+        const q = new URL(req.url, 'http://x').searchParams; const comp = q.get('competitor') || ''; const fmt = q.get('format') === 'xlsx' ? 'xlsx' : 'csv';
+        const { pts, spread } = priceExportRows(accountId, comp);
+        const slug = (comp ? ciKey(comp).replace(/\s+/g, '-') : 'all-competitors') || 'competitors'; const stamp = new Date().toISOString().slice(0, 10);
+        const ptCols = [['Competitor', p => p.competitor], ['Region', p => p.region], ['Itinerary', p => p.itinerary], ['Departure date', p => p.departureDate || ''], ['Days', p => p.lengthDays], ['Advertised per person', p => p.pricePerPerson], ['List per person', p => p.listPrice], ['Per day', p => p.perDay], ['List per day', p => p.listPerDay], ['Promotion', p => p.promoFlag], ['Promotion note', p => p.promoText], ['Verified', p => p.verified], ['Verified by', p => p.verifiedBy || ''], ['Manual price', p => p.manualPrice], ['Confidence', p => p.confidence && p.confidence.level], ['Captured', p => p.capturedAt ? String(p.capturedAt).slice(0, 10) : ''], ['Source', p => p.sourceUrl || '']];
+        const spCols = [['Competitor', r => r.competitor], ['Region', r => r.region], ['Departs', r => r.month], ['Prices', r => r.prices], ['Competitor low per day', r => r.low], ['Competitor median per day', r => r.median], ['Competitor high per day', r => r.high], ['You paid per day (median)', r => r.paidMedian], ['You paid per day (floor)', r => r.paidFloor], ['Guests behind your figure', r => r.paidGuests], ['Competitor vs you %', r => r.gapPct], ['Advertised savings %', r => r.savings], ['Promotion count', r => r.promo]];
+        if (fmt === 'csv'){
+          const cell = v => { const t = v == null ? '' : String(v); return /[",\n\r]/.test(t) ? '"' + t.replace(/"/g, '""') + '"' : t; };
+          const block = (cols, rows) => [cols.map(c => cell(c[0])).join(',')].concat(rows.map(r => cols.map(c => cell(c[1](r))).join(','))).join('\r\n');
+          const csv = '﻿' + 'Advertised price comparison (advertised prices are competitor list prices; "You paid" is from your transaction file)\r\n' + block(spCols, spread) + '\r\n\r\nPrice points\r\n' + block(ptCols, pts) + '\r\n\r\nNotes\r\n' + PRICE_MATCH_NOTES.map(cell).join('\r\n') + '\r\n';
+          res.writeHead(200, { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename="price-compare-${slug}-${stamp}.csv"` }); return res.end(csv);
+        }
+        const wb = new ExcelJS.Workbook(); wb.creator = 'Verilume'; wb.created = new Date();
+        const put = (name, cols, rows, widths) => { const ws = wb.addWorksheet(name, { views: [{ state: 'frozen', ySplit: 1 }] }); ws.columns = cols.map((c, i) => ({ header: c[0], key: 'c' + i, width: widths[i] || 16 })); rows.forEach(r => ws.addRow(cols.map(c => c[1](r)))); const h = ws.getRow(1); h.font = { bold: true, color: { argb: 'FFFFFFFF' } }; h.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF14213D' } }; h.alignment = { vertical: 'middle', wrapText: true }; ws.autoFilter = { from: { row: 1, column: 1 }, to: { row: 1, column: cols.length } }; return ws; };
+        const w1 = put('Spread vs paid', spCols, spread, [26, 18, 12, 9, 14, 14, 14, 14, 14, 12, 14, 12, 10]);
+        [5, 6, 7, 8, 9].forEach(c => { w1.getColumn(c).numFmt = '$#,##0'; w1.getColumn(8).numFmt = '$#,##0'; });
+        const w2 = put('Price points', ptCols, pts, [26, 16, 44, 14, 7, 14, 14, 11, 11, 11, 40, 9, 16, 12, 11, 12, 50]);
+        [6, 7, 8, 9, 14].forEach(c => { w2.getColumn(c).numFmt = '$#,##0'; });
+        const w3 = wb.addWorksheet('Notes'); [['Advertised prices are what the competitor shows on its own website, per person. "Per day" divides by trip length so trips compare.'], [PRICE_MATCH_NOTES[0]], [PRICE_MATCH_NOTES[1]], ['"You paid" is the median price per person per day from your transaction file for future sailings, by Creative Focus region and sail month, with at least 20 guests and in line with the region. The floor is the 10th percentile.'], ['Competitor vs you % = (competitor median - you paid median) / you paid median. Negative means the competitor advertises below what your guests paid.'], ['Prices marked Verified N have not been checked by a person. Check them against the competitor page before quoting.'], ['Exported ' + new Date().toISOString().slice(0, 10) + ' from Verilume.']].forEach(r => w3.addRow(r)); w3.getColumn(1).width = 120; w3.getColumn(1).alignment = { wrapText: true, vertical: 'top' };
+        const buf = await wb.xlsx.writeBuffer();
+        res.writeHead(200, { 'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'Content-Disposition': `attachment; filename="price-compare-${slug}-${stamp}.xlsx"` }); return res.end(Buffer.from(buf));
+      }
       if (req.method === 'GET' && parts[3] === 'price-spread' && parts.length === 4){
         const pts = db.prepare('SELECT * FROM competitor_price_points WHERE accountId = ? ORDER BY competitorName, region, departureDate').all(accountId).map(pricePointOut);
         const runs = db.prepare('SELECT competitorName, ranAt, status, rows, note FROM competitor_price_runs WHERE accountId = ? ORDER BY ranAt DESC LIMIT 20').all(accountId).map(r => ({ competitor: aliasVal(r, 'competitorName'), ranAt: aliasVal(r, 'ranAt'), status: aliasVal(r, 'status'), rows: Number(aliasVal(r, 'rows')) || 0, note: aliasVal(r, 'note') }));
-        return sendJson(res, 200, { accountId, basis: 'Advertised price per person; the client side is price paid from the transaction file.', points: pts, spread: priceSpread(pts), atlas: atlasPriceSide(accountId), runs });
+        return sendJson(res, 200, { accountId, basis: 'Advertised price per person; the client side is price paid from the transaction file.', points: pts, spread: priceSpread(pts), atlas: atlasPriceSide(accountId), synopsis: (() => { const o = {}; Array.from(new Set(pts.map(p => p.competitorKey))).forEach(k => { const nm = (pts.find(p => p.competitorKey === k) || {}).competitor; try { o[k] = priceSynopsis(accountId, nm); } catch (e){} }); return o; })(), runs });
       }
       if (req.method === 'POST' && parts[3] === 'price-spread' && parts[4] === 'capture'){
         const body = await readBody(req);
@@ -55591,13 +56074,17 @@ Write 1-3 concrete, specific observations as a single short paragraph (this is a
         if (Number.isNaN(transactions) || Number.isNaN(revenue)) return sendJson(res, 400, { error: `${productGroup || '(all)'} ${year}-${month}: transactions / revenue must be non-negative numbers or blank` });
         clean.push({ year, month, productGroup, transactions, revenue });
       }
-      // Optional "replace these months": clears typed-in rows for those months first. Rows calculated from the booking file are left alone (the upsert below still updates a matching one).
-      (Array.isArray(body.replacePeriods) ? body.replacePeriods : []).forEach(rp => { const ry = parseInt(rp.year, 10), rm = parseInt(rp.month, 10); if (ry >= 2000 && rm >= 1 && rm <= 12){ try { db.prepare("DELETE FROM account_transactions_monthly WHERE accountId = ? AND year = ? AND month = ? AND (source IS NULL OR source <> 'guest_bookings')").run(accountId, ry, rm); } catch (e){ console.warn('transactions replace failed', e.message); } } });
-      const upsert = db.prepare(`INSERT INTO account_transactions_monthly (accountId, year, month, "productGroup", transactions, revenue, updatedAt)
+      // Optional "replace these months": clears typed-in rows for those months first. Rows calculated from the booking file are left alone.
+      // 2026-12-04: the clear and every upsert now run as ONE transaction with a read-back receipt; a failure leaves the live rows untouched (was row by row, errors swallowed).
+      const stmts = [];
+      (Array.isArray(body.replacePeriods) ? body.replacePeriods : []).forEach(rp => { const ry = parseInt(rp.year, 10), rm = parseInt(rp.month, 10); if (ry >= 2000 && rm >= 1 && rm <= 12) stmts.push({ sql: "DELETE FROM account_transactions_monthly WHERE accountId = ? AND year = ? AND month = ? AND (source IS NULL OR source <> 'guest_bookings')", params: [accountId, ry, rm] }); });
+      const upsertSql = `INSERT INTO account_transactions_monthly (accountId, year, month, "productGroup", transactions, revenue, updatedAt)
         VALUES (?, ?, ?, ?, ?, ?, ?)
-        ON CONFLICT(accountId, year, month, "productGroup") DO UPDATE SET transactions = excluded.transactions, revenue = excluded.revenue, updatedAt = excluded.updatedAt`);
-      clean.forEach(r => upsert.run(accountId, r.year, r.month, r.productGroup, r.transactions, r.revenue, now));
-      return sendJson(res, 200, { accountId, saved: clean.length, updatedAt: now });
+        ON CONFLICT(accountId, year, month, "productGroup") DO UPDATE SET transactions = excluded.transactions, revenue = excluded.revenue, updatedAt = excluded.updatedAt`;
+      clean.forEach(r => stmts.push({ sql: upsertSql, params: [accountId, r.year, r.month, r.productGroup, r.transactions, r.revenue, now] }));
+      const out = savedAndVerified(accountId, 'transactions_monthly', body.fileName, 'account_transactions_monthly', ['year', 'month', 'productGroup'], ['transactions', 'revenue'], clean, stmts, now);
+      if (out.error) return sendJson(res, 500, { error: out.error });
+      return sendJson(res, 200, { accountId, saved: clean.length, updatedAt: now, receipt: out.receipt });
     }
     // DELETE /api/accounts/:id/transactions-monthly?year=&month=[&productGroup=]
     if (req.method === 'DELETE' && parts.length === 4 && parts[0] === 'api' && parts[1] === 'accounts' && parts[3] === 'transactions-monthly'){
@@ -56106,9 +56593,9 @@ Write 1-3 concrete, specific observations as a single short paragraph (this is a
         }
         stmts.push({ sql: planSql, params: [accountId, year, kind, label, ...ANNUAL_PLAN_NUMERIC_FIELDS.map(f => vals[f]), notes, detailsJson, now] });
       }
-      try { db.batch(stmts, 60000); }
-      catch (e){ console.error('[annual-plan] save failed, nothing changed:', e.message); return sendJson(res, 500, { error: `Not saved: ${e.message}. Your existing plan is unchanged.` }); }
-      return sendJson(res, 200, { accountId, saved: rowsIn.length, updatedAt: now });
+      const apOut = savedAndVerified(accountId, 'annual_plan', body.fileName, 'account_annual_plan', ['year', 'kind'], ANNUAL_PLAN_NUMERIC_FIELDS, rowsIn.map(r => Object.assign({ year: parseInt(r.year, 10), kind: String(r.kind || '').trim() }, ANNUAL_PLAN_NUMERIC_FIELDS.reduce((o, f) => { o[f] = (r[f] === '' || r[f] == null) ? 0 : r[f]; return o; }, {}))), stmts, now);
+      if (apOut.error) return sendJson(res, 500, { error: apOut.error });
+      return sendJson(res, 200, { accountId, saved: rowsIn.length, updatedAt: now, receipt: apOut.receipt });
     }
 
     // GET /api/accounts/:id/marketing-budget-uploads — history, most recent
@@ -57925,7 +58412,7 @@ if (require.main === module) {
   server.listen(PORT, () => { console.log(`CXMedia.AI demo backend listening on http://localhost:${PORT}`); setTimeout(enforceRlsEverywhere, 20000); setInterval(enforceRlsEverywhere, 10 * 60 * 1000); });
   setTimeout(enforceRlsOnPublicTables, 5000);
   try { startModelWatch(); } catch (e){ console.error('[model-watch] could not start:', e && e.message); }
-  try { startWebsiteMonitor(); startPriceQuarterly(); startCompetitorEventsWatch(); } catch (e){ console.error('[website-monitor] could not start:', e && e.message); }
+  try { startWebsiteMonitor(); startPriceQuarterly(); startCompetitorEventsWatch(); startAicWeekly(); startUploadChecks(); } catch (e){ console.error('[website-monitor] could not start:', e && e.message); }
   // One-time cleanup: earlier builds saved templated "Claude reasoning from
   // known category patterns" trends text and templated competitor notes into
   // account records. Those must never display, so blank them (idempotent).
