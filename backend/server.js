@@ -98,7 +98,7 @@ const path = require('path');
 // any DATABASE_URL question. If a request's logs don't show this exact
 // line, the crash-fix deploy hasn't actually taken effect yet, no matter
 // what the deploy dashboard says.
-console.log('[server.js] BUILD MARKER: 2026-12-05-battle-verilume-only-1 (also check GET /api/health -> buildStamp)');
+console.log('[server.js] BUILD MARKER: 2026-12-05-battle-in-console-1 (also check GET /api/health -> buildStamp)');
 const crypto = require('crypto');
 const fs = require('fs');
 const { spawn } = require('child_process');
@@ -36660,14 +36660,55 @@ async function handleRequestInner(req, res) {
       }
       // GET/POST /api/platform/spark-settings — trial length and the Starter Kit monthly draft allowance (Spark gets the prorated share).
       // GET /api/platform/battle — Verilume's OWN competitor Battle Briefs only (the Verilume brand account), for the brand marketing team. Never returns another client's briefs. (2026-12-05)
-      if (req.method === 'GET' && parts.length === 3 && sub === 'battle'){
+      const battleVid = () => {
         let vid = String(process.env.VERILUME_ACCOUNT_ID || '').trim();
         if (!vid){ const a = db.prepare("SELECT accountId FROM accounts WHERE lower(trim(company)) = 'verilume' ORDER BY createdAt DESC LIMIT 1").get(); vid = a ? aliasVal(a, 'accountId') : ''; }
+        return vid;
+      };
+      const battleList = (vid) => {
+        const names = db.prepare('SELECT competitorName FROM competitor_profiles WHERE accountId = ?').all(vid).map(r => aliasVal(r, 'competitorName'));
+        return names.map(n => ciReadRow(vid, n)).filter(Boolean).map(r => ({ name: r.competitorName, website: r.websiteUrl, battleGeneratedAt: r.battleGeneratedAt, profileGeneratedAt: r.profileGeneratedAt, sourceCount: (r.sources || []).length, hasProfile: !!r.profile, brief: r.battleBrief || null }));
+      };
+      if (req.method === 'GET' && parts.length === 3 && sub === 'battle'){
+        const vid = battleVid();
         if (!vid) return sendJson(res, 200, { account: null, competitors: [] });
         const acct = db.prepare('SELECT company FROM accounts WHERE accountId = ?').get(vid);
-        const names = db.prepare('SELECT competitorName FROM competitor_profiles WHERE accountId = ?').all(vid).map(r => aliasVal(r, 'competitorName'));
-        const competitors = names.map(n => ciReadRow(vid, n)).filter(Boolean).map(r => ({ name: r.competitorName, website: r.websiteUrl, battleGeneratedAt: r.battleGeneratedAt, sourceCount: (r.sources || []).length, brief: r.battleBrief || null }));
-        return sendJson(res, 200, { account: { id: vid, company: acct ? aliasVal(acct, 'company') : 'Verilume' }, competitors });
+        return sendJson(res, 200, { account: { id: vid, company: acct ? aliasVal(acct, 'company') : 'Verilume' }, competitors: battleList(vid) });
+      }
+      // POST /api/platform/battle/research — add a Verilume competitor and build its sourced profile, entirely inside the team console.
+      // POST /api/platform/battle/brief — generate the Battle Brief for one of Verilume's competitors. The Verilume account is only a data scope; nothing here opens a client portal.
+      if (req.method === 'POST' && parts.length === 4 && sub === 'battle' && (parts[3] === 'research' || parts[3] === 'brief')){
+        if (me.role === 'readonly') return sendJson(res, 403, { error: 'Read-only team members cannot run research.' });
+        const vid = battleVid();
+        if (!vid) return sendJson(res, 400, { error: 'No Verilume account found.' });
+        const account = db.prepare('SELECT * FROM accounts WHERE accountId = ?').get(vid);
+        if (!account) return sendJson(res, 404, { error: 'Verilume account not found.' });
+        const body = await readBody(req) || {};
+        const competitorName = String(body.competitorName || '').trim().slice(0, 120);
+        if (!competitorName) return sendJson(res, 400, { error: 'Competitor name is required.' });
+        if (parts[3] === 'research'){
+          let gathered, profile;
+          try {
+            gathered = await ciGatherSources(account, competitorName, body.websiteUrl);
+            if (!gathered.sources.length) return sendJson(res, 200, { ok: false, error: 'No public sources could be read for ' + competitorName + '. Check the website address and try again.' });
+            profile = await ciBuildProfile(account, competitorName, gathered); profile.irDocs = gathered.irDocs || []; profile.secFacts = gathered.secFacts ? { url: gathered.secFacts.url, name: gathered.secFacts.name, years: gathered.secFacts.years, text: gathered.secFacts.text } : null;
+          } catch (e){ return sendJson(res, 502, { ok: false, error: 'Research failed: ' + String(e && e.message || e).slice(0, 200) }); }
+          const now = new Date().toISOString();
+          const existing = db.prepare('SELECT battleBriefJson FROM competitor_profiles WHERE accountId = ? AND competitorKey = ?').get(vid, ciKey(competitorName));
+          db.prepare(`INSERT INTO competitor_profiles (accountId, competitorKey, competitorName, websiteUrl, sourcesJson, profileJson, battleBriefJson, sourcesFetchedAt, profileGeneratedAt, battleGeneratedAt, updatedAt)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?)
+            ON CONFLICT(accountId, competitorKey) DO UPDATE SET competitorName=excluded.competitorName, websiteUrl=excluded.websiteUrl, sourcesJson=excluded.sourcesJson, profileJson=excluded.profileJson, sourcesFetchedAt=excluded.sourcesFetchedAt, profileGeneratedAt=excluded.profileGeneratedAt, updatedAt=excluded.updatedAt`)
+            .run(vid, ciKey(competitorName), competitorName, gathered.website || null, JSON.stringify(gathered.sources), JSON.stringify(profile), existing ? (aliasVal(existing, 'battleBriefJson') || null) : null, now, now, null, now);
+          return sendJson(res, 200, { ok: true, competitors: battleList(vid) });
+        }
+        const row = ciReadRow(vid, competitorName);
+        if (!row || !row.profile) return sendJson(res, 400, { ok: false, error: 'Run research for ' + competitorName + ' first.' });
+        let brief;
+        try { brief = await ciBuildBattleBrief(account, row.competitorName, row.trend ? Object.assign({ multiYearTrend: { direction: row.trend.direction, years: (row.trend.years || []).map(y => { const c = Object.assign({}, y); delete c.sources; return c; }), strategyShifts: (row.trend.strategyShifts || []).map(x => x.text) } }, row.profile) : row.profile, row.sources); }
+        catch (e){ return sendJson(res, 502, { ok: false, error: 'Battle Brief failed: ' + String(e && e.message || e).slice(0, 200) }); }
+        const now = new Date().toISOString();
+        db.prepare('UPDATE competitor_profiles SET battleBriefJson = ?, battleGeneratedAt = ?, updatedAt = ? WHERE accountId = ? AND competitorKey = ?').run(JSON.stringify(brief), now, now, vid, ciKey(competitorName));
+        return sendJson(res, 200, { ok: true, competitors: battleList(vid) });
       }
       // GET/POST/DELETE /api/platform/partnerships — staff-only pipeline of partnership opportunities for Verilume (Team Console, Partnerships tab).
       if (parts.length === 3 && sub === 'partnerships'){
@@ -37198,7 +37239,7 @@ async function handleRequestInner(req, res) {
         dbReachable, dbMs, ...(dbError ? { dbError } : {}),
         queues: { claude: aiQueues.anthropic.snapshot(), openai: aiQueues.openai.snapshot(), xai: aiQueues.xai.snapshot(), gemini: aiQueues.gemini.snapshot(), voice: voiceQueue.snapshot() },
         dbHost: (() => { try { return process.env.DATABASE_URL ? new URL(process.env.DATABASE_URL).hostname : null; } catch (e){ return 'unparseable DATABASE_URL'; } })(),
-        buildStamp: '2026-12-05-battle-verilume-only-1', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
+        buildStamp: '2026-12-05-battle-in-console-1', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
         interviewWeeklyCap: INTERVIEW_WEEKLY_CAP,
         xaiPrModel: (process.env.XAI_PR_MODEL || '').trim() || null,
         // 2026-09-27 — which vendor integrations this running instance has
