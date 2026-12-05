@@ -868,7 +868,9 @@ function ucRender(d){
   }
   if (rc){
     const d = rc.detail; const issues = d && (d.issues || d.problems || d.findings);
-    h += `<h3 style="margin:0 0 6px;">Client data check: ${pill(rc.ok)} <span class="sub" style="font-weight:400;">${esc(when(rc))}</span></h3>` + (Array.isArray(issues) && issues.length ? `<ul>${issues.map(i => `<li>${esc(typeof i === 'string' ? i : ((i.accountId ? i.accountId + ': ' : '') + (i.problem || '')))}</li>`).join('')}</ul>` : '<p class="sub">Transaction totals have not dropped below the last upload receipt for any client.</p>');
+    h += `<h3 style="margin:0 0 6px;">Client data check: ${pill(rc.ok)} <span class="sub" style="font-weight:400;">${esc(when(rc))}</span></h3>` + (Array.isArray(issues) && issues.length ? `<ul>${issues.map(i => `<li>${esc(typeof i === 'string' ? i : ((i.accountId ? i.accountId + ': ' : '') + (i.problem || '')))}</li>`).join('')}</ul>` : '<p class="sub">Transaction totals have not dropped below the last upload receipt for any client.</p>')
+    const nts = (d && d.notes) || [];
+    if (nts.length) h += `<p class="sub" style="margin:10px 0 4px;">Notes (not failures):</p><ul class="sub">${nts.map(n => `<li>${esc((n.accountId ? n.accountId + ': ' : '') + n.note)}</li>`).join('')}</ul>`;
   }
   $('ucBody').innerHTML = h;
 }
