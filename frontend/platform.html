@@ -242,9 +242,10 @@
       <h2>Battle: Verilume's competitors</h2>
       <p class="sub" style="margin:0 0 14px;">Battle Briefs for the Verilume brand, written for the Verilume marketing team. This tab shows Verilume's own competitors only. Client briefs stay inside each client's account.</p>
       <div id="btlMsg" class="empty" style="margin-bottom:12px;"></div>
-      <div style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:18px;">
-        <button class="btn small" onclick="btlOpen('competitorTracking')">Add or refresh competitors and briefs</button>
-        <button class="btn small ghost" onclick="btlOpen('competitivePositioning')">Open positioning</button>
+      <div id="btlForm" style="display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end;margin-bottom:18px;">
+        <label style="display:flex;flex-direction:column;font-size:12.5px;gap:4px;">Competitor name<input id="btlName" type="text" maxlength="120" placeholder="e.g. Nexus AI" style="min-width:220px;"></label>
+        <label style="display:flex;flex-direction:column;font-size:12.5px;gap:4px;">Website<input id="btlSite" type="text" maxlength="200" placeholder="https://" style="min-width:260px;"></label>
+        <button class="btn small" id="btlAdd" onclick="btlResearch($('btlName').value,$('btlSite').value)">Add and run research</button>
       </div>
       <div id="btlBody"></div>
     </div>
@@ -813,7 +814,7 @@ async function btlInit(){
   btlAccount = r.data.account;
   if (!btlAccount){ $('btlMsg').textContent = 'No account named Verilume was found. Create one, or set VERILUME_ACCOUNT_ID on the server.'; return; }
   const list = r.data.competitors || [];
-  $('btlMsg').textContent = list.length ? '' : 'No competitors added for Verilume yet. Use the first button to add them, starting with Nexus AI (complementary) and EveryCatch (different category, watch only), then generate each Battle Brief.';
+  $('btlMsg').textContent = list.length ? '' : 'No competitors added for Verilume yet. Add them above, starting with Nexus AI (complementary) and EveryCatch (different category, watch only), then generate each Battle Brief.';
   const sec = (t, arr) => arr && arr.length ? `<h4 style="margin:12px 0 4px;font-size:13.5px;">${esc(t)}</h4><ul style="margin:0;padding-left:20px;">${arr.join('')}</ul>` : '';
   $('btlBody').innerHTML = list.map(c => {
     const b = c.brief;
@@ -826,16 +827,24 @@ async function btlInit(){
       sec('Counter-moves', (b.counterMoves || []).map(x => `<li>[${esc(x.horizon)}] ${esc(x.move)}: ${esc(x.why)}</li>`)) +
       sec('Watch list', (b.watchList || []).map(x => `<li>${esc(x)}</li>`)) +
       (b.confidenceNote ? `<p class="sub" style="margin:10px 0 0;">${esc(b.confidenceNote)}</p>` : '')
-    ) : '<p class="sub" style="margin:0;">No Battle Brief generated yet. Open the competitor section to generate it.</p>';
-    return `<details style="border:1px solid var(--line);border-radius:12px;padding:12px 16px;margin-bottom:10px;"><summary style="cursor:pointer;font-weight:600;">${esc(c.name)}${c.battleGeneratedAt ? ' <span class="sub" style="font-weight:400;">Brief ' + esc(new Date(c.battleGeneratedAt).toLocaleDateString()) + ' · ' + c.sourceCount + ' sources</span>' : ''}</summary><div style="margin-top:8px;">${body}</div></details>`;
+    ) : '<p class="sub" style="margin:0;">No Battle Brief generated yet.</p>';
+    return `<details style="border:1px solid var(--line);border-radius:12px;padding:12px 16px;margin-bottom:10px;"><summary style="cursor:pointer;font-weight:600;">${esc(c.name)}${c.battleGeneratedAt ? ' <span class="sub" style="font-weight:400;">Brief ' + esc(new Date(c.battleGeneratedAt).toLocaleDateString()) + ' · ' + c.sourceCount + ' sources</span>' : ''}</summary><div style="margin-top:8px;">${body}<div style="display:flex;gap:8px;margin-top:12px;"><button class="btn small" data-n="${esc(c.name)}" onclick="btlBrief(this.dataset.n)">${b ? 'Regenerate Battle Brief' : 'Generate Battle Brief'}</button><button class="btn small ghost" data-n="${esc(c.name)}" data-w="${esc(c.website||'')}" onclick="btlResearch(this.dataset.n,this.dataset.w)">Refresh research</button></div></div></details>`;
   }).join('');
 }
-async function btlOpen(step){
-  if (!btlAccount){ $('btlMsg').textContent = 'No Verilume account to open.'; return; }
-  const r0 = await api('GET', 'view-as-options?accountId=' + encodeURIComponent(btlAccount.id));
-  if (!r0.ok){ $('btlMsg').textContent = (r0.data && r0.data.error) || 'Could not open the Verilume account.'; return; }
-  await startView({ accountId: btlAccount.id }, step);
+async function btlRun(path, body, working){
+  $('btlMsg').textContent = working;
+  document.querySelectorAll('#paneBattle button').forEach(x => x.disabled = true);
+  const r = await api('POST', 'battle/' + path, body);
+  document.querySelectorAll('#paneBattle button').forEach(x => x.disabled = false);
+  if (!r.ok || !r.data || r.data.ok === false){ $('btlMsg').textContent = (r.data && r.data.error) || 'That did not finish. Try again in a minute.'; return; }
+  await btlInit();
 }
+function btlResearch(name, site){
+  name = String(name || '').trim();
+  if (!name){ $('btlMsg').textContent = 'Enter a competitor name first.'; return; }
+  btlRun('research', { competitorName: name, websiteUrl: String(site || '').trim() }, 'Reading public sources for ' + name + '. This can take a minute or two.');
+}
+function btlBrief(name){ btlRun('brief', { competitorName: name }, 'Writing the Battle Brief for ' + name + '. This can take a minute.'); }
 // ---- Partnerships (2026-12-04)
 let ptRows = [], ptStatuses = [], ptEditing = null;
 const PT_KIND = { complementary: 'Complementary product', marketplace: 'Marketplace or integration', agency: 'Agency or channel' };
