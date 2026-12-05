@@ -98,7 +98,7 @@ const path = require('path');
 // any DATABASE_URL question. If a request's logs don't show this exact
 // line, the crash-fix deploy hasn't actually taken effect yet, no matter
 // what the deploy dashboard says.
-console.log('[server.js] BUILD MARKER: 2026-12-05-battle-parity-2 (also check GET /api/health -> buildStamp)');
+console.log('[server.js] BUILD MARKER: 2026-12-05-trend-none-1 (also check GET /api/health -> buildStamp)');
 const crypto = require('crypto');
 const fs = require('fs');
 const { spawn } = require('child_process');
@@ -35518,14 +35518,16 @@ function ciPickTrendDocs(irDocs){
 async function ciBuildTrend(account, competitorName, row){
   const picks = ciPickTrendDocs(row.profile && row.profile.irDocs);
   const sf = row.profile && row.profile.secFacts;
-  if (!picks.length && !sf) return { none: true, error: 'No annual or quarterly investor documents were found for ' + competitorName + '.' };
+  const checkedInfo = { investorDocsFound: ((row.profile && row.profile.irDocs) || []).length, investorDocsRead: 0, secStructuredData: !!sf };
+  if (!picks.length && !sf) return { none: true, checked: checkedInfo, error: 'No annual or quarterly investor documents or SEC filings were found for ' + competitorName + '. Private companies usually publish none.' };
   const reads = [];
   for (let i = 0; i < picks.length; i += 2){ const batch = picks.slice(i, i + 2); reads.push(...await Promise.all(batch.map(async p => ({ p, r: await ciFetchPdfText(p.url, { maxPages: 120, timeoutMs: 60000, maxBytes: 40 * 1024 * 1024 }) })))); }
   const sources = []; const failed = [];
   reads.forEach(({ p, r }) => { if (!r.ok){ failed.push(p.label + ' (' + r.error + ')'); return; } const ex = ciTrendExcerpt(r.text); if (!ex){ failed.push(p.label + ' (no commercial passages found)'); return; } sources.push({ id: 'T' + (sources.length + 1), kind: p.kind === 'annual' ? 'annual report' : 'quarterly report', year: p.year, url: p.url, title: p.label, excerpt: ex }); });
   if (sf && sf.text) sources.unshift({ id: 'T0', kind: 'SEC structured data', year: (sf.years && sf.years.length ? sf.years[sf.years.length - 1].year : ''), url: sf.url, title: 'SEC EDGAR structured financial data' + (sf.name ? ' for ' + sf.name : ''), excerpt: sf.text });
   sources.forEach((x, i) => { x.id = 'T' + (i + 1); });
-  if (!sources.length) return { none: true, error: 'The investor documents could not be read this time. ' + (failed.length ? 'Try again shortly.' : '') };
+  checkedInfo.investorDocsRead = reads.filter(x => x.r && x.r.ok).length; checkedInfo.unread = failed.slice(0, 6);
+  if (!sources.length) return { none: true, checked: checkedInfo, error: 'The investor documents found for ' + competitorName + ' could not be read or held no commercial figures.' };
   const src = sources.map(s => `[${s.id}] (${s.kind}, ${s.year}) ${s.title}\n${s.excerpt}`).join('\n\n=====\n\n');
   const prompt = `You are analysing the multi-year trend of a competitor, ${competitorName}, from its own investor documents, for a strategist at ${account.company || 'the client'} (${account.industry || 'industry not set'}).
 
@@ -35547,6 +35549,9 @@ Submit via the competitor_trend tool.`;
   const out = await callClaudeForJSON({ model: ANTHROPIC_STANDARD_MODEL, maxTokens: 5000, content: prompt, toolName: 'competitor_trend', toolDescription: 'Submit the sourced multi-year trend analysis.', schema: CI_TREND_SCHEMA, timeoutMs: 120000 });
   out.sources = sources.map(s => ({ id: s.id, kind: s.kind, year: s.year, url: s.url, title: s.title }));
   if (failed.length) out.skipped = failed;
+  const metricKeys = ['revenue', 'marketingAndSales', 'guestsOrPassengers', 'capacityOrOccupancy', 'pricingOrYield', 'channelMix', 'ebitda'];
+  const anyFigure = (out.years || []).some(y => metricKeys.some(k => y && y[k]));
+  if (!anyFigure && !(out.strategyShifts || []).length) return { none: true, checked: checkedInfo, error: 'The documents were read but stated no figures or changes that could be confirmed as a trend.' };
   return out;
 }
 async function ciBuildBattleBrief(account, competitorName, profile, sources){
@@ -36757,7 +36762,7 @@ async function handleRequestInner(req, res) {
         const row = ciReadRow(vid, competitorName);
         if (!row || !row.profile) return sendJson(res, 400, { ok: false, error: 'Run research for ' + competitorName + ' first.' });
         let brief;
-        try { brief = await ciBuildBattleBrief(account, row.competitorName, row.trend ? Object.assign({ multiYearTrend: { direction: row.trend.direction, years: (row.trend.years || []).map(y => { const c = Object.assign({}, y); delete c.sources; return c; }), strategyShifts: (row.trend.strategyShifts || []).map(x => x.text) } }, row.profile) : row.profile, row.sources); }
+        try { brief = await ciBuildBattleBrief(account, row.competitorName, row.trend && !row.trend.none ? Object.assign({ multiYearTrend: { direction: row.trend.direction, years: (row.trend.years || []).map(y => { const c = Object.assign({}, y); delete c.sources; return c; }), strategyShifts: (row.trend.strategyShifts || []).map(x => x.text) } }, row.profile) : row.profile, row.sources); }
         catch (e){ return sendJson(res, 502, { ok: false, error: 'Battle Brief failed: ' + String(e && e.message || e).slice(0, 200) }); }
         const now = new Date().toISOString();
         db.prepare('UPDATE competitor_profiles SET battleBriefJson = ?, battleGeneratedAt = ?, updatedAt = ? WHERE accountId = ? AND competitorKey = ?').run(JSON.stringify(brief), now, now, vid, ciKey(competitorName));
@@ -37292,7 +37297,7 @@ async function handleRequestInner(req, res) {
         dbReachable, dbMs, ...(dbError ? { dbError } : {}),
         queues: { claude: aiQueues.anthropic.snapshot(), openai: aiQueues.openai.snapshot(), xai: aiQueues.xai.snapshot(), gemini: aiQueues.gemini.snapshot(), voice: voiceQueue.snapshot() },
         dbHost: (() => { try { return process.env.DATABASE_URL ? new URL(process.env.DATABASE_URL).hostname : null; } catch (e){ return 'unparseable DATABASE_URL'; } })(),
-        buildStamp: '2026-12-05-battle-parity-2', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
+        buildStamp: '2026-12-05-trend-none-1', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
         interviewWeeklyCap: INTERVIEW_WEEKLY_CAP,
         xaiPrModel: (process.env.XAI_PR_MODEL || '').trim() || null,
         // 2026-09-27 — which vendor integrations this running instance has
@@ -44053,7 +44058,7 @@ Submit your response via the campaign_intake_turn tool.`;
       const row = ciReadRow(accountId, competitorName);
       if (!row || !row.profile) return sendJson(res, 400, { ok: false, error: 'Build the sourced profile for ' + (competitorName || 'this competitor') + ' first.' });
       let brief;
-      try { brief = await ciBuildBattleBrief(account, row.competitorName, row.trend ? Object.assign({ multiYearTrend: { direction: row.trend.direction, years: (row.trend.years || []).map(y => { const c = Object.assign({}, y); delete c.sources; return c; }), strategyShifts: (row.trend.strategyShifts || []).map(x => x.text) } }, row.profile) : row.profile, row.sources); }
+      try { brief = await ciBuildBattleBrief(account, row.competitorName, row.trend && !row.trend.none ? Object.assign({ multiYearTrend: { direction: row.trend.direction, years: (row.trend.years || []).map(y => { const c = Object.assign({}, y); delete c.sources; return c; }), strategyShifts: (row.trend.strategyShifts || []).map(x => x.text) } }, row.profile) : row.profile, row.sources); }
       catch (e){ return sendJson(res, 502, { ok: false, error: 'Battle Brief generation failed: ' + String(e && e.message || e).slice(0, 200) }); }
       const now = new Date().toISOString();
       db.prepare('UPDATE competitor_profiles SET battleBriefJson = ?, battleGeneratedAt = ?, updatedAt = ? WHERE accountId = ? AND competitorKey = ?').run(JSON.stringify(brief), now, now, accountId, ciKey(competitorName));
@@ -44071,7 +44076,7 @@ Submit your response via the campaign_intake_turn tool.`;
       let trend;
       try { trend = await ciBuildTrend(account, row.competitorName, row); }
       catch (e){ return sendJson(res, 502, { ok: false, error: 'Trend analysis failed: ' + String(e && e.message || e).slice(0, 200) }); }
-      if (trend.none) return sendJson(res, 200, { ok: false, error: trend.error });
+      if (trend.none) trend = { none: true, message: 'Searched but no trends confirmed.', reason: trend.error || '', checked: trend.checked || null, searchedAt: new Date().toISOString(), years: [], direction: '', strategyShifts: [], implications: [], comparability: [], confidenceNote: '', sources: [] };
       const now = new Date().toISOString();
       db.prepare('UPDATE competitor_profiles SET trendJson = ?, trendGeneratedAt = ?, updatedAt = ? WHERE accountId = ? AND competitorKey = ?').run(JSON.stringify(trend), now, now, accountId, ciKey(competitorName));
       return sendJson(res, 200, { ok: true, profile: ciPublicShape(ciReadRow(accountId, competitorName)) });
