@@ -98,7 +98,7 @@ const path = require('path');
 // any DATABASE_URL question. If a request's logs don't show this exact
 // line, the crash-fix deploy hasn't actually taken effect yet, no matter
 // what the deploy dashboard says.
-console.log('[server.js] BUILD MARKER: 2026-12-05-upload-check-ui-2 (also check GET /api/health -> buildStamp)');
+console.log('[server.js] BUILD MARKER: 2026-12-05-upload-check-ui-3 (also check GET /api/health -> buildStamp)');
 const crypto = require('crypto');
 const fs = require('fs');
 const { spawn } = require('child_process');
@@ -2967,9 +2967,9 @@ async function runUploadSelfTest(){
   const results = [];
   const port = process.env.PORT || 8787;
   const token = 'selftest_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 10);
-  const tables = ['account_transactions_monthly', 'account_kpi_metrics', 'account_website_users_monthly', 'account_annual_plan', 'account_marketable_sizes', 'account_dm_cost_per_piece', 'account_magazine_cost'];
+  const tables = ['account_transactions_monthly', 'account_kpi_metrics', 'account_website_users_monthly', 'account_annual_plan', 'account_marketable_sizes', 'account_dm_cost_per_piece', 'account_magazine_cost', 'account_lead_counts', 'account_call_counts', 'account_digital_performance', 'account_website_engagement', 'account_ga4_sources', 'account_ga4_keyevents', 'account_ga4_utm', 'account_ga4_search', 'account_ga4_meta'];
   const cleanup = () => {
-    tables.forEach(t => { try { db.prepare(`DELETE FROM ${t} WHERE accountId = ?`).run(SELFTEST_ACCOUNT); } catch (e){ /* table cleanup is best effort */ } });
+    tables.forEach(t => { try { db.prepare(`DELETE FROM ${t} WHERE ${t === 'account_call_counts' ? 'account_id' : 'accountId'} = ?`).run(SELFTEST_ACCOUNT); } catch (e){ /* table cleanup is best effort */ } });
     try { db.prepare('DELETE FROM upload_receipts WHERE accountId = ?').run(SELFTEST_ACCOUNT); } catch (e){}
     try { db.prepare('DELETE FROM sessions WHERE token = ?').run(token); } catch (e){}
   };
@@ -2989,7 +2989,13 @@ async function runUploadSelfTest(){
     { name: 'Annual plan and targets', route: 'annual-plan', table: 'account_annual_plan', expect: 2, body: { fileName: 'selftest.csv', rows: [{ year: 2026, kind: 'baseline', bookings: 10, grossRevenue: 1000 }, { year: 2026, kind: 'target', bookings: 12, grossRevenue: 1200 }] } },
     { name: 'Marketable audience sizes', route: 'marketable-sizes', table: 'account_marketable_sizes', expect: 1, body: { fileName: 'selftest.csv', rows: [{ generationKey: msKey, dmMarketable: 1000, emMarketable: 2000 }] } },
     { name: 'Direct mail cost per piece', route: 'dm-cost-per-piece', table: 'account_dm_cost_per_piece', expect: 1, body: { fileName: 'selftest.csv', rows: [{ channel: ACCOUNT_DM_CHANNELS[0], costPerPiece: 0.55 }] } },
-    { name: 'Magazine cost', route: 'magazine-cost', table: 'account_magazine_cost', expect: 1, body: { fileName: 'selftest.csv', rows: [{ publication: 'Selftest Mag', adFormat: 'Full Page', costPerInsertion: 9000 }] } }
+    { name: 'Magazine cost', route: 'magazine-cost', table: 'account_magazine_cost', expect: 1, body: { fileName: 'selftest.csv', rows: [{ publication: 'Selftest Mag', adFormat: 'Full Page', costPerInsertion: 9000 }] } },
+    { name: 'Leads by source and form', route: 'lead-counts', table: 'account_lead_counts', expect: 2, body: { fileName: 'selftest.csv', rows: [{ year: 2026, month: 1, source: 'website', leadType: 'High Value', formName: 'Selftest', count: 10, bookings: 1 }, { year: 2026, month: 2, source: 'website', leadType: 'High Value', formName: 'Selftest', count: 12, bookings: 2 }] } },
+    { name: 'Call counts', route: 'call-counts', table: 'account_call_counts', idCol: 'account_id', expect: 2, body: { fileName: 'selftest.csv', provider: 'ringcentral', rows: [{ year: 2026, month: 1, location: 'Selftest', skill: 'Selftest Sales', calls: 50, bookings: 5 }, { year: 2026, month: 2, location: 'Selftest', skill: 'Selftest Sales', calls: 60, bookings: 6 }] } },
+    { name: 'Digital performance', route: 'digital-performance', table: 'account_digital_performance', expect: 2, body: { fileName: 'selftest.csv', rows: [{ year: 2026, month: 1, grain: 'overview', sourceChannel: 'Paid Search', publisher: 'Selftest', spend: 1000, impressions: 5000, clicks: 100, leads: 10 }, { year: 2026, month: 2, grain: 'overview', sourceChannel: 'Paid Search', publisher: 'Selftest', spend: 1200, impressions: 6000, clicks: 120, leads: 12 }] } },
+    { name: 'Website engagement', route: 'website-engagement', table: 'account_website_engagement', expect: 2, body: { fileName: 'selftest.csv', rows: [{ year: 2026, month: 1, channelGroup: 'Selftest Organic', sessions: 100, engagedSessions: 60 }, { year: 2026, month: 2, channelGroup: 'Selftest Organic', sessions: 120, engagedSessions: 70 }] } },
+    { name: 'GA4 sources', route: 'ga4-sources', table: 'account_ga4_sources', expect: 2, body: { fileName: 'selftest.csv', rows: [{ year: 2026, week: 1, campaign: 'selftest', sourcemedium: 'google / cpc', sessions: 100, engaged: 60, keyevents: 5 }, { year: 2026, week: 2, campaign: 'selftest', sourcemedium: 'google / cpc', sessions: 120, engaged: 70, keyevents: 6 }] } },
+    { name: 'GA4 search terms', route: 'ga4-search', table: 'account_ga4_search', expect: 2, body: { fileName: 'selftest.csv', rows: [{ year: 2026, week: 1, adcampaign: 'selftest', adgroup: 'g', keyword: 'selftest term', network: 'search', sessions: 10, engaged: 6, keyevents: 1 }, { year: 2026, week: 2, adcampaign: 'selftest', adgroup: 'g', keyword: 'selftest term', network: 'search', sessions: 12, engaged: 7, keyevents: 2 }] } }
   ];
   for (const c of cases){
     const r = { name: c.name, ok: false };
@@ -2997,7 +3003,7 @@ async function runUploadSelfTest(){
       const resp = await fetch(`http://127.0.0.1:${port}/api/accounts/${SELFTEST_ACCOUNT}/${c.route}`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` }, body: JSON.stringify(c.body) });
       const j = await resp.json().catch(() => ({}));
       r.status = resp.status;
-      const n = db.prepare(`SELECT COUNT(*) AS n FROM ${c.table} WHERE accountId = ?`).get(SELFTEST_ACCOUNT);
+      const n = db.prepare(`SELECT COUNT(*) AS n FROM ${c.table} WHERE ${c.idCol || 'accountId'} = ?`).get(SELFTEST_ACCOUNT);
       r.rowsInDatabase = Number(aliasVal(n, 'n')) || 0; r.rowsExpected = c.expect;
       r.receiptMatched = j && j.receipt ? j.receipt.matched === 1 : null;
       r.note = j && j.receipt ? j.receipt.note : (j && j.error) || null;
@@ -3007,7 +3013,7 @@ async function runUploadSelfTest(){
   }
   cleanup();
   const out = { ok: results.every(x => x.ok), startedAt: started, finishedAt: new Date().toISOString(), results,
-    notCovered: ['customer transaction file', 'leads', 'call counts', 'digital performance', 'website engagement', 'GA4 sources and search', 'customer files', 'Snowflake and partner syncs'] };
+    notCovered: ['customer transaction file (checked nightly against its receipt)', 'customer files', 'stores', 'Snowflake and partner syncs'] };
   recordUploadCheck('selftest', out.ok, out);
   if (!out.ok) console.error('[upload-selftest] FAILED:', JSON.stringify(results.filter(x => !x.ok)));
   return out;
@@ -37252,7 +37258,7 @@ async function handleRequestInner(req, res) {
         dbReachable, dbMs, ...(dbError ? { dbError } : {}),
         queues: { claude: aiQueues.anthropic.snapshot(), openai: aiQueues.openai.snapshot(), xai: aiQueues.xai.snapshot(), gemini: aiQueues.gemini.snapshot(), voice: voiceQueue.snapshot() },
         dbHost: (() => { try { return process.env.DATABASE_URL ? new URL(process.env.DATABASE_URL).hostname : null; } catch (e){ return 'unparseable DATABASE_URL'; } })(),
-        buildStamp: '2026-12-05-upload-check-ui-2', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
+        buildStamp: '2026-12-05-upload-check-ui-3', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
         interviewWeeklyCap: INTERVIEW_WEEKLY_CAP,
         xaiPrModel: (process.env.XAI_PR_MODEL || '').trim() || null,
         // 2026-09-27 — which vendor integrations this running instance has
