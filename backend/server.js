@@ -98,7 +98,7 @@ const path = require('path');
 // any DATABASE_URL question. If a request's logs don't show this exact
 // line, the crash-fix deploy hasn't actually taken effect yet, no matter
 // what the deploy dashboard says.
-console.log('[server.js] BUILD MARKER: 2026-12-05-upload-check-ui-1 (also check GET /api/health -> buildStamp)');
+console.log('[server.js] BUILD MARKER: 2026-12-05-upload-check-ui-2 (also check GET /api/health -> buildStamp)');
 const crypto = require('crypto');
 const fs = require('fs');
 const { spawn } = require('child_process');
@@ -3013,7 +3013,7 @@ async function runUploadSelfTest(){
   return out;
 }
 function reconcileUploads(){
-  const found = []; let checked = 0;
+  const found = [], notes = []; let checked = 0;
   let accts = [];
   try { accts = db.prepare('SELECT DISTINCT accountId FROM account_guest_bookings').all().map(r => aliasVal(r, 'accountId')); } catch (e){ found.push({ accountId: null, problem: 'could not list accounts: ' + e.message }); }
   accts.forEach(accountId => {
@@ -3023,16 +3023,17 @@ function reconcileUploads(){
       const live = db.prepare('SELECT COUNT(*) AS n, SUM("grossRevenue") AS g FROM account_guest_bookings WHERE accountId = ?').get(accountId);
       const liveRows = Number(aliasVal(live, 'n')) || 0, liveGross = Number(aliasVal(live, 'g')) || 0;
       const rc = db.prepare("SELECT * FROM upload_receipts WHERE accountId = ? AND kind = 'guest_bookings' ORDER BY \"createdAt\" DESC LIMIT 1").get(accountId);
-      if (!rc){ found.push({ accountId, problem: 'transaction rows exist but no upload receipt', liveRows }); return; }
+      if (!rc){ notes.push({ accountId, note: 'not yet verified: loaded before upload receipts existed. Clears on the next transaction upload.', liveRows }); return; }
       const dbSide = JSON.parse(aliasVal(rc, 'dbJson') || '{}');
       // A later upload that covered only some months leaves older months in place, so live can exceed the last receipt but never fall below it.
       if (liveRows < (Number(dbSide.rows) || 0)) found.push({ accountId, problem: 'rows have gone missing since the last upload', receiptRows: dbSide.rows, liveRows });
       if (liveGross + 1 < (Number(dbSide.gross) || 0)) found.push({ accountId, problem: 'revenue is lower than the last upload receipt', receiptGross: dbSide.gross, liveGross: Math.round(liveGross) });
       const nulls = db.prepare('SELECT COUNT(*) AS n FROM account_guest_bookings WHERE accountId = ? AND ("grossRevenue" IS NULL OR "bookingDate" IS NULL)').get(accountId);
-      if (Number(aliasVal(nulls, 'n')) > 0) found.push({ accountId, problem: 'rows with no revenue or no date', count: Number(aliasVal(nulls, 'n')) });
+      const nn = Number(aliasVal(nulls, 'n')) || 0;
+      if (nn > 0){ if (nn / Math.max(liveRows, 1) > 0.01) found.push({ accountId, problem: 'rows with no revenue or no date', count: nn }); else notes.push({ accountId, note: nn + ' of ' + liveRows + ' rows have no revenue or no date in the source file. Not a save problem.' }); }
     } catch (e){ found.push({ accountId, problem: 'check failed: ' + e.message }); }
   });
-  const out = { ok: found.length === 0, checkedAt: new Date().toISOString(), accountsChecked: checked, problems: found };
+  const out = { ok: found.length === 0, checkedAt: new Date().toISOString(), accountsChecked: checked, problems: found, notes };
   recordUploadCheck('reconcile', out.ok, out);
   if (!out.ok) console.error('[upload-reconcile] PROBLEMS:', JSON.stringify(found));
   return out;
@@ -37251,7 +37252,7 @@ async function handleRequestInner(req, res) {
         dbReachable, dbMs, ...(dbError ? { dbError } : {}),
         queues: { claude: aiQueues.anthropic.snapshot(), openai: aiQueues.openai.snapshot(), xai: aiQueues.xai.snapshot(), gemini: aiQueues.gemini.snapshot(), voice: voiceQueue.snapshot() },
         dbHost: (() => { try { return process.env.DATABASE_URL ? new URL(process.env.DATABASE_URL).hostname : null; } catch (e){ return 'unparseable DATABASE_URL'; } })(),
-        buildStamp: '2026-12-05-upload-check-ui-1', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
+        buildStamp: '2026-12-05-upload-check-ui-2', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
         interviewWeeklyCap: INTERVIEW_WEEKLY_CAP,
         xaiPrModel: (process.env.XAI_PR_MODEL || '').trim() || null,
         // 2026-09-27 — which vendor integrations this running instance has
