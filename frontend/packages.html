@@ -325,7 +325,90 @@ footer:not(:has(.footer-inner)) > span{color:rgba(237,234,224,.55)!important;}
 .nameorigin{margin:0;max-width:52em;color:rgba(237,234,224,.8);line-height:1.6;border-top:1px solid rgba(255,255,255,.2);padding-top:22px}.nameorigin b{color:var(--lamp)}
 </style>
 
-<!-- Structured data: Organization + SoftwareApplication + FAQPage, linked via @graph -->
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [
+    {
+      "@type": "FAQPage",
+      "mainEntity": [
+        {
+          "@type": "Question",
+          "name": "Is there a free trial?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Yes. Verilume offers a free 7-day trial with 25 credits, after the free assessment. You explore a ready-made travel, auto or retail demo business, or start teaching the Brain your own data, and nothing in the trial touches a real ad account. You can activate a package at any time."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Which package should I pick?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Every package has the same product, so you are only choosing how many credits you need each month. Start with the free assessment, and move up or down whenever your needs change."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "What is a credit?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "A credit counts the AI work you ask for. A standard draft is 1 credit and a competitor profile is 10. Planning, uploading, viewing and exporting never use credits."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "What happens if I run out of credits?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Your portal shows your credits left every time the AI does work. When 20 are left, a link appears for an admin to add 50 credits for $2,000, invoiced, or move up a package. At 0, AI work pauses until credits are added. Your work is never deleted or locked, and you can still plan, upload and review."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Does a bigger package mean less human oversight?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "No. A person approves, edits or declines at every package."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Is onboarding included?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Yes, at every package, at no separate fee."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Why are partner integrations Enterprise only?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Connections to Snowflake, Google and Meta take extra setup and support. Everything else in the product is the same in every package."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "What happens if I move up a package?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Nothing is removed. Everything you set up carries over."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Can an agency use Verilume for its clients?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Yes. Agencies license the instrument and run it under their own name. Contact us to talk through licensing."
+          }
+        }
+      ]
+    }
+  ]
+}
+</script>
 
 <style>
 /* ===== Verilume home — dark to light ===== */
@@ -963,6 +1046,7 @@ footer{padding:64px 0 36px;}
   <div class="footer-faq">
     <h2>Questions we get</h2>
     <div class="faq-list">
+      <div class="faq-item"><h3 onclick="toggleFaqItem(this)">Is there a free trial? <span class="faq-chevron">▸</span></h3><div class="faq-body"><p>Yes. Verilume offers a free 7-day trial with 25 credits, after the free assessment. You explore a ready-made travel, auto or retail demo business, or start teaching the Brain your own data, and nothing in the trial touches a real ad account. You can activate a package at any time.</p></div></div>
       <div class="faq-item"><h3 onclick="toggleFaqItem(this)">Which package should I pick? <span class="faq-chevron">▸</span></h3><div class="faq-body"><p>Every package has the same product, so you are only choosing how many credits you need each month. Start with the free assessment, and move up or down whenever your needs change.</p></div></div>
       <div class="faq-item"><h3 onclick="toggleFaqItem(this)">What is a credit? <span class="faq-chevron">▸</span></h3><div class="faq-body"><p>A credit counts the AI work you ask for. A standard draft is 1 credit and a competitor profile is 10. Planning, uploading, viewing and exporting never use credits.</p></div></div>
       <div class="faq-item"><h3 onclick="toggleFaqItem(this)">What happens if I run out of credits? <span class="faq-chevron">▸</span></h3><div class="faq-body"><p>Your portal shows your credits left every time the AI does work. When 20 are left, a link appears for an admin to add 50 credits for $2,000, invoiced, or move up a package. At 0, AI work pauses until credits are added. Your work is never deleted or locked, and you can still plan, upload and review.</p></div></div>
