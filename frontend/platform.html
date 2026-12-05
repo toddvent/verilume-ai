@@ -188,6 +188,7 @@
       <button class="tab hidden" id="tabOpsTools" onclick="showTab('ops-tools')">Tools</button>
       <button class="tab" id="tabBattle" onclick="showTab('battle')">Battle</button>
       <button class="tab" id="tabPartners" onclick="showTab('partners')">Partnerships</button>
+      <button class="tab" id="tabUc" onclick="showTab('uc')">Upload checks</button>
       <button class="tab" id="tabPcr" onclick="showTab('pcr')">Partner requests</button>
       <button class="tab" id="tabLog" onclick="showTab('log')">Access log</button>
       <button class="tab" id="tabDocs" onclick="showTab('docs')">Library</button>
@@ -248,6 +249,13 @@
         <button class="btn small" id="btlAdd" onclick="btlResearch($('btlName').value,$('btlSite').value)">Add and run research</button>
       </div>
       <div id="btlBody"></div>
+    </div>
+
+    <div class="panel hidden" id="paneUc">
+      <h2>Upload checks</h2>
+      <p class="sub" style="margin:0 0 14px;">Tests that every upload type reaches the database. It runs by itself every night. Use the button to run it now.</p>
+      <div style="display:flex;gap:10px;align-items:center;margin-bottom:14px;"><button class="btn small" id="ucRun" onclick="ucRun()">Run upload check now</button><span id="ucMsg" class="sub"></span></div>
+      <div id="ucBody"></div>
     </div>
 
     <div class="panel hidden" id="panePartners">
@@ -684,14 +692,15 @@ function libPrint(){ try { $('libFrame').contentWindow.focus(); $('libFrame').co
 function renderDocs(){ loadLibrary(); }
 function showTab(t){
   const isOps = t.indexOf('ops-') === 0;
-  const map = { clients: 'paneClients', battle: 'paneBattle', partners: 'panePartners', log: 'paneLog', pcr: 'panePcr', team: 'paneTeam', docs: 'paneDocs', billing: 'paneBilling' };
+  const map = { clients: 'paneClients', battle: 'paneBattle', uc: 'paneUc', partners: 'panePartners', log: 'paneLog', pcr: 'panePcr', team: 'paneTeam', docs: 'paneDocs', billing: 'paneBilling' };
   Object.keys(map).forEach(x => $(map[x]).classList.toggle('hidden', x !== t));
   $('paneOps').classList.toggle('hidden', !isOps);
-  const tabs = { clients: 'tabClients', battle: 'tabBattle', partners: 'tabPartners', log: 'tabLog', pcr: 'tabPcr', team: 'tabTeam', billing: 'tabBilling', docs: 'tabDocs', 'ops-accounts': 'tabOpsAccounts', 'ops-health': 'tabOpsHealth', 'ops-review': 'tabOpsReview', 'ops-tools': 'tabOpsTools' };
+  const tabs = { clients: 'tabClients', battle: 'tabBattle', uc: 'tabUc', partners: 'tabPartners', log: 'tabLog', pcr: 'tabPcr', team: 'tabTeam', billing: 'tabBilling', docs: 'tabDocs', 'ops-accounts': 'tabOpsAccounts', 'ops-health': 'tabOpsHealth', 'ops-review': 'tabOpsReview', 'ops-tools': 'tabOpsTools' };
   Object.keys(tabs).forEach(x => $(tabs[x]).classList.toggle('on', x === t));
   if (t === 'log') loadLog();
   if (t === 'pcr') loadPcr();
   if (t === 'battle') btlInit();
+  if (t === 'uc') ucLoad();
   if (t === 'partners') ptLoad();
   if (t === 'team') loadTeam();
   if (t === 'billing') bpLoad();
@@ -845,6 +854,32 @@ function btlResearch(name, site){
   btlRun('research', { competitorName: name, websiteUrl: String(site || '').trim() }, 'Reading public sources for ' + name + '. This can take a minute or two.');
 }
 function btlBrief(name){ btlRun('brief', { competitorName: name }, 'Writing the Battle Brief for ' + name + '. This can take a minute.'); }
+// ---- Upload checks (2026-12-05)
+function ucRender(d){
+  const st = d && d.selfTest, rc = d && d.reconcile;
+  if (!st && !rc){ $('ucBody').innerHTML = '<div class="empty">No check has run yet. The first one runs a few minutes after the server starts, or click Run upload check now.</div>'; return; }
+  const when = x => x ? new Date(x.checkedAt).toLocaleString() : 'never';
+  const pill = ok => `<b style="color:${ok ? '#1a7f37' : '#b42318'};">${ok ? 'Passed' : 'Needs attention'}</b>`;
+  let h = '';
+  if (st){
+    const rows = ((st.detail && st.detail.results) || []).map(r => `<tr><td>${esc(r.name)}</td><td>${r.ok ? 'Passed' : '<b style="color:#b42318;">Failed</b>'}</td><td>${r.rowsInDatabase == null ? '' : r.rowsInDatabase + ' of ' + r.rowsExpected + ' rows saved'}</td><td>${esc(r.note || r.error || '')}</td></tr>`).join('');
+    const nc = (st.detail && st.detail.notCovered) || [];
+    h += `<h3 style="margin:0 0 6px;">Save test: ${pill(st.ok)} <span class="sub" style="font-weight:400;">${esc(when(st))}</span></h3><table><thead><tr><th>Upload</th><th>Result</th><th>Rows</th><th>Note</th></tr></thead><tbody>${rows}</tbody></table>` + (nc.length ? `<p class="sub" style="margin:8px 0 18px;">Not yet covered by this test: ${esc(nc.join(', '))}.</p>` : '');
+  }
+  if (rc){
+    const d = rc.detail; const issues = d && (d.issues || d.problems || d.findings);
+    h += `<h3 style="margin:0 0 6px;">Client data check: ${pill(rc.ok)} <span class="sub" style="font-weight:400;">${esc(when(rc))}</span></h3>` + (Array.isArray(issues) && issues.length ? `<ul>${issues.map(i => `<li>${esc(typeof i === 'string' ? i : ((i.accountId ? i.accountId + ': ' : '') + (i.problem || '')))}</li>`).join('')}</ul>` : '<p class="sub">Transaction totals have not dropped below the last upload receipt for any client.</p>');
+  }
+  $('ucBody').innerHTML = h;
+}
+async function ucLoad(){ $('ucMsg').textContent = ''; const r = await api('GET', 'upload-checks'); if (!r.ok){ $('ucBody').innerHTML = '<div class="empty">Could not load the checks.</div>'; return; } ucRender(r.data); }
+async function ucRun(){
+  $('ucRun').disabled = true; $('ucMsg').textContent = 'Running. This takes about half a minute.';
+  const r = await api('POST', 'upload-checks');
+  $('ucRun').disabled = false;
+  if (!r.ok){ $('ucMsg').textContent = (r.data && r.data.error) || 'The check could not run.'; return; }
+  $('ucMsg').textContent = 'Finished.'; ucRender(r.data);
+}
 // ---- Partnerships (2026-12-04)
 let ptRows = [], ptStatuses = [], ptEditing = null;
 const PT_KIND = { complementary: 'Complementary product', marketplace: 'Marketplace or integration', agency: 'Agency or channel' };
