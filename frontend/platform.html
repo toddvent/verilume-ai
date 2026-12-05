@@ -863,6 +863,18 @@ function btlPlacementsHtml(pl){
 function btlSection(title, inner, open, when){
   return `<details ${open ? 'open' : ''} style="margin-top:10px;"><summary style="cursor:pointer;font-weight:600;">${esc(title)}${when ? ' <span class="sub" style="font-weight:400;">' + esc(new Date(when).toLocaleDateString()) + '</span>' : ''}</summary><div style="margin-top:8px;">${inner}</div></details>`;
 }
+function btlSecHtml(p){
+  const sf = p && p.secFacts, docs = (p && p.irDocs) || [];
+  if (!sf && !docs.length) return '<p class="sub" style="margin:0;">No SEC filings or investor documents were found. Private companies often have none.</p>';
+  let out = '';
+  if (sf){
+    const rows = (sf.years || []).map(y => `<tr><td><b>${esc(y.year)}</b></td><td>${esc(y.revenue || '')}</td><td>${esc(y.advertising || '')}</td><td>${esc(y.sellingMarketing || '')}</td><td>${esc(y.netIncome || '')}</td></tr>`).join('');
+    out += `<p style="margin:0 0 6px;"><b>${esc(sf.name || 'SEC EDGAR')}</b>: structured annual figures filed with the SEC. <a href="${esc(sf.url)}" target="_blank" rel="noopener">Open the source</a></p>` +
+      (rows ? `<div style="overflow-x:auto;"><table><thead><tr><th>Year</th><th>Revenue</th><th>Advertising</th><th>Selling and marketing</th><th>Net income</th></tr></thead><tbody>${rows}</tbody></table></div>` : (sf.text ? `<pre style="white-space:pre-wrap;margin:0;">${esc(sf.text)}</pre>` : ''));
+  }
+  if (docs.length) out += `<h4 style="margin:12px 0 4px;font-size:13.5px;">Investor documents found</h4><ul style="margin:0;padding-left:20px;">${docs.map(d => `<li><a href="${esc(d.url)}" target="_blank" rel="noopener">${esc(d.label || d.url)}</a>${d.kind ? ' <span class="sub">' + esc(d.kind) + '</span>' : ''}</li>`).join('')}</ul>`;
+  return out;
+}
 async function btlCall(action, payload, working){
   if (working) $('btlMsg').textContent = working;
   document.querySelectorAll('#paneBattle button').forEach(x => x.disabled = true);
@@ -899,30 +911,51 @@ async function btlGapsBuild(){
   if (!r.ok || (r.data && r.data.error)){ $('btlMsg').textContent = (r.data && r.data.error) || 'That did not finish.'; return; }
   await btlInit();
 }
+async function btlAiRun(action, working){
+  const r = await btlCall(action, {}, working);
+  if (!r.ok || (r.data && r.data.error)){ $('btlMsg').textContent = (r.data && r.data.error) || 'That did not finish.'; return; }
+  $('btlMsg').textContent = 'The check is running in the background. Reload this tab in a minute or two to see results.'; await btlInit();
+  $('btlMsg').textContent = 'The check is running in the background. Reload this tab in a minute or two to see results.';
+}
+function btlAeoRun(){ btlAiRun('ai-citations:run', 'Starting the AI answer check…'); }
+function btlOppRun(){ btlAiRun('ai-opportunity:run', 'Asking the AI assistants the competitor questions…'); }
 async function btlEventsRun(){
   const r = await btlCall('competitor-events:run', {}, 'Scanning for competitor news. This can take a minute or two.');
   if (!r.ok || (r.data && r.data.error)){ $('btlMsg').textContent = (r.data && r.data.error) || 'That did not finish.'; return; }
   await btlInit();
 }
-function btlAcross(gaps, events){
+function btlAcross(gaps, events, opp, aeo){
   const g = gaps && gaps.gaps, ev = (events && events.events) || [];
   const gh = g ? `<p style="margin:0 0 6px;"><b>${esc(g.headline || '')}</b></p>` + btlList('Common ground', g.commonGround, x => `<li>${esc(x)}</li>`) + btlList('White space Verilume could own', g.whiteSpace, x => `<li>${esc(x)}</li>`) + btlList('Where Verilume is exposed', g.exposed, x => `<li>${esc(x)}</li>`) + btlList('Price and promotion', g.priceAndPromotion, x => `<li>${esc(x)}</li>`) + btlList('Watch', g.watch, x => `<li>${esc(x)}</li>`) + btlList('Next moves', g.actions, x => `<li>${esc(x)}</li>`) + (gaps.basis ? `<p class="sub" style="margin:8px 0 0;">${esc(gaps.basis)}</p>` : '')
     : '<p class="sub" style="margin:0;">Not built yet. Needs a Battle Brief for at least two competitors.</p>';
   const eh = ev.length ? `<ul style="margin:0;padding-left:20px;">${ev.slice(0, 25).map(e => `<li>${e.date ? '<b>' + esc(e.date) + '</b> ' : ''}<b>${esc(e.competitor)}</b>: ${e.url ? `<a href="${esc(e.url)}" target="_blank" rel="noopener">${esc(e.headline)}</a>` : esc(e.headline)}${e.summary ? ' <span class="sub">' + esc(e.summary) + '</span>' : ''}</li>`).join('')}</ul>` : '<p class="sub" style="margin:0;">No events yet. The weekly watch runs by itself, or scan now.</p>';
+  const aeoH = !aeo ? '<p class="sub" style="margin:0;">Not available right now.</p>' :
+    ((aeo.totals && aeo.totals.questions) ? `<p style="margin:0 0 6px;">Across ${aeo.totals.questions} questions: Verilume is cited in ${aeo.totals.cited}, named but not cited in ${aeo.totals.mentioned}, and absent from ${aeo.totals.absent}.${aeo.lastRun ? ' <span class="sub">Last checked ' + esc(new Date(aeo.lastRun).toLocaleDateString()) + '</span>' : ''}</p>` : '<p class="sub" style="margin:0 0 6px;">No AI answer checks yet. Run the check to see whether AI assistants name or cite Verilume.</p>') +
+    btlList('By assistant', aeo.perProvider, x => `<li><b>${esc(x.label)}</b>: checked ${x.checked}, cited ${x.cited}, named ${x.mentioned}</li>`) +
+    btlList('Sites the answers cite most', aeo.topHosts, x => `<li>${esc(x.host)} <span class="sub">${x.answers} answers${x.site ? ' · Verilume' : ''}${x.community ? ' · community' : ''}</span></li>`) +
+    (aeo.running ? `<p class="sub" style="margin:8px 0 0;">Running now: ${aeo.running.done} of ${aeo.running.total}. Reload in a minute.</p>` : '') +
+    `<div style="margin-top:8px;"><button class="btn small ghost" onclick="btlAeoRun()">Run AI answer check</button></div>`;
+  const oppH = !opp ? '<p class="sub" style="margin:0;">Not available right now.</p>' :
+    ((opp.totals && opp.totals.questions) ? `<p style="margin:0 0 6px;">${opp.totals.contested} questions mention a competitor. Verilume is missing from ${opp.totals.lost} of them and cited in ${opp.totals.won}.${opp.lastRun ? ' <span class="sub">Last run ' + esc(new Date(opp.lastRun).toLocaleDateString()) + '</span>' : ''}</p>` : `<p class="sub" style="margin:0 0 6px;">${opp.configured === false ? 'No AI assistant is connected on the server.' : 'No competitor questions have been asked yet. Run the check.'}</p>`) +
+    btlList('Where to get cited', opp.opportunities, x => `<li><b>${esc(x.host)}</b> <span class="sub">${esc(x.typeLabel || x.type || '')} · ${x.questions} question${x.questions === 1 ? '' : 's'}${x.competitors && x.competitors.length ? ' · cited for ' + esc(x.competitors.join(', ')) : ''}</span>${x.action ? '<br>' + esc(x.action) : ''}${x.owner ? ' <span class="sub">Owner: ' + esc(x.owner) + '</span>' : ''}</li>`) +
+    btlList('Questions Verilume is losing', opp.lostQuestions, x => `<li>${esc(x.question)} <span class="sub">${(x.competitors || []).map(c => esc(c.name)).join(', ')}</span></li>`) +
+    (opp.running ? `<p class="sub" style="margin:8px 0 0;">Running now: ${opp.running.done} of ${opp.running.total}. Reload in a minute.</p>` : '') +
+    `<div style="margin-top:8px;"><button class="btn small ghost" onclick="btlOppRun()">Ask the AI assistants now</button></div>`;
   return `<div style="border:1px solid var(--line);border-radius:12px;padding:12px 16px;margin-bottom:14px;"><h3 style="margin:0 0 4px;font-size:15px;">Across all competitors</h3>` +
+    btlSection('Opportunities in AI answers (AEO and GEO)', oppH, !!(opp && opp.opportunities && opp.opportunities.length), opp && opp.lastRun) + btlSection('Verilume in AI answers', aeoH, !!(aeo && aeo.totals && aeo.totals.questions), aeo && aeo.lastRun) +
     btlSection('Gaps and white space', gh + `<div style="margin-top:8px;"><button class="btn small ghost" onclick="btlGapsBuild()">${g ? 'Rebuild' : 'Build'} gap read</button></div>`, !!g, gaps && gaps.generatedAt) +
     btlSection('Competitor news and moves', eh + `<div style="margin-top:8px;"><button class="btn small ghost" onclick="btlEventsRun()">Scan now</button></div>`, ev.length > 0, events && events.lastRun && events.lastRun.ranAt) + '</div>';
 }
 async function btlInit(openName){
   $('btlMsg').textContent = 'Loading…'; $('btlBody').innerHTML = '';
-  const [r, gp, evs] = await Promise.all([api('GET', 'battle'), btlCall('competitor-gaps:GET', {}), btlCall('competitor-events:GET', {})]);
+  const [r, gp, evs, op, ae] = await Promise.all([api('GET', 'battle'), btlCall('competitor-gaps:GET', {}), btlCall('competitor-events:GET', {}), btlCall('ai-opportunity:GET', {}), btlCall('ai-citations:GET', {})]);
   document.querySelectorAll('#paneBattle button').forEach(x => x.disabled = false);
   if (!r.ok){ $('btlMsg').textContent = 'Could not load the Verilume competitors.'; return; }
   btlAccount = r.data.account;
   if (!btlAccount){ $('btlMsg').textContent = 'No account named Verilume was found. Create one, or set VERILUME_ACCOUNT_ID on the server.'; return; }
   const list = r.data.competitors || [];
   $('btlMsg').textContent = list.length ? '' : 'No competitors added for Verilume yet. Add them above, starting with Nexus AI (complementary) and EveryCatch (different category, watch only), then build each one.';
-  const across = list.length ? btlAcross(gp.ok ? gp.data : null, evs.ok ? evs.data : null) : '';
+  const across = list.length ? btlAcross(gp.ok ? gp.data : null, evs.ok ? evs.data : null, op.ok ? op.data : null, ae.ok ? ae.data : null) : '';
   $('btlBody').innerHTML = across + list.map(c => {
     const n = esc(c.name);
     const btns = `<div style="display:flex;gap:8px;flex-wrap:wrap;margin:10px 0 4px;">
@@ -937,7 +970,7 @@ async function btlInit(openName){
     return `<details ${openName && openName.toLowerCase() === c.name.toLowerCase() ? 'open' : ''} style="border:1px solid var(--line);border-radius:12px;padding:12px 16px;margin-bottom:10px;"><summary style="cursor:pointer;font-weight:600;">${head}</summary>${btns}` +
       btlSection('Battle Brief', btlBriefHtml(c.brief), !!c.brief, c.battleGeneratedAt) + btlSection('Sourced profile', btlProfileHtml(c.profile), false, c.profileGeneratedAt) +
       btlSection('Multi-year trend', btlTrendHtml(c.trend), false, c.trendGeneratedAt) + btlSection('Where they place media', btlPlacementsHtml(c.placements), false, c.placementsGeneratedAt) +
-      btlSection('Sources (' + (c.sources || []).length + ')', srcs, false, c.profileGeneratedAt) + '</details>';
+      btlSection('SEC and investor documents', btlSecHtml(c.profile), false, c.profileGeneratedAt) + btlSection('Sources (' + (c.sources || []).length + ')', srcs, false, c.profileGeneratedAt) + '</details>';
   }).join('');
 }
 // ---- Upload checks (2026-12-05)
