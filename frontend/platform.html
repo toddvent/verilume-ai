@@ -847,6 +847,11 @@ function btlProfileHtml(p){
 }
 function btlTrendHtml(t){
   if (!t) return '<p class="sub" style="margin:0;">No multi-year trend yet. Click Build trend.</p>';
+  if (t.none){
+    const ck = t.checked || {};
+    return `<p style="margin:0 0 6px;"><b>${esc(t.message || 'Searched but no trends confirmed.')}</b></p>` + (t.reason ? `<p class="sub" style="margin:0 0 6px;">${esc(t.reason)}</p>` : '') +
+      `<p class="sub" style="margin:0;">Checked: ${ck.investorDocsFound != null ? ck.investorDocsFound + ' investor document' + (ck.investorDocsFound === 1 ? '' : 's') + ' found' + (ck.investorDocsRead != null ? ', ' + ck.investorDocsRead + ' read' : '') : 'investor documents'}; SEC structured data ${ck.secStructuredData ? 'found' : 'not found'}.${t.searchedAt ? ' Searched ' + esc(new Date(t.searchedAt).toLocaleDateString()) + '.' : ''} Build trend again after new filings appear.</p>`;
+  }
   const cols = [['period', 'Period'], ['revenue', 'Revenue'], ['marketingAndSales', 'Marketing and sales'], ['guestsOrPassengers', 'Guests'], ['capacityOrOccupancy', 'Capacity'], ['pricingOrYield', 'Pricing'], ['channelMix', 'Channel mix'], ['ebitda', 'EBITDA']];
   const rows = (t.years || []).map(y => `<tr><td><b>${esc(y.year)}</b></td>${cols.map(c => `<td>${esc(y[c[0]] || '')}</td>`).join('')}</tr>`).join('');
   return (t.direction ? `<p style="margin:0 0 6px;"><b>Direction:</b> ${esc(t.direction)}</p>` : '') +
@@ -864,6 +869,10 @@ let btlLast = null;
 function btlSection(title, inner, open, when, sec){
   return `<details data-sec="${sec || ''}" ${open ? 'open' : ''} style="margin-top:10px;"><summary style="cursor:pointer;font-weight:600;">${esc(title)}${when ? ' <span class="sub" style="font-weight:400;">' + esc(new Date(when).toLocaleDateString()) + '</span>' : ''}</summary><div style="margin-top:8px;">${inner}</div></details>`;
 }
+function btlQ(x){
+  const src = (x.sources || []).map(u => `<a href="${esc(u.url)}" target="_blank" rel="noopener">${esc(u.host || u.url)}</a>${u.typeLabel ? ' <span class="sub">(' + esc(u.typeLabel) + ')</span>' : ''}`).join(', ');
+  return `<li>${esc(x.question)}${x.youNamed ? ' <span class="sub">Verilume named, not cited</span>' : ''}<br><span class="sub">Source content: ${src || 'no page was cited for this answer, so it cannot be confirmed'}</span></li>`;
+}
 function btlAiFor(c, opp, aeo){
   const nm = String(c.name || '').toLowerCase();
   const has = x => (x || []).some(y => String((y && y.name) || y || '').toLowerCase() === nm);
@@ -875,8 +884,9 @@ function btlAiFor(c, opp, aeo){
   } else {
     const lost = (opp.lostQuestions || []).filter(q => has(q.competitors));
     const ops = (opp.opportunities || []).filter(x => has(x.competitors));
+    if (lost.length) out += `<p style="margin:0 0 6px;">Verilume is missing from ${lost.length} AI answer${lost.length === 1 ? '' : 's'} that mention ${esc(c.name)}.</p>`;
     if (!lost.length && !ops.length) out += `<p style="margin:0 0 6px;">No AEO or GEO results found for ${esc(c.name)}. None of the ${opp.totals.questions} questions checked${opp.lastRun ? ' on ' + esc(new Date(opp.lastRun).toLocaleDateString()) : ''} named or cited it${opp.totals.contested ? ' in a way that left Verilume out' : ''}.</p>`;
-    out += btlList('Questions where ' + c.name + ' is named and Verilume is not', lost, x => `<li>${esc(x.question)}</li>`) +
+    out += btlList('Questions where ' + c.name + ' is named and Verilume is not cited (open the source content to confirm)', lost, btlQ) +
       btlList('Sites that get ' + c.name + ' cited', ops, x => `<li><b>${esc(x.host)}</b> <span class="sub">${esc(x.typeLabel || x.type || '')} · ${x.questions} question${x.questions === 1 ? '' : 's'}</span>${x.action ? '<br>' + esc(x.action) : ''}</li>`);
   }
   return out + `<div style="margin-top:8px;"><button class="btn small ghost" data-n="${esc(c.name)}" onclick="btlOppRun(this.dataset.n)">Check AI answers</button></div>`;
@@ -957,7 +967,7 @@ function btlAcross(gaps, events, opp, aeo){
   const oppH = !opp ? '<p class="sub" style="margin:0;">Not available right now.</p>' :
     ((opp.totals && opp.totals.questions) ? `<p style="margin:0 0 6px;">${opp.totals.contested} questions mention a competitor. Verilume is missing from ${opp.totals.lost} of them and cited in ${opp.totals.won}.${opp.lastRun ? ' <span class="sub">Last run ' + esc(new Date(opp.lastRun).toLocaleDateString()) + '</span>' : ''}</p>` : `<p class="sub" style="margin:0 0 6px;">${opp.configured === false ? 'No AI assistant is connected on the server.' : 'No competitor questions have been asked yet. Run the check.'}</p>`) +
     btlList('Where to get cited', opp.opportunities, x => `<li><b>${esc(x.host)}</b> <span class="sub">${esc(x.typeLabel || x.type || '')} · ${x.questions} question${x.questions === 1 ? '' : 's'}${x.competitors && x.competitors.length ? ' · cited for ' + esc(x.competitors.join(', ')) : ''}</span>${x.action ? '<br>' + esc(x.action) : ''}${x.owner ? ' <span class="sub">Owner: ' + esc(x.owner) + '</span>' : ''}</li>`) +
-    btlList('Questions Verilume is losing', opp.lostQuestions, x => `<li>${esc(x.question)} <span class="sub">${(x.competitors || []).map(c => esc(c.name)).join(', ')}</span></li>`) +
+    btlList('Questions Verilume is losing (open the source content to confirm)', opp.lostQuestions, x => btlQ(x).replace('</li>', ' <span class="sub">' + (x.competitors || []).map(c => esc(c.name)).join(', ') + '</span></li>')) +
     (opp.running ? `<p class="sub" style="margin:8px 0 0;">Running now: ${opp.running.done} of ${opp.running.total}. Reload in a minute.</p>` : '') +
     `<div style="margin-top:8px;"><button class="btn small ghost" onclick="btlOppRun()">Ask the AI assistants now</button></div>`;
   return `<div style="border:1px solid var(--line);border-radius:12px;padding:12px 16px;margin-bottom:14px;"><h3 style="margin:0 0 4px;font-size:15px;">Across all competitors</h3>` +
