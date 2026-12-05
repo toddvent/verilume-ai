@@ -98,7 +98,7 @@ const path = require('path');
 // any DATABASE_URL question. If a request's logs don't show this exact
 // line, the crash-fix deploy hasn't actually taken effect yet, no matter
 // what the deploy dashboard says.
-console.log('[server.js] BUILD MARKER: 2026-12-05-stores-atomic-2 (also check GET /api/health -> buildStamp)');
+console.log('[server.js] BUILD MARKER: 2026-12-05-battle-parity-1 (also check GET /api/health -> buildStamp)');
 const crypto = require('crypto');
 const fs = require('fs');
 const { spawn } = require('child_process');
@@ -2967,7 +2967,7 @@ async function runUploadSelfTest(){
   const results = [];
   const port = process.env.PORT || 8787;
   const token = 'selftest_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 10);
-  const tables = ['account_transactions_monthly', 'account_kpi_metrics', 'account_website_users_monthly', 'account_annual_plan', 'account_marketable_sizes', 'account_dm_cost_per_piece', 'account_magazine_cost', 'account_lead_counts', 'account_call_counts', 'account_digital_performance', 'account_website_engagement', 'account_ga4_sources', 'account_ga4_keyevents', 'account_ga4_utm', 'account_ga4_search', 'account_ga4_meta', 'account_stores'];
+  const tables = ['account_transactions_monthly', 'account_kpi_metrics', 'account_website_users_monthly', 'account_annual_plan', 'account_marketable_sizes', 'account_dm_cost_per_piece', 'account_magazine_cost', 'account_lead_counts', 'account_call_counts', 'account_digital_performance', 'account_website_engagement', 'account_ga4_sources', 'account_ga4_keyevents', 'account_ga4_utm', 'account_ga4_search', 'account_ga4_meta', 'account_stores', 'account_dm_format_cost', 'account_rate_card_minimums'];
   const cleanup = () => {
     tables.forEach(t => { try { db.prepare(`DELETE FROM ${t} WHERE ${t === 'account_call_counts' ? 'account_id' : 'accountId'} = ?`).run(SELFTEST_ACCOUNT); } catch (e){ /* table cleanup is best effort */ } });
     try { db.prepare('DELETE FROM upload_receipts WHERE accountId = ?').run(SELFTEST_ACCOUNT); } catch (e){}
@@ -2996,6 +2996,8 @@ async function runUploadSelfTest(){
     { name: 'Website engagement', route: 'website-engagement', table: 'account_website_engagement', expect: 2, body: { fileName: 'selftest.csv', rows: [{ year: 2026, month: 1, channelGroup: 'Selftest Organic', sessions: 100, engagedSessions: 60 }, { year: 2026, month: 2, channelGroup: 'Selftest Organic', sessions: 120, engagedSessions: 70 }] } },
     { name: 'GA4 sources', route: 'ga4-sources', table: 'account_ga4_sources', expect: 2, body: { fileName: 'selftest.csv', rows: [{ year: 2026, week: 1, campaign: 'selftest', sourcemedium: 'google / cpc', sessions: 100, engaged: 60, keyevents: 5 }, { year: 2026, week: 2, campaign: 'selftest', sourcemedium: 'google / cpc', sessions: 120, engaged: 70, keyevents: 6 }] } },
     { name: 'Store locations', route: 'stores', table: 'account_stores', expect: 2, body: { fileName: 'selftest.csv', rows: [{ storeId: 'ST1', name: 'Selftest Store A', address: '1 Main St' }, { storeId: 'ST2', name: 'Selftest Store B', address: '2 Main St' }] } },
+    { name: 'Direct mail format costs', route: 'dm-format-cost', table: 'account_dm_format_cost', noReceipt: true, expect: 1, body: { rows: [{ channel: ACCOUNT_DM_CHANNELS[0], formatName: GLOBAL_DIRECT_MAIL_SPECS[0].formatName, costPerPiece: 0.61 }] } },
+    { name: 'Rate card minimums', route: 'rate-card-minimums', table: 'account_rate_card_minimums', noReceipt: true, expect: 1, body: { rows: [{ channel: 'Selftest Channel', basis: 'dollars', minSpend: 500 }] } },
     { name: 'GA4 search terms', route: 'ga4-search', table: 'account_ga4_search', expect: 2, body: { fileName: 'selftest.csv', rows: [{ year: 2026, week: 1, adcampaign: 'selftest', adgroup: 'g', keyword: 'selftest term', network: 'search', sessions: 10, engaged: 6, keyevents: 1 }, { year: 2026, week: 2, adcampaign: 'selftest', adgroup: 'g', keyword: 'selftest term', network: 'search', sessions: 12, engaged: 7, keyevents: 2 }] } }
   ];
   for (const c of cases){
@@ -3008,7 +3010,8 @@ async function runUploadSelfTest(){
       r.rowsInDatabase = Number(aliasVal(n, 'n')) || 0; r.rowsExpected = c.expect;
       r.receiptMatched = j && j.receipt ? j.receipt.matched === 1 : null;
       r.note = j && j.receipt ? j.receipt.note : (j && j.error) || null;
-      r.ok = resp.status === 200 && r.receiptMatched === true && r.rowsInDatabase === c.expect;
+      r.ok = resp.status === 200 && (c.noReceipt || r.receiptMatched === true) && r.rowsInDatabase === c.expect;
+      if (c.noReceipt && r.ok) r.note = 'Saved in one step; row count confirmed in the database.';
     } catch (e){ r.error = e.message; }
     results.push(r);
   }
@@ -31371,7 +31374,7 @@ function gscStoreParsed(accountId, parsed, fileName, actor, now){
   }
   stmts.push({ sql: 'DELETE FROM gsc_uploads WHERE accountId = ? AND kind = ?', params: [accountId, parsed.kind] });
   stmts.push({ sql: 'INSERT INTO gsc_uploads (id, accountId, kind, fileName, rowCount, periodStart, periodEnd, uploadedAt, uploadedBy) VALUES (?,?,?,?,?,?,?,?,?)', params: [generateId('GSU'), accountId, parsed.kind, String(fileName || '').slice(0, 160), parsed.rowCount || parsed.rows.length, parsed.periodStart || null, parsed.periodEnd || null, now, actor || null] });
-  for (let i = 0; i < stmts.length; i += 400) db.batch(stmts.slice(i, i + 400));
+  db.batch(stmts, 120000); // one transaction: a failure leaves the existing Search Console data untouched (2026-12-05)
 }
 function gscStatus(accountId){
   const ups = db.prepare('SELECT kind, fileName, rowCount, periodStart, periodEnd, uploadedAt FROM gsc_uploads WHERE accountId = ?').all(accountId);
@@ -36689,13 +36692,39 @@ async function handleRequestInner(req, res) {
       };
       const battleList = (vid) => {
         const names = db.prepare('SELECT competitorName FROM competitor_profiles WHERE accountId = ?').all(vid).map(r => aliasVal(r, 'competitorName'));
-        return names.map(n => ciReadRow(vid, n)).filter(Boolean).map(r => ({ name: r.competitorName, website: r.websiteUrl, battleGeneratedAt: r.battleGeneratedAt, profileGeneratedAt: r.profileGeneratedAt, sourceCount: (r.sources || []).length, hasProfile: !!r.profile, brief: r.battleBrief || null }));
+        return names.map(n => ciReadRow(vid, n)).filter(Boolean).map(r => ({ name: r.competitorName, website: r.websiteUrl, battleGeneratedAt: r.battleGeneratedAt, profileGeneratedAt: r.profileGeneratedAt, trendGeneratedAt: r.trendGeneratedAt, placementsGeneratedAt: r.placementsGeneratedAt, sourceCount: (r.sources || []).length, sources: (r.sources || []).map(x => ({ id: x.id, kind: x.kind, url: x.url, title: x.title })), hasProfile: !!r.profile, profile: r.profile || null, trend: r.trend || null, placements: r.placements || null, brief: r.battleBrief || null }));
       };
       if (req.method === 'GET' && parts.length === 3 && sub === 'battle'){
         const vid = battleVid();
         if (!vid) return sendJson(res, 200, { account: null, competitors: [] });
         const acct = db.prepare('SELECT company FROM accounts WHERE accountId = ?').get(vid);
         return sendJson(res, 200, { account: { id: vid, company: acct ? aliasVal(acct, 'company') : 'Verilume' }, competitors: battleList(vid) });
+      }
+      // POST /api/platform/battle/call — runs the SAME competitor features clients have (profile, trend, placements, Battle Brief, PDFs, events, gaps) for Verilume's own competitors.
+      // It calls the client routes on this server with a short-lived internal key scoped to the Verilume account only, so the logic is shared and nothing opens a client portal. (2026-12-05)
+      if (req.method === 'POST' && parts.length === 4 && sub === 'battle' && parts[3] === 'call'){
+        const body = await readBody(req) || {};
+        const BATTLE_CALLS = {
+          'competitor-profile': { m: 'POST', w: true }, 'competitor-battle-brief': { m: 'POST', w: true }, 'competitor-trend': { m: 'POST', w: true }, 'competitor-placements': { m: 'POST', w: true },
+          'competitor-website': { m: 'POST', w: false }, 'competitor-battle-brief-pdf': { m: 'POST', w: false }, 'competitor-profile-pdf': { m: 'POST', w: false },
+          'competitor-gaps:GET': { m: 'GET', w: false, p: 'competitor-gaps' }, 'competitor-gaps:POST': { m: 'POST', w: true, p: 'competitor-gaps' },
+          'competitor-events:GET': { m: 'GET', w: false, p: 'competitor-events' }, 'competitor-events:run': { m: 'POST', w: true, p: 'competitor-events/run' }
+        };
+        const spec = BATTLE_CALLS[String(body.action || '')];
+        if (!spec) return sendJson(res, 400, { error: 'Unknown Battle action.' });
+        if (spec.w && me.role === 'readonly') return sendJson(res, 403, { error: 'Read-only team members cannot run research.' });
+        const vid = battleVid();
+        if (!vid) return sendJson(res, 400, { error: 'No Verilume account found.' });
+        const key = 'battle_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 12);
+        try {
+          db.prepare('INSERT INTO sessions (token, accountId, memberId, createdAt, expiresAt) VALUES (?,?,?,?,?)').run(key, vid, null, new Date().toISOString(), new Date(Date.now() + 8 * 60 * 1000).toISOString());
+          const r = await fetch(`http://127.0.0.1:${process.env.PORT || 8787}/api/accounts/${encodeURIComponent(vid)}/${spec.p || body.action}`, { method: spec.m, headers: { 'content-type': 'application/json', authorization: 'Bearer ' + key }, body: spec.m === 'GET' ? undefined : JSON.stringify(body.payload || {}) });
+          const buf = Buffer.from(await r.arrayBuffer());
+          const h = { 'Content-Type': r.headers.get('content-type') || 'application/json', 'Cache-Control': 'no-store' };
+          const cd = r.headers.get('content-disposition'); if (cd) h['Content-Disposition'] = cd;
+          res.writeHead(r.status, h); return res.end(buf);
+        } catch (e){ return sendJson(res, 502, { error: 'That did not finish: ' + String(e && e.message || e).slice(0, 160) }); }
+        finally { try { db.prepare('DELETE FROM sessions WHERE token = ?').run(key); } catch (e){} }
       }
       // POST /api/platform/battle/research — add a Verilume competitor and build its sourced profile, entirely inside the team console.
       // POST /api/platform/battle/brief — generate the Battle Brief for one of Verilume's competitors. The Verilume account is only a data scope; nothing here opens a client portal.
@@ -37261,7 +37290,7 @@ async function handleRequestInner(req, res) {
         dbReachable, dbMs, ...(dbError ? { dbError } : {}),
         queues: { claude: aiQueues.anthropic.snapshot(), openai: aiQueues.openai.snapshot(), xai: aiQueues.xai.snapshot(), gemini: aiQueues.gemini.snapshot(), voice: voiceQueue.snapshot() },
         dbHost: (() => { try { return process.env.DATABASE_URL ? new URL(process.env.DATABASE_URL).hostname : null; } catch (e){ return 'unparseable DATABASE_URL'; } })(),
-        buildStamp: '2026-12-05-stores-atomic-2', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
+        buildStamp: '2026-12-05-battle-parity-1', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
         interviewWeeklyCap: INTERVIEW_WEEKLY_CAP,
         xaiPrModel: (process.env.XAI_PR_MODEL || '').trim() || null,
         // 2026-09-27 — which vendor integrations this running instance has
@@ -52232,12 +52261,17 @@ Write 1-3 concrete, specific observations as a single short paragraph (this is a
           if (!body.confirm) return sendJson(res, 200, { detected: parsed.detected, headers: parsed.headers, mapping: parsed.mapping, kwType: parsed.kwType, totalRows: parsed.totalRows, willKeep: parsed.rows.length, skippedOverCap: parsed.skippedOverCap, skippedDuplicates: parsed.skippedDuplicates, skippedBlank: parsed.skippedBlank, skippedNegative: parsed.skippedNegative, sample: parsed.rows.slice(0, 8) });
           const sourceName = String(body.fileName || parsed.detected).slice(0, 80);
           let added = 0, updated = 0;
-          const insert = db.prepare('INSERT INTO search_keywords (id, accountId, keyword, kwType, intent, productGroup, volumeBand, searchVolume, difficulty, cpc, clicks, impressions, ctr, avgPosition, isQuestion, sourceName, status, createdAt, updatedAt) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)');
+          const kwStmts = []; const kwSeen = new Set();
+          const insSql = 'INSERT INTO search_keywords (id, accountId, keyword, kwType, intent, productGroup, volumeBand, searchVolume, difficulty, cpc, clicks, impressions, ctr, avgPosition, isQuestion, sourceName, status, createdAt, updatedAt) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)';
+          const updSql = 'UPDATE search_keywords SET intent = COALESCE(?, intent), volumeBand = COALESCE(?, volumeBand), searchVolume = COALESCE(?, searchVolume), difficulty = COALESCE(?, difficulty), cpc = COALESCE(?, cpc), clicks = COALESCE(?, clicks), impressions = COALESCE(?, impressions), ctr = COALESCE(?, ctr), avgPosition = COALESCE(?, avgPosition), updatedAt = ? WHERE id = ?';
           for (const r of parsed.rows){
+            const dk = r.keyword.toLowerCase() + '|' + r.kwType; if (kwSeen.has(dk)) continue; kwSeen.add(dk);
             const ex = db.prepare('SELECT id, productGroup FROM search_keywords WHERE accountId = ? AND lower(keyword) = ? AND kwType = ?').get(accountId, r.keyword.toLowerCase(), r.kwType);
-            if (ex){ db.prepare('UPDATE search_keywords SET intent = COALESCE(?, intent), volumeBand = COALESCE(?, volumeBand), searchVolume = COALESCE(?, searchVolume), difficulty = COALESCE(?, difficulty), cpc = COALESCE(?, cpc), clicks = COALESCE(?, clicks), impressions = COALESCE(?, impressions), ctr = COALESCE(?, ctr), avgPosition = COALESCE(?, avgPosition), updatedAt = ? WHERE id = ?').run(r.intent, r.volumeBand, r.searchVolume, r.difficulty, r.cpc, r.clicks, r.impressions, r.ctr, r.avgPosition, now, ex.id); updated++; }
-            else { insert.run(generateId('SKW'), accountId, r.keyword, r.kwType, r.intent, r.productGroup, r.volumeBand, r.searchVolume, r.difficulty, r.cpc, r.clicks, r.impressions, r.ctr, r.avgPosition, r.isQuestion, sourceName, 'suggested', now, now); added++; }
+            if (ex){ kwStmts.push({ sql: updSql, params: [r.intent, r.volumeBand, r.searchVolume, r.difficulty, r.cpc, r.clicks, r.impressions, r.ctr, r.avgPosition, now, ex.id] }); updated++; }
+            else { kwStmts.push({ sql: insSql, params: [generateId('SKW'), accountId, r.keyword, r.kwType, r.intent, r.productGroup, r.volumeBand, r.searchVolume, r.difficulty, r.cpc, r.clicks, r.impressions, r.ctr, r.avgPosition, r.isQuestion, sourceName, 'suggested', now, now] }); added++; }
           }
+          // 2026-12-05: one transaction, so a failure part-way keeps nothing
+          try { if (kwStmts.length) db.batch(kwStmts, 120000); } catch (e){ console.error('[search-keywords upload] failed:', e.message); return sendJson(res, 500, { error: 'The keyword file was not saved: ' + e.message + '. Nothing was kept; try again.' }); }
           return sendJson(res, 200, { ok: true, added, updated, skippedOverCap: parsed.skippedOverCap, skippedDuplicates: parsed.skippedDuplicates, skippedNegative: parsed.skippedNegative });
         }
       }
@@ -53440,12 +53474,18 @@ Write 1-3 concrete, specific observations as a single short paragraph (this is a
       // carry-forward fix) to cut this to a small constant number of round
       // trips regardless of file size.
       const MKTROW_CHUNK_SIZE = 100;
+      try {
       for (let i = 0; i < body.rows.length; i += MKTROW_CHUNK_SIZE){
         const chunk = body.rows.slice(i, i + MKTROW_CHUNK_SIZE);
         const placeholders = chunk.map(() => '(?,?,?,?,?)').join(',');
         const params = [];
         chunk.forEach(r => { params.push(generateId('MKTROW'), id, String(r.zip), Number(r.customerCount), r.revenue != null ? Number(r.revenue) : null); });
         db.prepare(`INSERT INTO market_customer_rows (id, marketUploadId, zip, customerCount, revenue) VALUES ${placeholders}`).run(...params);
+      }
+      } catch (e){ // 2026-12-05: never leave a half-saved customer file behind
+        try { db.prepare('DELETE FROM market_customer_rows WHERE marketUploadId = ?').run(id); db.prepare('DELETE FROM market_customer_uploads WHERE id = ?').run(id); } catch (e2){}
+        console.error('[market-customer-upload] failed, rolled back:', e.message);
+        return sendJson(res, 500, { error: 'The customer file was not saved: ' + e.message + '. Nothing was kept; try again.' });
       }
       return sendJson(res, 201, { id, rowCount: body.rows.length, weightMode, geoLevel, periodLabel });
     }
@@ -53526,11 +53566,17 @@ Write 1-3 concrete, specific observations as a single short paragraph (this is a
       const periodLabel = body.periodLabel ? String(body.periodLabel).slice(0, 100) : (ds && de ? `${ds} to ${de}` : null);
       db.prepare('INSERT INTO market_customer_uploads (id, accountId, uploadedFileId, label, createdAt, weightMode, auditJson, geoLevel, periodLabel) VALUES (?,?,?,?,?,?,?,?,?)')
         .run(id, accountId, null, label, now, weightMode, JSON.stringify(audit), 'zip', periodLabel);
+      try {
       for (let i = 0; i < agg.rows.length; i += 100){
         const chunk = agg.rows.slice(i, i + 100);
         const ph = chunk.map(() => '(?,?,?,?,?)').join(',');
         const params = []; chunk.forEach(r => { params.push(generateId('MKTROW'), id, String(r.zip), Number(r.customerCount), Number(r.revenue)); });
         db.prepare(`INSERT INTO market_customer_rows (id, marketUploadId, zip, customerCount, revenue) VALUES ${ph}`).run(...params);
+      }
+      } catch (e){
+        try { db.prepare('DELETE FROM market_customer_rows WHERE marketUploadId = ?').run(id); db.prepare('DELETE FROM market_customer_uploads WHERE id = ?').run(id); } catch (e2){}
+        console.error('[market-customer-upload/bookings] failed, rolled back:', e.message);
+        return { status: 500, error: 'The customer file was not saved: ' + e.message + '. Nothing was kept; try again.' };
       }
       try { const row = geoLatestUpload(accountId, id); if (row) geoOverviewPayload(accountId, row); } catch (e){ console.warn('[geo] overview precompute failed:', e.message); }
       return { status: 201, id, rowCount: agg.rows.length, weightMode, geoLevel: 'zip', periodLabel, audit };
@@ -55073,6 +55119,7 @@ Write 1-3 concrete, specific observations as a single short paragraph (this is a
       if (!rowsIn.length) return sendJson(res, 400, { error: 'rows is required' });
       const validFormats = new Set(GLOBAL_DIRECT_MAIL_SPECS.map(s => s.formatName));
       const now = new Date().toISOString();
+      const dmStmts = [];
       for (const row of rowsIn){
         const channel = String(row.channel || '').trim();
         const formatName = String(row.formatName || '').trim();
@@ -55084,10 +55131,11 @@ Write 1-3 concrete, specific observations as a single short paragraph (this is a
           if (!(Number.isFinite(n) && n >= 0)) return sendJson(res, 400, { error: 'costPerPiece must be a non-negative number or blank' });
           cost = n;
         }
-        const existing = db.prepare('SELECT 1 FROM account_dm_format_cost WHERE accountId = ? AND channel = ? AND "formatName" = ?').get(accountId, channel, formatName);
-        if (existing) db.prepare('UPDATE account_dm_format_cost SET "costPerPiece" = ?, updatedAt = ? WHERE accountId = ? AND channel = ? AND "formatName" = ?').run(cost, now, accountId, channel, formatName);
-        else db.prepare('INSERT INTO account_dm_format_cost (accountId, channel, "formatName", "costPerPiece", updatedAt) VALUES (?, ?, ?, ?, ?)').run(accountId, channel, formatName, cost, now);
+        // 2026-12-05: nothing is written until every row has passed; then one transaction
+        dmStmts.push({ sql: 'DELETE FROM account_dm_format_cost WHERE accountId = ? AND channel = ? AND "formatName" = ?', params: [accountId, channel, formatName] });
+        dmStmts.push({ sql: 'INSERT INTO account_dm_format_cost (accountId, channel, "formatName", "costPerPiece", updatedAt) VALUES (?, ?, ?, ?, ?)', params: [accountId, channel, formatName, cost, now] });
       }
+      try { db.batch(dmStmts, 120000); } catch (e){ console.error('[dm-format-cost] failed:', e.message); return sendJson(res, 500, { error: 'The format costs were not saved: ' + e.message + '. Your existing costs are unchanged.' }); }
       return sendJson(res, 200, { accountId, saved: rowsIn.length, updatedAt: now });
     }
 
@@ -55187,8 +55235,9 @@ Write 1-3 concrete, specific observations as a single short paragraph (this is a
           clean.push({ channel, basis, minSpend: basis === 'dollars' ? minSpend : null, minUnits: basis === 'insertions' ? minUnits : null, note: String(r.note || '').slice(0, 300) || null });
         }
         rateCardRun(() => {
-          db.prepare('DELETE FROM account_rate_card_minimums WHERE accountId = ?').run(accountId);
-          clean.forEach(c => db.prepare('INSERT INTO account_rate_card_minimums (accountId, channel, basis, "minSpend", "minUnits", note, "updatedAt") VALUES (?, ?, ?, ?, ?, ?, ?)').run(accountId, c.channel, c.basis, c.minSpend, c.minUnits, c.note, now));
+          const rcStmts = [{ sql: 'DELETE FROM account_rate_card_minimums WHERE accountId = ?', params: [accountId] }];
+          clean.forEach(c => rcStmts.push({ sql: 'INSERT INTO account_rate_card_minimums (accountId, channel, basis, "minSpend", "minUnits", note, "updatedAt") VALUES (?, ?, ?, ?, ?, ?, ?)', params: [accountId, c.channel, c.basis, c.minSpend, c.minUnits, c.note, now] }));
+          db.batch(rcStmts, 120000); // one transaction (2026-12-05): a failed insert no longer leaves the list emptied
         });
       }
       return sendJson(res, 200, Object.assign({ accountId }, rateCardMinimumsFor(accountId)));
