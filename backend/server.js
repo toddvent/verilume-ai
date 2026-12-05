@@ -98,7 +98,7 @@ const path = require('path');
 // any DATABASE_URL question. If a request's logs don't show this exact
 // line, the crash-fix deploy hasn't actually taken effect yet, no matter
 // what the deploy dashboard says.
-console.log('[server.js] BUILD MARKER: 2026-12-04-upload-hardening-1 (also check GET /api/health -> buildStamp)');
+console.log('[server.js] BUILD MARKER: 2026-12-04-battle-partners-1 (also check GET /api/health -> buildStamp)');
 const crypto = require('crypto');
 const fs = require('fs');
 const { spawn } = require('child_process');
@@ -2912,6 +2912,51 @@ db.exec(`
     detail TEXT
   );
 `);
+// ---- Partnership opportunities for Verilume itself (2026-12-04): staff-only pipeline in the Team Console (Partnerships tab).
+db.exec(`
+  CREATE TABLE IF NOT EXISTS partnership_opportunities (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    status TEXT NOT NULL,
+    fit TEXT,
+    pitch TEXT,
+    owner TEXT,
+    "nextStep" TEXT,
+    "nextStepDate" TEXT,
+    notes TEXT,
+    "sourceUrl" TEXT,
+    "battleLink" TEXT,
+    "createdAt" TEXT NOT NULL,
+    "updatedAt" TEXT NOT NULL
+  );
+`);
+const PARTNER_KINDS = ['complementary', 'marketplace', 'agency'];
+const PARTNER_STATUSES = ['idea', 'researching', 'conversation', 'pilot', 'live', 'parked'];
+function partnershipSeedIfEmpty(){
+  try {
+    const n = db.prepare('SELECT COUNT(*) AS n FROM partnership_opportunities').get();
+    if (Number(aliasVal(n, 'n')) > 0) return;
+    const now = new Date().toISOString();
+    const ins = db.prepare('INSERT INTO partnership_opportunities (id, name, kind, status, fit, pitch, owner, "nextStep", "nextStepDate", notes, "sourceUrl", "battleLink", "createdAt", "updatedAt") VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)');
+    ins.run(generateId('PRT'), 'Nexus AI', 'complementary', 'researching',
+      'Nexus optimizes bids and audiences inside its advertising platform for media buyers and owners. Verilume plans, drafts, forecasts and measures above it for the CMO and marketing team.',
+      'Verilume sets the budget and mix, Nexus buys inside it, and Verilume reads the results across channels to recommend the next move. Delivery results reach Verilume by file upload or an existing partner integration; there is no direct connection today.',
+      'Todd', 'Get Nexus pricing from a contact who uses it at an agency', null,
+      'Nexus is ahead on full automation for clients ready for it. Verilume has no existing clients to bring to a partnership yet, so Nexus could also build this itself. Nexus does not publish pricing (request access).',
+      'https://nexus-clouds.com/nexus-ai', 'Nexus AI', now, now);
+    ins.run(generateId('PRT'), 'Nexus marketplace listing', 'marketplace', 'idea',
+      'A way for Nexus clients to add Verilume planning and measurement without leaving their buying platform.',
+      'Offer the Verilume comparison to Nexus clients and explore a listing or referral arrangement.',
+      'Todd', 'Decide whether to approach Nexus before there are client results to show', null,
+      'Not started. No contact with Nexus yet.', null, 'Nexus AI', now, now);
+    ins.run(generateId('PRT'), 'Agency that uses Nexus (contact of Todd)', 'agency', 'idea',
+      'An agency already running programmatic on Nexus is the closest real user of the comparison and can say how the two would fit.',
+      'Share the Verilume and Nexus comparison and ask what they would want above the buying platform.',
+      'Todd', 'Ask the contact for Nexus pricing and what they like or miss', null,
+      'The contact was curious how Verilume is different.', null, 'Nexus AI', now, now);
+  } catch (e){ console.error('[partnerships] seed failed:', e.message); }
+}
 const SELFTEST_ACCOUNT = 'CXM-SELFTEST';
 function recordUploadCheck(kind, ok, detail){
   try { db.prepare('INSERT INTO upload_checks (id, kind, "checkedAt", ok, detail) VALUES (?, ?, ?, ?, ?)').run(generateId('UCK'), kind, new Date().toISOString(), ok ? 1 : 0, JSON.stringify(detail).slice(0, 60000)); }
@@ -36614,6 +36659,41 @@ async function handleRequestInner(req, res) {
         return sendJson(res, 404, { error: 'not found' });
       }
       // GET/POST /api/platform/spark-settings — trial length and the Starter Kit monthly draft allowance (Spark gets the prorated share).
+      // GET/POST/DELETE /api/platform/partnerships — staff-only pipeline of partnership opportunities for Verilume (Team Console, Partnerships tab).
+      if (parts.length === 3 && sub === 'partnerships'){
+        const clip = (v, n) => (v == null || v === '') ? null : String(v).slice(0, n);
+        if (req.method === 'GET'){
+          partnershipSeedIfEmpty();
+          const rows = db.prepare('SELECT * FROM partnership_opportunities ORDER BY "updatedAt" DESC').all().map(r => ({ id: r.id, name: aliasVal(r, 'name'), kind: aliasVal(r, 'kind'), status: aliasVal(r, 'status'), fit: aliasVal(r, 'fit'), pitch: aliasVal(r, 'pitch'), owner: aliasVal(r, 'owner'), nextStep: aliasVal(r, 'nextStep'), nextStepDate: aliasVal(r, 'nextStepDate'), notes: aliasVal(r, 'notes'), sourceUrl: aliasVal(r, 'sourceUrl'), battleLink: aliasVal(r, 'battleLink'), createdAt: aliasVal(r, 'createdAt'), updatedAt: aliasVal(r, 'updatedAt') }));
+          return sendJson(res, 200, { opportunities: rows, kinds: PARTNER_KINDS, statuses: PARTNER_STATUSES });
+        }
+        if (req.method === 'POST'){
+          if (me.role === 'readonly') return sendJson(res, 403, { error: 'Read-only team members cannot change partnership opportunities.' });
+          const b = await readBody(req) || {};
+          const name = clip(b.name, 160), kind = String(b.kind || ''), status = String(b.status || 'idea');
+          if (!name) return sendJson(res, 400, { error: 'Name is required.' });
+          if (!PARTNER_KINDS.includes(kind)) return sendJson(res, 400, { error: 'Type must be one of: ' + PARTNER_KINDS.join(', ') });
+          if (!PARTNER_STATUSES.includes(status)) return sendJson(res, 400, { error: 'Status must be one of: ' + PARTNER_STATUSES.join(', ') });
+          const now = new Date().toISOString();
+          const vals = [name, kind, status, clip(b.fit, 2000), clip(b.pitch, 2000), clip(b.owner, 120), clip(b.nextStep, 400), clip(b.nextStepDate, 20), clip(b.notes, 4000), clip(b.sourceUrl, 400), clip(b.battleLink, 160)];
+          if (b.id){
+            const ex = db.prepare('SELECT id FROM partnership_opportunities WHERE id = ?').get(String(b.id));
+            if (!ex) return sendJson(res, 404, { error: 'That opportunity was not found.' });
+            db.prepare('UPDATE partnership_opportunities SET name = ?, kind = ?, status = ?, fit = ?, pitch = ?, owner = ?, "nextStep" = ?, "nextStepDate" = ?, notes = ?, "sourceUrl" = ?, "battleLink" = ?, "updatedAt" = ? WHERE id = ?').run(...vals, now, ex.id);
+            return sendJson(res, 200, { id: ex.id, saved: true });
+          }
+          const id = generateId('PRT');
+          db.prepare('INSERT INTO partnership_opportunities (id, name, kind, status, fit, pitch, owner, "nextStep", "nextStepDate", notes, "sourceUrl", "battleLink", "createdAt", "updatedAt") VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)').run(id, ...vals, now, now);
+          return sendJson(res, 200, { id, saved: true });
+        }
+        if (req.method === 'DELETE'){
+          if (!isOwnerOrAdmin) return sendJson(res, 403, { error: 'Only Owners and Admins delete partnership opportunities.' });
+          const id = new URL(req.url, 'http://localhost').searchParams.get('id');
+          if (!id) return sendJson(res, 400, { error: 'id is required' });
+          db.prepare('DELETE FROM partnership_opportunities WHERE id = ?').run(id);
+          return sendJson(res, 200, { deleted: true });
+        }
+      }
       if (parts.length === 3 && sub === 'spark-settings'){
         if (req.method === 'GET') return sendJson(res, 200, getSparkSettings());
         if (req.method === 'POST'){
@@ -37108,7 +37188,7 @@ async function handleRequestInner(req, res) {
         dbReachable, dbMs, ...(dbError ? { dbError } : {}),
         queues: { claude: aiQueues.anthropic.snapshot(), openai: aiQueues.openai.snapshot(), xai: aiQueues.xai.snapshot(), gemini: aiQueues.gemini.snapshot(), voice: voiceQueue.snapshot() },
         dbHost: (() => { try { return process.env.DATABASE_URL ? new URL(process.env.DATABASE_URL).hostname : null; } catch (e){ return 'unparseable DATABASE_URL'; } })(),
-        buildStamp: '2026-12-04-upload-hardening-1', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
+        buildStamp: '2026-12-04-battle-partners-1', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
         interviewWeeklyCap: INTERVIEW_WEEKLY_CAP,
         xaiPrModel: (process.env.XAI_PR_MODEL || '').trim() || null,
         // 2026-09-27 — which vendor integrations this running instance has
