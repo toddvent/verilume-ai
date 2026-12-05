@@ -98,7 +98,7 @@ const path = require('path');
 // any DATABASE_URL question. If a request's logs don't show this exact
 // line, the crash-fix deploy hasn't actually taken effect yet, no matter
 // what the deploy dashboard says.
-console.log('[server.js] BUILD MARKER: 2026-12-05-stores-atomic-1 (also check GET /api/health -> buildStamp)');
+console.log('[server.js] BUILD MARKER: 2026-12-05-stores-atomic-2 (also check GET /api/health -> buildStamp)');
 const crypto = require('crypto');
 const fs = require('fs');
 const { spawn } = require('child_process');
@@ -11969,6 +11969,8 @@ createTableIfNeeded(`
 `);
 ensureColumn('market_customer_uploads', 'geoLevel', "TEXT DEFAULT 'zip'");
 ensureColumn('account_stores', 'country', "TEXT DEFAULT 'US'");
+ensureColumn('account_stores', 'storeId', 'TEXT'); // 2026-12-05: older production tables were created without these two
+ensureColumn('account_stores', 'geocodeSource', 'TEXT');
 // 2026-10-07 — Trade Territories: reseller (travel agency / storefront / franchise) columns found in booking files.
 // Aggregated in the browser to one row per reseller and one per reseller x guest postal code x status, so no guest names,
 // emails or phone numbers are ever sent. snake_case column names on purpose: they need no entry in schema-identifiers.json.
@@ -37259,7 +37261,7 @@ async function handleRequestInner(req, res) {
         dbReachable, dbMs, ...(dbError ? { dbError } : {}),
         queues: { claude: aiQueues.anthropic.snapshot(), openai: aiQueues.openai.snapshot(), xai: aiQueues.xai.snapshot(), gemini: aiQueues.gemini.snapshot(), voice: voiceQueue.snapshot() },
         dbHost: (() => { try { return process.env.DATABASE_URL ? new URL(process.env.DATABASE_URL).hostname : null; } catch (e){ return 'unparseable DATABASE_URL'; } })(),
-        buildStamp: '2026-12-05-stores-atomic-1', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
+        buildStamp: '2026-12-05-stores-atomic-2', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
         interviewWeeklyCap: INTERVIEW_WEEKLY_CAP,
         xaiPrModel: (process.env.XAI_PR_MODEL || '').trim() || null,
         // 2026-09-27 — which vendor integrations this running instance has
