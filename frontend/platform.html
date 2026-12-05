@@ -241,7 +241,7 @@
 
     <div class="panel hidden" id="paneBattle">
       <h2>Battle: Verilume's competitors</h2>
-      <p class="sub" style="margin:0 0 14px;">Battle Briefs for the Verilume brand, written for the Verilume marketing team. This tab shows Verilume's own competitors only. Client briefs stay inside each client's account.</p>
+      <p class="sub" style="margin:0 0 14px;">Competitor research, Battle Briefs, trends, placements, news and gaps for the Verilume brand, written for the Verilume marketing team. This tab shows Verilume's own competitors only. Client research stays inside each client's account.</p>
       <div id="btlMsg" class="empty" style="margin-bottom:12px;"></div>
       <div id="btlForm" style="display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end;margin-bottom:18px;">
         <label style="display:flex;flex-direction:column;font-size:12.5px;gap:4px;">Competitor name<input id="btlName" type="text" maxlength="120" placeholder="e.g. Nexus AI" style="min-width:220px;"></label>
@@ -814,46 +814,132 @@ async function loadLog(){
     : '<div class="empty">No visits yet.</div>';
 }
 
-// ---- Battle: Verilume's own competitor briefs (2026-12-05)
+// ---- Battle: Verilume's own competitors, same research features clients have, all inside the console (2026-12-05)
 let btlAccount = null;
-async function btlInit(){
-  $('btlMsg').textContent = 'Loading…'; $('btlBody').innerHTML = '';
-  const r = await api('GET', 'battle');
-  if (!r.ok){ $('btlMsg').textContent = 'Could not load the Verilume briefs.'; return; }
-  btlAccount = r.data.account;
-  if (!btlAccount){ $('btlMsg').textContent = 'No account named Verilume was found. Create one, or set VERILUME_ACCOUNT_ID on the server.'; return; }
-  const list = r.data.competitors || [];
-  $('btlMsg').textContent = list.length ? '' : 'No competitors added for Verilume yet. Add them above, starting with Nexus AI (complementary) and EveryCatch (different category, watch only), then generate each Battle Brief.';
-  const sec = (t, arr) => arr && arr.length ? `<h4 style="margin:12px 0 4px;font-size:13.5px;">${esc(t)}</h4><ul style="margin:0;padding-left:20px;">${arr.join('')}</ul>` : '';
-  $('btlBody').innerHTML = list.map(c => {
-    const b = c.brief;
-    const body = b ? (
-      (b.summary ? `<p style="margin:0 0 6px;">${esc(b.summary)}</p>` : '') +
-      sec('Where we win', (b.whereWeWin || []).map(x => `<li><b>${esc(x.point)}</b>: ${esc(x.evidence)}</li>`)) +
-      sec('Where they win', (b.whereTheyWin || []).map(x => `<li><b>${esc(x.point)}</b>: ${esc(x.evidence)}</li>`)) +
-      sec('How to differentiate', (b.differentiation || []).map(x => `<li>${esc(x)}</li>`)) +
-      sec('Messaging angles to test', (b.messagingAngles || []).map(x => `<li>${esc(x.angle)}. <i>${esc(x.sampleLine)}</i></li>`)) +
-      sec('Counter-moves', (b.counterMoves || []).map(x => `<li>[${esc(x.horizon)}] ${esc(x.move)}: ${esc(x.why)}</li>`)) +
-      sec('Watch list', (b.watchList || []).map(x => `<li>${esc(x)}</li>`)) +
-      (b.confidenceNote ? `<p class="sub" style="margin:10px 0 0;">${esc(b.confidenceNote)}</p>` : '')
-    ) : '<p class="sub" style="margin:0;">No Battle Brief generated yet.</p>';
-    return `<details style="border:1px solid var(--line);border-radius:12px;padding:12px 16px;margin-bottom:10px;"><summary style="cursor:pointer;font-weight:600;">${esc(c.name)}${c.battleGeneratedAt ? ' <span class="sub" style="font-weight:400;">Brief ' + esc(new Date(c.battleGeneratedAt).toLocaleDateString()) + ' · ' + c.sourceCount + ' sources</span>' : ''}</summary><div style="margin-top:8px;">${body}<div style="display:flex;gap:8px;margin-top:12px;"><button class="btn small" data-n="${esc(c.name)}" onclick="btlBrief(this.dataset.n)">${b ? 'Regenerate Battle Brief' : 'Generate Battle Brief'}</button><button class="btn small ghost" data-n="${esc(c.name)}" data-w="${esc(c.website||'')}" onclick="btlResearch(this.dataset.n,this.dataset.w)">Refresh research</button></div></div></details>`;
-  }).join('');
+const btlCite = x => (x && x.sources && x.sources.length) ? ` <span class="sub">(${x.sources.map(esc).join(', ')})</span>` : '';
+const btlList = (t, arr, fn) => arr && arr.length ? `<h4 style="margin:12px 0 4px;font-size:13.5px;">${esc(t)}</h4><ul style="margin:0;padding-left:20px;">${arr.map(fn).join('')}</ul>` : '';
+const btlOne = (t, o) => o && o.text ? `<h4 style="margin:12px 0 4px;font-size:13.5px;">${esc(t)}</h4><p style="margin:0;">${esc(o.text)}${btlCite(o)}</p>` : '';
+const btlCited = (t, arr) => btlList(t, arr, x => `<li>${esc(x.text)}${btlCite(x)}</li>`);
+function btlBriefHtml(b){
+  if (!b) return '<p class="sub" style="margin:0;">No Battle Brief yet.</p>';
+  return (b.summary ? `<p style="margin:0 0 6px;">${esc(b.summary)}</p>` : '') +
+    btlList('Where we win', b.whereWeWin, x => `<li><b>${esc(x.point)}</b>: ${esc(x.evidence)}</li>`) +
+    btlList('Where they win', b.whereTheyWin, x => `<li><b>${esc(x.point)}</b>: ${esc(x.evidence)}</li>`) +
+    btlList('How to differentiate', b.differentiation, x => `<li>${esc(x)}</li>`) +
+    btlList('Messaging angles to test', b.messagingAngles, x => `<li>${esc(x.angle)}. <i>${esc(x.sampleLine)}</i></li>`) +
+    btlList('Counter-moves', b.counterMoves, x => `<li>[${esc(x.horizon)}] ${esc(x.move)}: ${esc(x.why)}</li>`) +
+    (b.mediaImplications ? `<h4 style="margin:12px 0 4px;font-size:13.5px;">Media implications</h4><p style="margin:0;">${esc(typeof b.mediaImplications === 'string' ? b.mediaImplications : JSON.stringify(b.mediaImplications))}</p>` : '') +
+    btlList('Watch list', b.watchList, x => `<li>${esc(x)}</li>`) +
+    (b.confidenceNote ? `<p class="sub" style="margin:10px 0 0;">${esc(b.confidenceNote)}</p>` : '');
 }
-async function btlRun(path, body, working){
-  $('btlMsg').textContent = working;
+function btlProfileHtml(p){
+  if (!p) return '<p class="sub" style="margin:0;">No sourced profile yet. Click Refresh research.</p>';
+  const mm = p.mediaMixEstimate, sp = p.advertisingSpend;
+  return btlOne('Overview', p.overview) + btlOne('Positioning', p.positioning) + btlCited('Value propositions', p.valueProps) + btlOne('Tone and messaging', p.toneAndMessaging) +
+    btlCited('Audiences', p.audiences) + btlCited('Offers and pricing', p.offersAndPricing) +
+    btlList('Channels observed', p.channelsObserved, x => `<li><b>${esc(x.channel)}</b>: ${esc(x.evidence)}${btlCite(x)}</li>`) +
+    (mm && mm.summary ? `<h4 style="margin:12px 0 4px;font-size:13.5px;">Media mix estimate</h4><p style="margin:0;">${esc(mm.summary)} <span class="sub">(confidence ${esc(mm.confidence || 'low')}. ${esc(mm.basis || '')})</span></p>` : '') +
+    (sp && sp.figure ? `<h4 style="margin:12px 0 4px;font-size:13.5px;">Advertising spend</h4><p style="margin:0;">${esc(sp.figure)} <span class="sub">${esc(sp.period || '')}</span>${btlCite(sp)}</p>` : '') +
+    btlList('Recent activity', p.recentActivity, x => `<li>${x.date ? '<b>' + esc(x.date) + '</b>: ' : ''}${esc(x.item)}${btlCite(x)}</li>`) +
+    btlCited('What customers say', p.communityVoice) + btlOne('AI answer visibility', p.answerEngineVisibility) + btlCited('Ad examples', p.adExamples) +
+    btlCited('Investor and financial', p.investorAndFinancial) + btlCited('Strengths', p.strengths) + btlCited('Weaknesses and gaps', p.weaknessesAndGaps) +
+    btlList('Open questions', p.openQuestions, x => `<li>${esc(x)}</li>`);
+}
+function btlTrendHtml(t){
+  if (!t) return '<p class="sub" style="margin:0;">No multi-year trend yet. Click Build trend.</p>';
+  const cols = [['period', 'Period'], ['revenue', 'Revenue'], ['marketingAndSales', 'Marketing and sales'], ['guestsOrPassengers', 'Guests'], ['capacityOrOccupancy', 'Capacity'], ['pricingOrYield', 'Pricing'], ['channelMix', 'Channel mix'], ['ebitda', 'EBITDA']];
+  const rows = (t.years || []).map(y => `<tr><td><b>${esc(y.year)}</b></td>${cols.map(c => `<td>${esc(y[c[0]] || '')}</td>`).join('')}</tr>`).join('');
+  return (t.direction ? `<p style="margin:0 0 6px;"><b>Direction:</b> ${esc(t.direction)}</p>` : '') +
+    (rows ? `<div style="overflow-x:auto;"><table><thead><tr><th>Year</th>${cols.map(c => `<th>${c[1]}</th>`).join('')}</tr></thead><tbody>${rows}</tbody></table></div>` : '') +
+    btlCited('Strategy shifts', t.strategyShifts) + btlCited('What it means for Verilume', t.implications) + btlList('Comparability', t.comparability, x => `<li>${esc(x)}</li>`) +
+    (t.confidenceNote ? `<p class="sub" style="margin:10px 0 0;">${esc(t.confidenceNote)}</p>` : '');
+}
+function btlPlacementsHtml(pl){
+  if (!pl) return '<p class="sub" style="margin:0;">No placements yet. Click Find placements.</p>';
+  const items = pl.items || [];
+  return (items.length ? `<div style="overflow-x:auto;"><table><thead><tr><th>Site</th><th>Type</th><th>Evidence</th><th>Date</th></tr></thead><tbody>${items.map(x => `<tr><td><a href="${esc(x.url)}" target="_blank" rel="noopener">${esc(x.siteName)}</a><div class="sub">${esc(x.domain)}</div></td><td>${esc(x.kind)}</td><td>${esc(x.evidence)}</td><td>${esc(x.date || '')}</td></tr>`).join('')}</tbody></table></div>` : '<p class="sub" style="margin:0;">No placements found.</p>') +
+    btlList('Notes', pl.notes, x => `<li>${esc(x)}</li>`);
+}
+function btlSection(title, inner, open, when){
+  return `<details ${open ? 'open' : ''} style="margin-top:10px;"><summary style="cursor:pointer;font-weight:600;">${esc(title)}${when ? ' <span class="sub" style="font-weight:400;">' + esc(new Date(when).toLocaleDateString()) + '</span>' : ''}</summary><div style="margin-top:8px;">${inner}</div></details>`;
+}
+async function btlCall(action, payload, working){
+  if (working) $('btlMsg').textContent = working;
   document.querySelectorAll('#paneBattle button').forEach(x => x.disabled = true);
-  const r = await api('POST', 'battle/' + path, body);
+  const r = await api('POST', 'battle/call', { action, payload });
   document.querySelectorAll('#paneBattle button').forEach(x => x.disabled = false);
+  return r;
+}
+async function btlAct(action, name, working, extra){
+  const r = await btlCall(action, Object.assign({ competitorName: name }, extra || {}), working);
   if (!r.ok || !r.data || r.data.ok === false){ $('btlMsg').textContent = (r.data && r.data.error) || 'That did not finish. Try again in a minute.'; return; }
-  await btlInit();
+  const note = r.data.notes && r.data.notes.length ? r.data.notes.join(' ') : '';
+  await btlInit(name); if (note) $('btlMsg').textContent = note;
+}
+async function btlPdf(action, name){
+  $('btlMsg').textContent = 'Building the PDF…';
+  try {
+    const headers = { 'Content-Type': 'application/json' }; if (token()) headers['Authorization'] = 'Bearer ' + token();
+    const r = await fetch(`${BACKEND_URL}/api/platform/battle/call`, { method: 'POST', headers, body: JSON.stringify({ action, payload: { competitorName: name } }) });
+    if (!r.ok){ const d = await r.json().catch(() => ({})); $('btlMsg').textContent = d.error || 'The PDF could not be built.'; return; }
+    const blob = await r.blob(); const a = document.createElement('a'); a.href = URL.createObjectURL(blob);
+    a.download = (action === 'competitor-profile-pdf' ? 'competitor-profile-' : 'battle-brief-') + name.toLowerCase().replace(/[^a-z0-9]+/g, '-') + '.pdf'; document.body.appendChild(a); a.click(); a.remove(); $('btlMsg').textContent = '';
+  } catch (e){ $('btlMsg').textContent = 'The PDF could not be built.'; }
 }
 function btlResearch(name, site){
   name = String(name || '').trim();
   if (!name){ $('btlMsg').textContent = 'Enter a competitor name first.'; return; }
-  btlRun('research', { competitorName: name, websiteUrl: String(site || '').trim() }, 'Reading public sources for ' + name + '. This can take a minute or two.');
+  btlAct('competitor-profile', name, 'Reading public sources for ' + name + '. This can take a minute or two.', { websiteUrl: String(site || '').trim() });
 }
-function btlBrief(name){ btlRun('brief', { competitorName: name }, 'Writing the Battle Brief for ' + name + '. This can take a minute.'); }
+function btlBrief(name){ btlAct('competitor-battle-brief', name, 'Writing the Battle Brief for ' + name + '. This can take a minute.'); }
+function btlTrend(name){ btlAct('competitor-trend', name, 'Building the multi-year trend for ' + name + '. This can take a minute or two.'); }
+function btlPlace(name){ btlAct('competitor-placements', name, 'Searching for where ' + name + ' appears. This can take a minute.'); }
+async function btlGapsBuild(){
+  const r = await btlCall('competitor-gaps:POST', {}, 'Reading across all competitors. This can take a minute.');
+  if (!r.ok || (r.data && r.data.error)){ $('btlMsg').textContent = (r.data && r.data.error) || 'That did not finish.'; return; }
+  await btlInit();
+}
+async function btlEventsRun(){
+  const r = await btlCall('competitor-events:run', {}, 'Scanning for competitor news. This can take a minute or two.');
+  if (!r.ok || (r.data && r.data.error)){ $('btlMsg').textContent = (r.data && r.data.error) || 'That did not finish.'; return; }
+  await btlInit();
+}
+function btlAcross(gaps, events){
+  const g = gaps && gaps.gaps, ev = (events && events.events) || [];
+  const gh = g ? `<p style="margin:0 0 6px;"><b>${esc(g.headline || '')}</b></p>` + btlList('Common ground', g.commonGround, x => `<li>${esc(x)}</li>`) + btlList('White space Verilume could own', g.whiteSpace, x => `<li>${esc(x)}</li>`) + btlList('Where Verilume is exposed', g.exposed, x => `<li>${esc(x)}</li>`) + btlList('Price and promotion', g.priceAndPromotion, x => `<li>${esc(x)}</li>`) + btlList('Watch', g.watch, x => `<li>${esc(x)}</li>`) + btlList('Next moves', g.actions, x => `<li>${esc(x)}</li>`) + (gaps.basis ? `<p class="sub" style="margin:8px 0 0;">${esc(gaps.basis)}</p>` : '')
+    : '<p class="sub" style="margin:0;">Not built yet. Needs a Battle Brief for at least two competitors.</p>';
+  const eh = ev.length ? `<ul style="margin:0;padding-left:20px;">${ev.slice(0, 25).map(e => `<li>${e.date ? '<b>' + esc(e.date) + '</b> ' : ''}<b>${esc(e.competitor)}</b>: ${e.url ? `<a href="${esc(e.url)}" target="_blank" rel="noopener">${esc(e.headline)}</a>` : esc(e.headline)}${e.summary ? ' <span class="sub">' + esc(e.summary) + '</span>' : ''}</li>`).join('')}</ul>` : '<p class="sub" style="margin:0;">No events yet. The weekly watch runs by itself, or scan now.</p>';
+  return `<div style="border:1px solid var(--line);border-radius:12px;padding:12px 16px;margin-bottom:14px;"><h3 style="margin:0 0 4px;font-size:15px;">Across all competitors</h3>` +
+    btlSection('Gaps and white space', gh + `<div style="margin-top:8px;"><button class="btn small ghost" onclick="btlGapsBuild()">${g ? 'Rebuild' : 'Build'} gap read</button></div>`, !!g, gaps && gaps.generatedAt) +
+    btlSection('Competitor news and moves', eh + `<div style="margin-top:8px;"><button class="btn small ghost" onclick="btlEventsRun()">Scan now</button></div>`, ev.length > 0, events && events.lastRun && events.lastRun.ranAt) + '</div>';
+}
+async function btlInit(openName){
+  $('btlMsg').textContent = 'Loading…'; $('btlBody').innerHTML = '';
+  const [r, gp, evs] = await Promise.all([api('GET', 'battle'), btlCall('competitor-gaps:GET', {}), btlCall('competitor-events:GET', {})]);
+  document.querySelectorAll('#paneBattle button').forEach(x => x.disabled = false);
+  if (!r.ok){ $('btlMsg').textContent = 'Could not load the Verilume competitors.'; return; }
+  btlAccount = r.data.account;
+  if (!btlAccount){ $('btlMsg').textContent = 'No account named Verilume was found. Create one, or set VERILUME_ACCOUNT_ID on the server.'; return; }
+  const list = r.data.competitors || [];
+  $('btlMsg').textContent = list.length ? '' : 'No competitors added for Verilume yet. Add them above, starting with Nexus AI (complementary) and EveryCatch (different category, watch only), then build each one.';
+  const across = list.length ? btlAcross(gp.ok ? gp.data : null, evs.ok ? evs.data : null) : '';
+  $('btlBody').innerHTML = across + list.map(c => {
+    const n = esc(c.name);
+    const btns = `<div style="display:flex;gap:8px;flex-wrap:wrap;margin:10px 0 4px;">
+      <button class="btn small ghost" data-n="${n}" data-w="${esc(c.website || '')}" onclick="btlResearch(this.dataset.n,this.dataset.w)">${c.hasProfile ? 'Refresh research' : 'Run research'}</button>
+      <button class="btn small ghost" data-n="${n}" onclick="btlTrend(this.dataset.n)" ${c.hasProfile ? '' : 'disabled'}>${c.trend ? 'Rebuild trend' : 'Build trend'}</button>
+      <button class="btn small ghost" data-n="${n}" onclick="btlPlace(this.dataset.n)">${c.placements ? 'Refresh placements' : 'Find placements'}</button>
+      <button class="btn small" data-n="${n}" onclick="btlBrief(this.dataset.n)" ${c.hasProfile ? '' : 'disabled'}>${c.brief ? 'Regenerate Battle Brief' : 'Generate Battle Brief'}</button>
+      <button class="btn small ghost" data-n="${n}" onclick="btlPdf('competitor-battle-brief-pdf',this.dataset.n)" ${c.brief ? '' : 'disabled'}>Battle Brief PDF</button>
+      <button class="btn small ghost" data-n="${n}" onclick="btlPdf('competitor-profile-pdf',this.dataset.n)" ${c.hasProfile ? '' : 'disabled'}>Profile PDF</button></div>`;
+    const srcs = (c.sources || []).length ? `<ul style="margin:0;padding-left:20px;">${c.sources.map(s => `<li><b>${esc(s.id)}</b> ${esc(s.kind || '')}: <a href="${esc(s.url)}" target="_blank" rel="noopener">${esc(s.title || s.url)}</a></li>`).join('')}</ul>` : '<p class="sub" style="margin:0;">No sources yet.</p>';
+    const head = esc(c.name) + (c.website ? ` <a class="sub" style="font-weight:400;" href="${esc(c.website)}" target="_blank" rel="noopener">${esc(c.website)}</a>` : '');
+    return `<details ${openName && openName.toLowerCase() === c.name.toLowerCase() ? 'open' : ''} style="border:1px solid var(--line);border-radius:12px;padding:12px 16px;margin-bottom:10px;"><summary style="cursor:pointer;font-weight:600;">${head}</summary>${btns}` +
+      btlSection('Battle Brief', btlBriefHtml(c.brief), !!c.brief, c.battleGeneratedAt) + btlSection('Sourced profile', btlProfileHtml(c.profile), false, c.profileGeneratedAt) +
+      btlSection('Multi-year trend', btlTrendHtml(c.trend), false, c.trendGeneratedAt) + btlSection('Where they place media', btlPlacementsHtml(c.placements), false, c.placementsGeneratedAt) +
+      btlSection('Sources (' + (c.sources || []).length + ')', srcs, false, c.profileGeneratedAt) + '</details>';
+  }).join('');
+}
 // ---- Upload checks (2026-12-05)
 function ucRender(d){
   const st = d && d.selfTest, rc = d && d.reconcile;
