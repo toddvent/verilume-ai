@@ -243,10 +243,10 @@
       <h2>Battle: Verilume's competitors</h2>
       <p class="sub" style="margin:0 0 14px;">Competitor research, Battle Briefs, trends, placements, news and gaps for the Verilume brand, written for the Verilume marketing team. This tab shows Verilume's own competitors only. Client research stays inside each client's account.</p>
       <div id="btlMsg" class="empty" style="margin-bottom:12px;"></div>
-      <div id="btlForm" style="display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end;margin-bottom:18px;">
-        <label style="display:flex;flex-direction:column;font-size:12.5px;gap:4px;">Competitor name<input id="btlName" type="text" maxlength="120" placeholder="e.g. Nexus AI" style="min-width:220px;"></label>
-        <label style="display:flex;flex-direction:column;font-size:12.5px;gap:4px;">Website<input id="btlSite" type="text" maxlength="200" placeholder="https://" style="min-width:260px;"></label>
-        <button class="btn small" id="btlAdd" onclick="btlResearch($('btlName').value,$('btlSite').value)">Add and run research</button>
+      <div id="btlForm" style="display:flex;gap:14px;flex-wrap:wrap;align-items:flex-end;margin-bottom:18px;">
+        <div class="field" style="margin:0;flex:1 1 220px;max-width:320px;"><label for="btlName">Competitor name</label><input id="btlName" type="text" maxlength="120" placeholder="e.g. Nexus AI"></div>
+        <div class="field" style="margin:0;flex:1 1 260px;max-width:400px;"><label for="btlSite">Website</label><input id="btlSite" type="text" maxlength="200" placeholder="https://"></div>
+        <button class="btn small" id="btlAdd" style="padding:13px 22px;font-size:14px;" onclick="btlResearch($('btlName').value,$('btlSite').value)">Add and run research</button>
       </div>
       <div id="btlBody"></div>
     </div>
