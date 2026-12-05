@@ -860,8 +860,9 @@ function btlPlacementsHtml(pl){
   return (items.length ? `<div style="overflow-x:auto;"><table><thead><tr><th>Site</th><th>Type</th><th>Evidence</th><th>Date</th></tr></thead><tbody>${items.map(x => `<tr><td><a href="${esc(x.url)}" target="_blank" rel="noopener">${esc(x.siteName)}</a><div class="sub">${esc(x.domain)}</div></td><td>${esc(x.kind)}</td><td>${esc(x.evidence)}</td><td>${esc(x.date || '')}</td></tr>`).join('')}</tbody></table></div>` : '<p class="sub" style="margin:0;">No placements found.</p>') +
     btlList('Notes', pl.notes, x => `<li>${esc(x)}</li>`);
 }
-function btlSection(title, inner, open, when){
-  return `<details ${open ? 'open' : ''} style="margin-top:10px;"><summary style="cursor:pointer;font-weight:600;">${esc(title)}${when ? ' <span class="sub" style="font-weight:400;">' + esc(new Date(when).toLocaleDateString()) + '</span>' : ''}</summary><div style="margin-top:8px;">${inner}</div></details>`;
+let btlLast = null;
+function btlSection(title, inner, open, when, sec){
+  return `<details data-sec="${sec || ''}" ${open ? 'open' : ''} style="margin-top:10px;"><summary style="cursor:pointer;font-weight:600;">${esc(title)}${when ? ' <span class="sub" style="font-weight:400;">' + esc(new Date(when).toLocaleDateString()) + '</span>' : ''}</summary><div style="margin-top:8px;">${inner}</div></details>`;
 }
 function btlAiFor(c, opp, aeo){
   const nm = String(c.name || '').toLowerCase();
@@ -878,7 +879,7 @@ function btlAiFor(c, opp, aeo){
     out += btlList('Questions where ' + c.name + ' is named and Verilume is not', lost, x => `<li>${esc(x.question)}</li>`) +
       btlList('Sites that get ' + c.name + ' cited', ops, x => `<li><b>${esc(x.host)}</b> <span class="sub">${esc(x.typeLabel || x.type || '')} · ${x.questions} question${x.questions === 1 ? '' : 's'}</span>${x.action ? '<br>' + esc(x.action) : ''}</li>`);
   }
-  return out + `<div style="margin-top:8px;"><button class="btn small ghost" onclick="btlOppRun()">Check AI answers</button></div>`;
+  return out + `<div style="margin-top:8px;"><button class="btn small ghost" data-n="${esc(c.name)}" onclick="btlOppRun(this.dataset.n)">Check AI answers</button></div>`;
 }
 function btlSecHtml(p){
   const sf = p && p.secFacts, docs = (p && p.irDocs) || [];
@@ -900,6 +901,7 @@ async function btlCall(action, payload, working){
   return r;
 }
 async function btlAct(action, name, working, extra){
+  const km = { 'competitor-profile': 'research', 'competitor-trend': 'trend', 'competitor-placements': 'place', 'competitor-battle-brief': 'brief' }; if (km[action]) btlLast = { name: name, key: km[action] };
   const r = await btlCall(action, Object.assign({ competitorName: name }, extra || {}), working);
   if (!r.ok || !r.data || r.data.ok === false){ $('btlMsg').textContent = (r.data && r.data.error) || 'That did not finish. Try again in a minute.'; return; }
   const note = r.data.notes && r.data.notes.length ? r.data.notes.join(' ') : '';
@@ -935,7 +937,7 @@ async function btlAiRun(action, working){
   $('btlMsg').textContent = 'The check is running in the background. Reload this tab in a minute or two to see results.';
 }
 function btlAeoRun(){ btlAiRun('ai-citations:run', 'Starting the AI answer check…'); }
-function btlOppRun(){ btlAiRun('ai-opportunity:run', 'Asking the AI assistants the competitor questions…'); }
+function btlOppRun(name){ if (name) btlLast = { name: String(name), key: 'ai' }; btlAiRun('ai-opportunity:run', 'Asking the AI assistants the competitor questions…'); }
 async function btlEventsRun(){
   const r = await btlCall('competitor-events:run', {}, 'Scanning for competitor news. This can take a minute or two.');
   if (!r.ok || (r.data && r.data.error)){ $('btlMsg').textContent = (r.data && r.data.error) || 'That did not finish.'; return; }
@@ -964,6 +966,7 @@ function btlAcross(gaps, events, opp, aeo){
     btlSection('Competitor news and moves', eh + `<div style="margin-top:8px;"><button class="btn small ghost" onclick="btlEventsRun()">Scan now</button></div>`, ev.length > 0, events && events.lastRun && events.lastRun.ranAt) + '</div>';
 }
 async function btlInit(openName){
+  openName = openName || (btlLast && btlLast.name) || '';
   $('btlMsg').textContent = 'Loading…'; $('btlBody').innerHTML = '';
   const [r, gp, evs, op, ae] = await Promise.all([api('GET', 'battle'), btlCall('competitor-gaps:GET', {}), btlCall('competitor-events:GET', {}), btlCall('ai-opportunity:GET', {}), btlCall('ai-citations:GET', {})]);
   document.querySelectorAll('#paneBattle button').forEach(x => x.disabled = false);
@@ -975,23 +978,31 @@ async function btlInit(openName){
   const across = list.length ? btlAcross(gp.ok ? gp.data : null, evs.ok ? evs.data : null, op.ok ? op.data : null, ae.ok ? ae.data : null) : '';
   $('btlBody').innerHTML = across + list.map(c => {
     const n = esc(c.name);
+    const sel = btlLast && btlLast.name.toLowerCase() === c.name.toLowerCase() ? btlLast.key : null;
+    const chipCls = k => (sel ? sel === k : k === 'brief') ? '' : 'ghost';
+    const isOpen = (k, def) => sel ? sel === k : def;
     const btns = `<div style="display:flex;gap:8px;flex-wrap:wrap;margin:10px 0 4px;">
-      <button class="btn small ghost" data-n="${n}" data-w="${esc(c.website || '')}" onclick="btlResearch(this.dataset.n,this.dataset.w)">${c.hasProfile ? 'Refresh research' : 'Run research'}</button>
-      <button class="btn small ghost" data-n="${n}" onclick="btlTrend(this.dataset.n)" ${c.hasProfile ? '' : 'disabled'}>${c.trend ? 'Rebuild trend' : 'Build trend'}</button>
-      <button class="btn small ghost" data-n="${n}" onclick="btlPlace(this.dataset.n)">${c.placements ? 'Refresh placements' : 'Find placements'}</button>
-      <button class="btn small ghost" onclick="btlOppRun()">Check AI answers</button>
-      <button class="btn small" data-n="${n}" onclick="btlBrief(this.dataset.n)" ${c.hasProfile ? '' : 'disabled'}>${c.brief ? 'Regenerate Battle Brief' : 'Generate Battle Brief'}</button>
+      <button class="btn small ${chipCls('research')}" data-n="${n}" data-w="${esc(c.website || '')}" onclick="btlResearch(this.dataset.n,this.dataset.w)">${c.hasProfile ? 'Refresh research' : 'Run research'}</button>
+      <button class="btn small ${chipCls('trend')}" data-n="${n}" onclick="btlTrend(this.dataset.n)" ${c.hasProfile ? '' : 'disabled'}>${c.trend ? 'Rebuild trend' : 'Build trend'}</button>
+      <button class="btn small ${chipCls('place')}" data-n="${n}" onclick="btlPlace(this.dataset.n)">${c.placements ? 'Refresh placements' : 'Find placements'}</button>
+      <button class="btn small ${chipCls('ai')}" data-n="${n}" onclick="btlOppRun(this.dataset.n)">Check AI answers</button>
+      <button class="btn small ${chipCls('brief')}" data-n="${n}" onclick="btlBrief(this.dataset.n)" ${c.hasProfile ? '' : 'disabled'}>${c.brief ? 'Regenerate Battle Brief' : 'Generate Battle Brief'}</button>
       <button class="btn small ghost" data-n="${n}" onclick="btlPdf('competitor-battle-brief-pdf',this.dataset.n)" ${c.brief ? '' : 'disabled'}>Battle Brief PDF</button>
       <button class="btn small ghost" data-n="${n}" onclick="btlPdf('competitor-profile-pdf',this.dataset.n)" ${c.hasProfile ? '' : 'disabled'}>Profile PDF</button></div>`;
     const srcs = (c.sources || []).length ? `<ul style="margin:0;padding-left:20px;">${c.sources.map(s => `<li><b>${esc(s.id)}</b> ${esc(s.kind || '')}: <a href="${esc(s.url)}" target="_blank" rel="noopener">${esc(s.title || s.url)}</a></li>`).join('')}</ul>` : '<p class="sub" style="margin:0;">No sources yet.</p>';
     const head = esc(c.name) + (c.website ? ` <a class="sub" style="font-weight:400;" href="${esc(c.website)}" target="_blank" rel="noopener">${esc(c.website)}</a>` : '');
-    return `<details ${openName && openName.toLowerCase() === c.name.toLowerCase() ? 'open' : ''} style="border:1px solid var(--line);border-radius:12px;padding:12px 16px;margin-bottom:10px;"><summary style="cursor:pointer;font-weight:600;">${head}</summary>${btns}` +
-      btlSection('Research: sourced profile', btlProfileHtml(c.profile), false, c.profileGeneratedAt) +
-      btlSection('Trend: multi-year', btlTrendHtml(c.trend), false, c.trendGeneratedAt) + btlSection('Placements: where they place media', btlPlacementsHtml(c.placements), false, c.placementsGeneratedAt) +
-      btlSection('AI answers: AEO and GEO', btlAiFor(c, op.ok ? op.data : null), !!(op.ok && op.data && op.data.totals && op.data.totals.questions), op.ok && op.data && op.data.lastRun) +
-      btlSection('Battle Brief', btlBriefHtml(c.brief), !!c.brief, c.battleGeneratedAt) +
+    return `<details data-card="${n}" ${openName && openName.toLowerCase() === c.name.toLowerCase() ? 'open' : ''} style="border:1px solid var(--line);border-radius:12px;padding:12px 16px;margin-bottom:10px;"><summary style="cursor:pointer;font-weight:600;">${head}</summary>${btns}` +
+      btlSection('Research: sourced profile', btlProfileHtml(c.profile), isOpen('research', false), c.profileGeneratedAt, 'research') +
+      btlSection('Trend: multi-year', btlTrendHtml(c.trend), isOpen('trend', false), c.trendGeneratedAt, 'trend') + btlSection('Placements: where they place media', btlPlacementsHtml(c.placements), isOpen('place', false), c.placementsGeneratedAt, 'place') +
+      btlSection('AI answers: AEO and GEO', btlAiFor(c, op.ok ? op.data : null), isOpen('ai', !!(op.ok && op.data && op.data.totals && op.data.totals.questions)), op.ok && op.data && op.data.lastRun, 'ai') +
+      btlSection('Battle Brief', btlBriefHtml(c.brief), isOpen('brief', !!c.brief), c.battleGeneratedAt, 'brief') +
       btlSection('SEC and investor documents', btlSecHtml(c.profile), false, c.profileGeneratedAt) + btlSection('Sources (' + (c.sources || []).length + ')', srcs, false, c.profileGeneratedAt) + '</details>';
   }).join('');
+  if (btlLast){
+    const card = [...document.querySelectorAll('#btlBody details[data-card]')].find(x => x.dataset.card.toLowerCase() === btlLast.name.toLowerCase());
+    const sec = card && [...card.querySelectorAll('details[data-sec]')].find(x => x.dataset.sec === btlLast.key);
+    if (sec) setTimeout(() => sec.scrollIntoView({ behavior: 'smooth', block: 'start' }), 50);
+  }
 }
 // ---- Upload checks (2026-12-05)
 function ucRender(d){
