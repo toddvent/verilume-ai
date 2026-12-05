@@ -98,7 +98,7 @@ const path = require('path');
 // any DATABASE_URL question. If a request's logs don't show this exact
 // line, the crash-fix deploy hasn't actually taken effect yet, no matter
 // what the deploy dashboard says.
-console.log('[server.js] BUILD MARKER: 2026-12-05-upload-check-ui-3 (also check GET /api/health -> buildStamp)');
+console.log('[server.js] BUILD MARKER: 2026-12-05-stores-atomic-1 (also check GET /api/health -> buildStamp)');
 const crypto = require('crypto');
 const fs = require('fs');
 const { spawn } = require('child_process');
@@ -2967,7 +2967,7 @@ async function runUploadSelfTest(){
   const results = [];
   const port = process.env.PORT || 8787;
   const token = 'selftest_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 10);
-  const tables = ['account_transactions_monthly', 'account_kpi_metrics', 'account_website_users_monthly', 'account_annual_plan', 'account_marketable_sizes', 'account_dm_cost_per_piece', 'account_magazine_cost', 'account_lead_counts', 'account_call_counts', 'account_digital_performance', 'account_website_engagement', 'account_ga4_sources', 'account_ga4_keyevents', 'account_ga4_utm', 'account_ga4_search', 'account_ga4_meta'];
+  const tables = ['account_transactions_monthly', 'account_kpi_metrics', 'account_website_users_monthly', 'account_annual_plan', 'account_marketable_sizes', 'account_dm_cost_per_piece', 'account_magazine_cost', 'account_lead_counts', 'account_call_counts', 'account_digital_performance', 'account_website_engagement', 'account_ga4_sources', 'account_ga4_keyevents', 'account_ga4_utm', 'account_ga4_search', 'account_ga4_meta', 'account_stores'];
   const cleanup = () => {
     tables.forEach(t => { try { db.prepare(`DELETE FROM ${t} WHERE ${t === 'account_call_counts' ? 'account_id' : 'accountId'} = ?`).run(SELFTEST_ACCOUNT); } catch (e){ /* table cleanup is best effort */ } });
     try { db.prepare('DELETE FROM upload_receipts WHERE accountId = ?').run(SELFTEST_ACCOUNT); } catch (e){}
@@ -2995,6 +2995,7 @@ async function runUploadSelfTest(){
     { name: 'Digital performance', route: 'digital-performance', table: 'account_digital_performance', expect: 2, body: { fileName: 'selftest.csv', rows: [{ year: 2026, month: 1, grain: 'overview', sourceChannel: 'Paid Search', publisher: 'Selftest', spend: 1000, impressions: 5000, clicks: 100, leads: 10 }, { year: 2026, month: 2, grain: 'overview', sourceChannel: 'Paid Search', publisher: 'Selftest', spend: 1200, impressions: 6000, clicks: 120, leads: 12 }] } },
     { name: 'Website engagement', route: 'website-engagement', table: 'account_website_engagement', expect: 2, body: { fileName: 'selftest.csv', rows: [{ year: 2026, month: 1, channelGroup: 'Selftest Organic', sessions: 100, engagedSessions: 60 }, { year: 2026, month: 2, channelGroup: 'Selftest Organic', sessions: 120, engagedSessions: 70 }] } },
     { name: 'GA4 sources', route: 'ga4-sources', table: 'account_ga4_sources', expect: 2, body: { fileName: 'selftest.csv', rows: [{ year: 2026, week: 1, campaign: 'selftest', sourcemedium: 'google / cpc', sessions: 100, engaged: 60, keyevents: 5 }, { year: 2026, week: 2, campaign: 'selftest', sourcemedium: 'google / cpc', sessions: 120, engaged: 70, keyevents: 6 }] } },
+    { name: 'Store locations', route: 'stores', table: 'account_stores', expect: 2, body: { fileName: 'selftest.csv', rows: [{ storeId: 'ST1', name: 'Selftest Store A', address: '1 Main St' }, { storeId: 'ST2', name: 'Selftest Store B', address: '2 Main St' }] } },
     { name: 'GA4 search terms', route: 'ga4-search', table: 'account_ga4_search', expect: 2, body: { fileName: 'selftest.csv', rows: [{ year: 2026, week: 1, adcampaign: 'selftest', adgroup: 'g', keyword: 'selftest term', network: 'search', sessions: 10, engaged: 6, keyevents: 1 }, { year: 2026, week: 2, adcampaign: 'selftest', adgroup: 'g', keyword: 'selftest term', network: 'search', sessions: 12, engaged: 7, keyevents: 2 }] } }
   ];
   for (const c of cases){
@@ -3013,7 +3014,7 @@ async function runUploadSelfTest(){
   }
   cleanup();
   const out = { ok: results.every(x => x.ok), startedAt: started, finishedAt: new Date().toISOString(), results,
-    notCovered: ['customer transaction file (checked nightly against its receipt)', 'customer files', 'stores', 'Snowflake and partner syncs'] };
+    notCovered: ['customer transaction file (checked nightly against its receipt)', 'customer files', 'Snowflake and partner syncs'] };
   recordUploadCheck('selftest', out.ok, out);
   if (!out.ok) console.error('[upload-selftest] FAILED:', JSON.stringify(results.filter(x => !x.ok)));
   return out;
@@ -37258,7 +37259,7 @@ async function handleRequestInner(req, res) {
         dbReachable, dbMs, ...(dbError ? { dbError } : {}),
         queues: { claude: aiQueues.anthropic.snapshot(), openai: aiQueues.openai.snapshot(), xai: aiQueues.xai.snapshot(), gemini: aiQueues.gemini.snapshot(), voice: voiceQueue.snapshot() },
         dbHost: (() => { try { return process.env.DATABASE_URL ? new URL(process.env.DATABASE_URL).hostname : null; } catch (e){ return 'unparseable DATABASE_URL'; } })(),
-        buildStamp: '2026-12-05-upload-check-ui-3', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
+        buildStamp: '2026-12-05-stores-atomic-1', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
         interviewWeeklyCap: INTERVIEW_WEEKLY_CAP,
         xaiPrModel: (process.env.XAI_PR_MODEL || '').trim() || null,
         // 2026-09-27 — which vendor integrations this running instance has
@@ -52747,9 +52748,11 @@ Write 1-3 concrete, specific observations as a single short paragraph (this is a
       const incoming = Array.isArray(body.rows) ? body.rows : [body];
       if (!incoming.length) return sendJson(res, 400, { error: 'at least one store is required' });
       const now = new Date().toISOString();
-      if (body.replace) db.prepare('DELETE FROM account_stores WHERE accountId = ?').run(accountId);
-      const inserted = [];
+      // 2026-12-05: all-or-nothing. Every delete, update and insert runs as ONE transaction, then the table is read back and a receipt is returned when a file name was sent.
+      const stmts = [];
+      if (body.replace) stmts.push({ sql: 'DELETE FROM account_stores WHERE accountId = ?', params: [accountId] });
       const errors = [];
+      const planned = new Map(); // storeId (or a unique key for rows without one) -> row to write; a repeated storeId in one file keeps the last
       incoming.forEach((r, i) => {
         const name = String(r.name || '').trim();
         const address = String(r.address || '').trim() || null;
@@ -52771,19 +52774,26 @@ Write 1-3 concrete, specific observations as a single short paragraph (this is a
           }
         }
         if (!name && !storeId){ if (errors.length < 50) errors.push(`row ${i}: name or storeId is required`); return; }
-        const existingRow = storeId ? db.prepare('SELECT id FROM account_stores WHERE accountId = ? AND storeId = ?').get(accountId, storeId) : null;
+        planned.set(storeId ? 'sid:' + storeId : 'row:' + i, { name: name || null, address, storeId, lat, lng, geocodeSource, postalCode, country });
+      });
+      const ids = [];
+      planned.forEach(p => {
+        const existingRow = (p.storeId && !body.replace) ? db.prepare('SELECT id FROM account_stores WHERE accountId = ? AND "storeId" = ?').get(accountId, p.storeId) : null;
         if (existingRow){
-          db.prepare('UPDATE account_stores SET name = ?, address = ?, lat = ?, lng = ?, geocodeSource = ?, postalCode = ?, country = ?, updatedAt = ? WHERE id = ?')
-            .run(name || null, address, lat, lng, geocodeSource, postalCode, country, now, existingRow.id);
-          inserted.push(existingRow.id);
+          stmts.push({ sql: 'UPDATE account_stores SET name = ?, address = ?, lat = ?, lng = ?, "geocodeSource" = ?, "postalCode" = ?, country = ?, "updatedAt" = ? WHERE id = ?', params: [p.name, p.address, p.lat, p.lng, p.geocodeSource, p.postalCode, p.country, now, existingRow.id] });
+          ids.push(existingRow.id);
         } else {
           const id = generateId('STORE');
-          db.prepare('INSERT INTO account_stores (id, accountId, storeId, name, address, lat, lng, geocodeSource, postalCode, country, updatedAt) VALUES (?,?,?,?,?,?,?,?,?,?,?)')
-            .run(id, accountId, storeId, name || null, address, lat, lng, geocodeSource, postalCode, country, now);
-          inserted.push(id);
+          stmts.push({ sql: 'INSERT INTO account_stores (id, accountId, "storeId", name, address, lat, lng, "geocodeSource", "postalCode", country, "updatedAt") VALUES (?,?,?,?,?,?,?,?,?,?,?)', params: [id, accountId, p.storeId, p.name, p.address, p.lat, p.lng, p.geocodeSource, p.postalCode, p.country, now] });
+          ids.push(id);
         }
       });
-      return sendJson(res, 200, { inserted: inserted.length, errors });
+      if (!stmts.length || !ids.length) return sendJson(res, 400, { error: 'No usable stores in that file.', errors });
+      const fileMap = new Map(); ids.forEach(id => fileMap.set(id, { n: 1 }));
+      const readBack = () => { const m = new Map(); db.prepare('SELECT id FROM account_stores WHERE accountId = ?').all(accountId).forEach(r => m.set(r.id, { n: 1 })); return m; };
+      const out = commitMonthlyUpload(accountId, 'stores', body.fileName, stmts, fileMap, readBack, [{ key: 'n', label: 'Stores' }], 0, now);
+      if (out.error) return sendJson(res, 500, { error: out.error });
+      return sendJson(res, 200, { inserted: ids.length, errors, receipt: body.fileName ? out.receipt : null });
     }
     // DELETE /api/accounts/:id/stores/:storeRowId — scoped to account.
     if (req.method === 'DELETE' && parts.length === 5 && parts[0] === 'api' && parts[1] === 'accounts' && parts[3] === 'stores'){
