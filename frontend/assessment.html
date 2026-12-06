@@ -1405,7 +1405,7 @@ footer.as-foot .as-foot-links a:hover{color:#0A58CC!important;text-decoration:un
        (see teaseProductCta's scheduleCtaBtn a few lines down) — the modal
        says so honestly rather than pretending it books anything. -->
   <div class="nav-actions">
-    <button class="restart" id="saveCtaBtn" style="display:none;" onclick="openSaveAccountModal()">Save &amp; schedule consultation</button>
+    <button class="restart" id="saveCtaBtn" style="display:none;" onclick="openSaveAccountModal()">Save my assessment</button>
     <button class="restart" id="restartBtn" style="display:none;">Start over</button>
   </div>
 </div>
@@ -1418,7 +1418,7 @@ footer.as-foot .as-foot-links a:hover{color:#0A58CC!important;text-decoration:un
   <div style="background:var(--paper);border-radius:10px;max-width:440px;width:100%;padding:28px;font-family:-apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;">
     <div id="saveModalFormView">
       <h3 style="margin:0 0 6px;font-size:1.15rem;">Save this assessment</h3>
-      <p style="margin:0 0 18px;font-size:0.875rem;color:#6E6E73;line-height:1.5;">Creates a real Verilume account with a system-issued temporary password (you'll be asked to set your own on first login). We'll also use this to reach out about scheduling a consultation — that part isn't automated yet, a real person will follow up.</p>
+      <p style="margin:0 0 18px;font-size:0.875rem;color:#6E6E73;line-height:1.5;">Creates your Verilume account with a temporary password (you'll set your own on first login), so your results are saved. You can book a walkthrough with our team any time from your report.</p>
       <div style="margin-bottom:12px;">
         <label style="display:block;font-size:0.8rem;font-weight:600;margin-bottom:5px;">Your name</label>
         <input type="text" id="saveModalName" style="width:100%;padding:10px 12px;border:1px solid var(--line);border-radius:4px;font-family:inherit;font-size:0.95rem;box-sizing:border-box;">
@@ -2371,7 +2371,7 @@ footer.as-foot .as-foot-links a:hover{color:#0A58CC!important;text-decoration:un
         <div class="product-cta-card">
           <h3>Talk to a person</h3>
           <p>Walk through your results live with the team, no obligation.</p>
-          <button type="button" id="scheduleCtaBtn" onclick="teaseProductCta('scheduleCtaBtn','Coming soon — connects to real scheduling')">Schedule a consultation →</button>
+          <a id="scheduleCtaBtn" href="https://meetings-na2.hubspot.com/tbrown2" target="_blank" rel="noopener">Schedule a consultation →</a>
         </div>
         <div class="product-cta-card">
           <h3>See it in action</h3>
@@ -2407,7 +2407,7 @@ footer.as-foot .as-foot-links a:hover{color:#0A58CC!important;text-decoration:un
          legal-acceptance record. It now opens the same real Save & Schedule
          modal the header CTA uses (name+email → real register-admin login),
          then opens the Portal signed in on success — see activateInPortal(). -->
-    <p class="recap-note" id="portalHandoffNote" style="margin-top:8px;">This opens the same real save flow as "Save &amp; schedule consultation" above — creates a real Verilume account and admin login (see <code>backend/server.js</code>'s <code>register-admin</code> endpoint), then opens the Client Portal (see <code>portal.html</code>) already signed in with that account's real session. The backend is a local demo running in this sandbox only, not a public deployment.</p>
+    <p class="recap-note" id="portalHandoffNote" style="margin-top:8px;">Start Your Free Week creates your Verilume account, then opens the portal where you pick a ready-made demo business to explore for 7 days.</p>
 
     <div class="paid-cta-band">
       <div class="paid-cta-copy">
@@ -4374,8 +4374,8 @@ async function finishSaveAccountCreation(){
       saveModalThenOpenPortal = false;
     }
     document.getElementById('saveModalSuccessNote').textContent = openedPortal
-      ? `This is a real Verilume account (${accountId}) — sign in with ${admin.email} and the password you just set. The tab that just opened is already signed in, so you can pick a ready-made demo to explore.`
-      : `This is a real Verilume account (${accountId}) — sign in with ${admin.email} and the password you just set. Someone from Verilume will also reach out about scheduling a consultation.`;
+      ? `Your Verilume account (${accountId}) is ready: sign in with ${admin.email} and the password you just set. The tab that just opened is already signed in, so you can pick a ready-made demo to explore.`
+      : `Your Verilume account (${accountId}) is ready: sign in with ${admin.email} and the password you just set. You can book a walkthrough with our team any time from your report.`;
     document.getElementById('saveModalAccountLink').href = `account.html?accountId=${encodeURIComponent(accountId)}`;
     document.getElementById('saveModalVerifyView').style.display = 'none';
     document.getElementById('saveModalSuccessView').style.display = 'block';
@@ -7177,6 +7177,13 @@ function buildScorecardPayload(){
 // Same-origin in production (frontend and API are served from the same
 // Vercel domain), local backend when opened directly as a file:// page
 // during local dev (unchanged behavior from before).
+// Booking link for "Schedule a consultation". Paste the HubSpot meeting link here (for example
+// https://meetings.hubspot.com/your-name/illumination-walkthrough). While it is empty, the button opens an email to the team instead.
+const CONSULT_MEETING_URL = 'https://meetings-na2.hubspot.com/tbrown2';
+(function(){
+  function wire(){ var a = document.getElementById('scheduleCtaBtn'); if (a && CONSULT_MEETING_URL) a.setAttribute('href', CONSULT_MEETING_URL); }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', wire); else wire();
+})();
 const BACKEND_URL = (typeof window !== 'undefined' && window.location && window.location.protocol !== 'file:')
   ? ''
   : 'http://localhost:8787';
