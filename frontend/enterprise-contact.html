@@ -6,6 +6,16 @@
 <title>Enterprise Inquiry — Verilume</title>
 <meta name="description" content="Tell us about your organization and we will build an Enterprise package with you: many seats, plus Snowflake, Google and Meta partner integrations.">
 <link rel="canonical" href="https://www.verilume.ai/enterprise-contact.html">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Verilume">
+<meta property="og:title" content="Enterprise Inquiry — Verilume">
+<meta property="og:description" content="Tell us about your organization and we will build an Enterprise package with you: many seats, plus Snowflake, Google and Meta partner integrations.">
+<meta property="og:url" content="https://www.verilume.ai/enterprise-contact.html">
+<meta property="og:image" content="https://www.verilume.ai/og-assessment.png">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="Enterprise Inquiry — Verilume">
+<meta name="twitter:description" content="Tell us about your organization and we will build an Enterprise package with you: many seats, plus Snowflake, Google and Meta partner integrations.">
+<meta name="twitter:image" content="https://www.verilume.ai/og-assessment.png">
 <meta name="robots" content="index, follow">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,600&family=DM+Mono:wght@400;500&family=Instrument+Sans:wght@400;500;600&display=swap" rel="stylesheet">
@@ -193,7 +203,7 @@ input[aria-invalid=true],select[aria-invalid=true]{border-color:var(--err)}
       .then(function(r){return r.json().catch(function(){return{}}).then(function(j){return{ok:r.ok,j:j}})})
       .then(function(x){
         if(!x.ok) throw new Error(x.j.error||'We could not send that. Please try again, or email sales@verilume.ai.');
-        $('formWrap').innerHTML='<div class="done" tabindex="-1" id="done"><img class="done-logo" src="/brand/verilume-logo-stacked.png" alt="Verilume: Humanizing Agentic Marketing" width="200"><h2>Thank you, '+d.firstName.replace(/[<>&"]/g,'')+'.</h2><p>We have your details and will be in touch within one business day to build your Enterprise package.</p><ul class="done-tools"><li>AI Brain For Every Account</li><li>Agency &amp; Corporate Implementations</li><li>Integrated Marketing Scorecard</li><li>Multi-Model Content Development</li><li>Advanced Analytics including real-time data visualization</li><li>Marketing Campaign Management &amp; Calendar</li><li>Search Everywhere and Reputation Management</li><li>Enterprise and Digital Platform Integrations</li><li>Role-based Team Member Communication Features</li></ul><p class="done-call">For immediate assistance call <a href="tel:+18558374586">1-855-VERILUM (837-4586)</a> or email <a href="mailto:sales@verilume.ai">sales@verilume.ai</a>.</p></div>';
+        $('formWrap').innerHTML='<div class="done" tabindex="-1" id="done"><img class="done-logo" src="/brand/verilume-ai-logo-stacked.png" alt="Verilume.ai: Humanizing Agentic Marketing" width="200"><h2>Thank you, '+d.firstName.replace(/[<>&"]/g,'')+'.</h2><p>We have your details and will be in touch within one business day to build your Enterprise package.</p><ul class="done-tools"><li>AI Brain For Every Account</li><li>Agency &amp; Corporate Implementations</li><li>Integrated Marketing Scorecard</li><li>Multi-Model Content Development</li><li>Advanced Analytics including real-time data visualization</li><li>Marketing Campaign Management &amp; Calendar</li><li>Search Everywhere and Reputation Management</li><li>Enterprise and Digital Platform Integrations</li><li>Role-based Team Member Communication Features</li></ul><p class="done-call">For immediate assistance call <a href="tel:+18558374586">1-855-VERILUM (837-4586)</a> or email <a href="mailto:sales@verilume.ai">sales@verilume.ai</a>.</p></div>';
         var dn=$('done'); if(dn) dn.focus();
       })
       .catch(function(err){ msg.className='msg err'; msg.textContent=err.message; btn.disabled=false; btn.textContent='Contact us'; });

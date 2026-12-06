@@ -3,8 +3,23 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Verilume — Free Assessment</title>
-<meta name="description" content="Take the free Verilume assessment — build a brand profile, pick the funnel stages and products that matter to you, rate your team against the best practice for each, and get a fast read on where your Media Loop and CX layers break down.">
+<title>Free Brand &amp; CX Assessment | Verilume</title>
+<meta name="description" content="Free 10-minute assessment: rate your brand and team by funnel stage and see where media and customer experience break down. No email needed to start.">
+<link rel="canonical" href="https://www.verilume.ai/assessment.html">
+<meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Verilume">
+<meta property="og:title" content="Free Brand &amp; CX Assessment | Verilume">
+<meta property="og:description" content="Free 10-minute assessment: rate your brand and team by funnel stage and see where media and customer experience break down. No email needed to start.">
+<meta property="og:url" content="https://www.verilume.ai/assessment.html">
+<meta property="og:image" content="https://www.verilume.ai/og-assessment.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Verilume free brand and CX assessment">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="Free Brand &amp; CX Assessment | Verilume">
+<meta name="twitter:description" content="Free 10-minute assessment: rate your brand and team by funnel stage and see where media and customer experience break down. No email needed to start.">
+<meta name="twitter:image" content="https://www.verilume.ai/og-assessment.png">
 
 <!-- 2026-09-01, per direct instruction ("A link to specific AI Thoughts and
      FAQs supporting AEO/SEO should be available") — structured FAQ data for
@@ -20,6 +35,60 @@
 {
   "@context": "https://schema.org",
   "@graph": [
+    {
+      "@type": "Organization",
+      "@id": "https://www.verilume.ai/#org",
+      "name": "Verilume",
+      "legalName": "CX Experiences LLC",
+      "url": "https://www.verilume.ai/",
+      "logo": "https://www.verilume.ai/brand/verilume-ai-logo.png"
+    },
+    {
+      "@type": "WebPage",
+      "@id": "https://www.verilume.ai/assessment.html#page",
+      "url": "https://www.verilume.ai/assessment.html",
+      "name": "Free Brand & CX Assessment | Verilume",
+      "description": "Free 10-minute assessment: rate your brand and team by funnel stage and see where media and customer experience break down. No email needed to start.",
+      "inLanguage": "en-US",
+      "isPartOf": {
+        "@id": "https://www.verilume.ai/#site"
+      },
+      "publisher": {
+        "@id": "https://www.verilume.ai/#org"
+      },
+      "primaryImageOfPage": {
+        "@type": "ImageObject",
+        "url": "https://www.verilume.ai/og-assessment.png",
+        "width": 1200,
+        "height": 630
+      }
+    },
+    {
+      "@type": "WebSite",
+      "@id": "https://www.verilume.ai/#site",
+      "url": "https://www.verilume.ai/",
+      "name": "Verilume",
+      "publisher": {
+        "@id": "https://www.verilume.ai/#org"
+      }
+    },
+    {
+      "@type": "WebApplication",
+      "@id": "https://www.verilume.ai/assessment.html#app",
+      "name": "Verilume Free Brand & CX Assessment",
+      "url": "https://www.verilume.ai/assessment.html",
+      "applicationCategory": "BusinessApplication",
+      "operatingSystem": "Any",
+      "description": "Free 10-minute assessment: rate your brand and team by funnel stage and see where media and customer experience break down. No email needed to start.",
+      "offers": {
+        "@type": "Offer",
+        "price": "0",
+        "priceCurrency": "USD"
+      },
+      "publisher": {
+        "@id": "https://www.verilume.ai/#org"
+      }
+    },
     {
       "@type": "FAQPage",
       "mainEntity": [
@@ -1681,7 +1750,7 @@ footer.as-foot .as-foot-links a:hover{color:#0A58CC!important;text-decoration:un
        bullets on what the assessment covers right. Previously single-column;
        this brings Step 1 in line with the rest of the flow instead of being
        the one step that reads differently. -->
-  <section class="step" data-step="company">
+  <section data-nosnippet class="step" data-step="company">
     <div class="eyebrow">Step 1 of 5</div>
     <div class="mat-slide-grid">
       <div>
@@ -1784,7 +1853,7 @@ footer.as-foot .as-foot-links a:hover{color:#0A58CC!important;text-decoration:un
        landing/report) since it's a transition, not a data-entry step — a
        fixed-timer animated checklist standing in for a real site-crawl/
        enrichment call, then auto-advances to profile-guess. -->
-  <section class="step" data-step="site-review">
+  <section data-nosnippet class="step" data-step="site-review">
     <div class="review-wrap">
       <div class="review-spinner" aria-hidden="true"></div>
       <h2 class="review-title">Reviewing your site…</h2>
@@ -1818,7 +1887,7 @@ footer.as-foot .as-foot-links a:hover{color:#0A58CC!important;text-decoration:un
        — intro copy + working area left, card image (TBD) + bullets right,
        describing what this step's inputs (industry, audience, wealth tier)
        feed into later in the assessment. -->
-  <section class="step" data-step="profile-guess">
+  <section data-nosnippet class="step" data-step="profile-guess">
     <div class="eyebrow">Step 2 of 5</div>
     <div class="mat-slide-grid">
       <div>
@@ -1930,7 +1999,7 @@ footer.as-foot .as-foot-links a:hover{color:#0A58CC!important;text-decoration:un
        mentioned in earlier rounds' comments here is removed from the flow;
        see advancePastLoopStep() near finishLoopStep().) -->
 
-  <section class="step" data-step="orgstyle">
+  <section data-nosnippet class="step" data-step="orgstyle">
     <div class="eyebrow">Step 4 of 5</div>
     <h2>How is marketing staffed today?</h2>
     <div class="mat-slide-grid">
@@ -1985,7 +2054,7 @@ footer.as-foot .as-foot-links a:hover{color:#0A58CC!important;text-decoration:un
        below now runs startRecapStep() headlessly and goes straight to
        'loop'. -->
 
-  <section class="step" data-step="loop">
+  <section data-nosnippet class="step" data-step="loop">
     <div class="eyebrow">Step 3 of 5</div>
     <h2>The Marketing Loop, stage by stage</h2>
     <div class="loop-wide">
@@ -2017,7 +2086,7 @@ footer.as-foot .as-foot-links a:hover{color:#0A58CC!important;text-decoration:un
        fires here, before the quadrant/scores exist yet (those aren't
        computed until the assess step, now much later) — see
        submitContact()'s comment for how that's handled. -->
-  <section class="step" data-step="contact">
+  <section data-nosnippet class="step" data-step="contact">
     <div class="eyebrow">Step 5 of 5</div>
     <h2>Light up your results. Start your free week.</h2>
     <p class="lede">Tell us where to send your assessment and your free week starts with it. You get an honest read on where your brand stands and where the light needs to go next, as soon as it is ready.</p>
@@ -2146,7 +2215,7 @@ footer.as-foot .as-foot-links a:hover{color:#0A58CC!important;text-decoration:un
        finishQuickReveal() for the full explanation. #quickRevenueStat/
        #quickMarketStat and the buttons' finishQuickReveal() calls below
        still resolve correctly if this is ever re-wired. -->
-  <section class="step" data-step="quick-reveal">
+  <section data-nosnippet class="step" data-step="quick-reveal">
     <div class="reveal-wrap">
       <div class="reveal-eyebrow">What we know so far</div>
       <h2 class="reveal-title">Here's a first look at the opportunity.</h2>
@@ -2210,7 +2279,7 @@ footer.as-foot .as-foot-links a:hover{color:#0A58CC!important;text-decoration:un
        stay, was #journeyBP, not that sentence — see this doc's own project
        archive entry (cxmedia-assessment-report-4section-rebuild-2026-08-31)
        for the full history. -->
-  <section class="step" data-step="report">
+  <section data-nosnippet class="step" data-step="report">
     <div class="print-only print-head"><img src="brand/verilume-ai-logo.png" alt="Verilume" style="height:34px;width:auto;"><span id="printHeadMeta">Illumination report</span></div>
     <div class="eyebrow" style="margin-bottom:8px;">Your free results</div>
     <h1 class="report-main-title">Your Illumination report</h1>
