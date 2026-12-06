@@ -1,0 +1,21 @@
+# Public marketing pages and the assessment start page are open to search engines and AI crawlers.
+# The app, sign-in, account, trial, console, docs and API areas are not.
+User-agent: *
+Disallow: /api/
+Disallow: /r/
+Disallow: /frontend/
+Disallow: /docs/
+Disallow: /portal.html
+Disallow: /account.html
+Disallow: /onboarding.html
+Disallow: /login.html
+Disallow: /forgot-password.html
+Disallow: /set-password.html
+Disallow: /trial-start.html
+Disallow: /trial-punchlist.html
+Disallow: /select-tier.html
+Disallow: /ops-console.html
+Disallow: /vendor-blind-panel.html
+Disallow: /website-category-scan.html
+
+Sitemap: https://www.verilume.ai/sitemap.xml
