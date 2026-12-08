@@ -98,7 +98,7 @@ const path = require('path');
 // any DATABASE_URL question. If a request's logs don't show this exact
 // line, the crash-fix deploy hasn't actually taken effect yet, no matter
 // what the deploy dashboard says.
-console.log('[server.js] BUILD MARKER: 2026-12-08-client-layer-1 (also check GET /api/health -> buildStamp)');
+console.log('[server.js] BUILD MARKER: 2026-12-08-client-layer-2 (also check GET /api/health -> buildStamp)');
 const crypto = require('crypto');
 const fs = require('fs');
 const { spawn } = require('child_process');
@@ -974,9 +974,11 @@ function emailAddCheck(email, accountId){
   const client = clientOfAccount(accountId);
   for (const r of rows){
     if (r.accountId === accountId) return { ok: false, error: 'this email is already on this account' };
-    if (clientOfAccount(r.accountId) !== client) return { ok: false, error: 'this email is already registered to a Verilume account' };
   }
-  const sib = rows.find(r => r.passwordHash) || rows[0];
+  // 2026-12-08 -- an email only has to be unique within one client. A profile in a different client is a separate record with its own password.
+  const same = rows.filter(r => clientOfAccount(r.accountId) === client);
+  if (!same.length) return { ok: true, sibling: null };
+  const sib = same.find(r => r.passwordHash) || same[0];
   return { ok: true, sibling: sib };
 }
 // People who share an email inside one client share one password.
@@ -37356,7 +37358,7 @@ async function handleRequestInner(req, res) {
         dbReachable, dbMs, ...(dbError ? { dbError } : {}),
         queues: { claude: aiQueues.anthropic.snapshot(), openai: aiQueues.openai.snapshot(), xai: aiQueues.xai.snapshot(), gemini: aiQueues.gemini.snapshot(), voice: voiceQueue.snapshot() },
         dbHost: (() => { try { return process.env.DATABASE_URL ? new URL(process.env.DATABASE_URL).hostname : null; } catch (e){ return 'unparseable DATABASE_URL'; } })(),
-        buildStamp: '2026-12-08-client-layer-1', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
+        buildStamp: '2026-12-08-client-layer-2', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
         interviewWeeklyCap: INTERVIEW_WEEKLY_CAP,
         xaiPrModel: (process.env.XAI_PR_MODEL || '').trim() || null,
         // 2026-09-27 — which vendor integrations this running instance has
@@ -38063,12 +38065,13 @@ async function handleRequestInner(req, res) {
       try {
         if (useAsyncPg){
           const r = await getAuthPgPool().query(
-            'SELECT id, "accountId", name, "passwordHash", "passwordSalt", "mustChangePassword", status, phone, email, "isAdmin", mfasms FROM team_members WHERE lower(email) = lower($1)' + (body.accountId ? ' AND "accountId" = $2' : '') + ' ORDER BY (CASE WHEN lower(coalesce(name,\'\') || \' \' || coalesce(email,\'\')) LIKE \'%test%\' THEN 1 ELSE 0 END), "createdAt" DESC LIMIT 1',
+            'SELECT id, "accountId", name, "passwordHash", "passwordSalt", "mustChangePassword", status, phone, email, "isAdmin", mfasms FROM team_members WHERE lower(email) = lower($1)' + (body.accountId ? ' AND "accountId" = $2' : '') + ' ORDER BY (CASE WHEN lower(coalesce(name,\'\') || \' \' || coalesce(email,\'\')) LIKE \'%test%\' THEN 1 ELSE 0 END), "createdAt" DESC LIMIT 25',
             body.accountId ? [body.email, String(body.accountId)] : [body.email]
           );
-          member = r.rows[0];
+          member = r.rows.find(x => x.passwordHash && verifyAccessCode(body.password, x.passwordHash, x.passwordSalt)) || r.rows[0];
         } else {
-          member = db.prepare('SELECT id, accountId, name, passwordHash, passwordSalt, mustChangePassword, status, phone, email, isAdmin, mfasms FROM team_members WHERE lower(email) = lower(?)' + (body.accountId ? ' AND accountId = ?' : '') + ' ORDER BY (CASE WHEN lower(coalesce(name,\'\') || \' \' || coalesce(email,\'\')) LIKE \'%test%\' THEN 1 ELSE 0 END), createdAt DESC LIMIT 1').get(...(body.accountId ? [body.email, String(body.accountId)] : [body.email]));
+          member = db.prepare('SELECT id, accountId, name, passwordHash, passwordSalt, mustChangePassword, status, phone, email, isAdmin, mfasms FROM team_members WHERE lower(email) = lower(?)' + (body.accountId ? ' AND accountId = ?' : '') + ' ORDER BY (CASE WHEN lower(coalesce(name,\'\') || \' \' || coalesce(email,\'\')) LIKE \'%test%\' THEN 1 ELSE 0 END), createdAt DESC LIMIT 25').all(...(body.accountId ? [body.email, String(body.accountId)] : [body.email]));
+          member = member.find(x => x.passwordHash && verifyAccessCode(body.password, x.passwordHash, x.passwordSalt)) || member[0];
         }
       } catch (e){
         console.error('login-user: member lookup failed:', e.message);
