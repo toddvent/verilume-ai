@@ -21066,8 +21066,20 @@ const DQ_SETS = {
       leadConversion: { label: 'Lead to booking rate', syn: ['lead to booking rate', 'lead conversion rate', 'lead close rate', 'leads that became bookings'], aggs: ['ratio'], kind: 'pct', ratio: ['leadBookings', 'leads'], mult: 100 }
     },
     dims: { source: { label: 'Lead source', syn: ['lead source', 'lead sources', 'source', 'sources'], filter: true }, leadType: { label: 'Lead type', syn: ['lead type', 'lead types', 'type of lead'], filter: true }, formName: { label: 'Lead form', syn: ['lead form', 'lead forms', 'form', 'forms'], filter: true } }, dimsOk: ['year', 'quarter', 'month'],
-    load(id){ return sotLeadRows(id).map(r => Object.assign({}, r, { avgDaysToConvert: dqNum(r.avgDaysToConvert) })); },
-    note: 'Leads come from the monthly lead counts file by source, lead type and form.'
+    load(id){
+      const rows = sotLeadRows(id).map(r => Object.assign({}, r, { avgDaysToConvert: dqNum(r.avgDaysToConvert) }));
+      // 2026-12-08 (Todd): Direct Calls are treated as a form here so a lead report by form includes them. They come from the
+      // call center call counts (RingCentral, the official call data) and stay a High Value line; the lead counts file itself is not changed.
+      try {
+        dqSelect('SELECT * FROM account_call_counts WHERE account_id = ?', id).filter(c => String(c.provider || 'ringcentral') === 'ringcentral').forEach(c => {
+          const y = dqNum(c.year), m = dqNum(c.month), calls = dqNum(c.calls);
+          if (!y || !m || calls === null || calls === undefined) return;
+          rows.push({ year: y, month: m, source: 'Direct', leadType: 'High Value', formName: 'Direct Calls', count: calls, bookings: dqNum(c.bookings), avgDaysToConvert: null });
+        });
+      } catch (e){ /* no call file on this account: forms only */ }
+      return rows;
+    },
+    note: 'Leads come from the monthly lead counts file by source, lead type and form. Direct Calls from the call center file are counted as a form called Direct Calls.'
   },
   digital: {
     label: 'Digital performance', table: 'account_digital_performance', unit: 'month', need: 'the digital performance file (Train the Brain, Digital actuals card)',
@@ -21821,6 +21833,17 @@ function vizBudgetBuild(accountId, key, text, opts){
   return Object.assign(base, { title: `Marketing budget by category, ${yr} (${bl})`, sentence: `${cats[0]} is the largest line at ${money(topV)} (${Math.round(topV / (grand || 1) * 100)}% of the ${money(grand)} ${bl} budget).`, labels: cats, series, labelName: 'Category', suggestType: series.length > 1 ? 'stacked' : (cats.length <= 6 ? 'pie' : 'bar') });
 }
 
+// Label rules for every built chart: underscores and stray spaces removed, a leading/trailing dash or colon dropped,
+// all-caps or all-lowercase words put in sentence-style capitals (short codes such as ROAS, CPL, PR, TV stay as they are).
+function vizTidyLabel(v){
+  let t = String(v == null ? '' : v).replace(/[_\u00a0]+/g, ' ').replace(/\s+/g, ' ').replace(/^[\s\-:\u2013\u2014]+|[\s\-:\u2013\u2014]+$/g, '');
+  if (!t) return '(blank)';
+  if (/^\d{4}(-\d{2})?$/.test(t) || /\d/.test(t) && t.length <= 8) return t;
+  const keep = /^(ROAS|CAC|CPL|CPC|CPM|CTR|PR|TV|OOH|SEO|SEM|ROI|KPI|AI|USA|US|UK|CX|DTC|B2B|B2C|API|URL|QR)$/i;
+  const caps = t === t.toUpperCase() && /[A-Z]/.test(t), low = t === t.toLowerCase();
+  if (caps || low) t = t.split(' ').map(w => keep.test(w) ? w.toUpperCase() : w.charAt(0).toUpperCase() + w.slice(1).toLowerCase()).join(' ');
+  return t;
+}
 function vizDataFromTable(t, spec){
   const cols = (t.columns || []).map(c => (c && typeof c === 'object' ? c.h : c));
   const rows = (t.rows || []).slice();
@@ -21833,6 +21856,7 @@ function vizDataFromTable(t, spec){
   if (!body.length) return null;
   let numIdx = [];
   for (let i = nLabel; i < cols.length; i++){
+    if (/^(years?|weeks?|months?) counted$/i.test(String(cols[i]).trim())) continue; // a helper count, not a measure: never drawn or stacked as a series
     const parsed = body.map(r => vizNum(r[i]));
     if (parsed.filter(x => x != null).length >= Math.max(1, Math.ceil(body.length * 0.6))) numIdx.push(i);
   }
@@ -21840,7 +21864,7 @@ function vizDataFromTable(t, spec){
   if (numIdx.length > 1) numIdx = numIdx.filter(i => !/^(change|transactions|share|n)$/i.test(String(cols[i]).trim()) || numIdx.every(j => /^(change|transactions|share|n)$/i.test(String(cols[j]).trim())));
   if (!numIdx.length) return null;
   let kind = null;
-  const labels = body.map(r => r.slice(0, nLabel).map(v => String(v == null ? '' : v)).join(' / '));
+  const labels = body.map(r => r.slice(0, nLabel).map(v => vizTidyLabel(v)).join(' / '));
   const series = numIdx.map(i => {
     const samples = body.map(r => r[i]);
     const k = vizKindOf(samples, measureKind, String(cols[i]));
@@ -21866,7 +21890,7 @@ function vizRecommend(data, text){
     type = data.additive ? 'stacked' : 'column'; why = data.additive ? 'Two breakdowns that add up are clearest stacked, so each column shows its parts.' : 'Two measures side by side are clearest as grouped columns.';
   }
   else if (data.additive && n >= 2 && n <= 6 && /share|mix|percent|proportion|split|breakdown/.test(t)){ type = 'pie'; why = 'A handful of parts of one total, so a pie shows each share.'; }
-  else if (n > 8 || avgLen > 14){ type = 'bar'; why = 'Many or long labels read best as horizontal bars, ranked.'; }
+  else if (n > 6 || avgLen > 10){ type = 'bar'; why = 'Several or long labels are readable as horizontal bars, ranked, so none of them overlap.'; }
   else { type = 'column'; why = 'One measure across a few groups, so columns make the comparison.'; }
   const alts = VIZ_TYPES.filter(x => {
     if (x === 'stacked') return ns >= 2;
@@ -42294,8 +42318,8 @@ async function handleRequestInner(req, res) {
         };
         const cleanDash = a => Array.isArray(a) ? Array.from(new Set(a.map(String).filter(k => VIZ_DASHBOARDS.includes(k)))) : [];
         const recipientsFor = (visibility, sharedWith) => visibility === 'account' ? members().map(m => m.id) : visibility === 'selected' ? sharedWith : [];
-        const buildFor = async (text, spec) => {
-          const range = dateRangeForRequest(req, accountId, {});
+        const buildFor = async (text, spec, rangeIn) => {
+          const range = dateRangeForRequest(req, accountId, rangeIn && typeof rangeIn === 'object' ? { preset: rangeIn.preset, from: rangeIn.from, to: rangeIn.to } : {});
           const matches = [];
           try { fdRegistryMatches(fdInfer(text, {}), text).forEach(m => matches.push({ kind: 'dashboard', key: m.key, title: m.title, tab: m.tab, tabLabel: m.tabLabel })); } catch (e){}
           try {
@@ -42394,7 +42418,7 @@ async function handleRequestInner(req, res) {
         if (req.method === 'POST' && parts.length === 5 && sub === 'recommend'){
           const b = await readBody(req) || {}; const text = String(b.text || '').trim().slice(0, 600);
           if (!text && !b.spec) return sendJson(res, 400, { error: 'Say or type what you want to see.' });
-          const r = await buildFor(text || (b.title || 'Chart'), b.spec || undefined);
+          const r = await buildFor(text || (b.title || 'Chart'), b.spec || undefined, b.range);
           logReq(text || b.title, r.status === 'ok' ? 'built' : r.status);
           return sendJson(res, 200, r);
         }
@@ -42407,9 +42431,9 @@ async function handleRequestInner(req, res) {
           const fb = vizApplyFeedback(view, fbText, data);
           if (fb.rerun && b.request){
             const combined = String(b.request).slice(0, 400) + '. ' + fbText;
-            let r = await buildFor(combined, undefined);
+            let r = await buildFor(combined, undefined, b.range);
             // the new wording can lose the period of the first request; carry it over when that leaves nothing to draw
-            if (r.status === 'ok' && !r.chart && r.spec && b.spec && b.spec.period){ try { const r2 = await buildFor(combined, Object.assign({}, r.spec, { period: b.spec.period })); if (r2.status === 'ok' && r2.chart) r = r2; } catch (e){} }
+            if (r.status === 'ok' && !r.chart && r.spec && b.spec && b.spec.period){ try { const r2 = await buildFor(combined, Object.assign({}, r.spec, { period: b.spec.period }), b.range); if (r2.status === 'ok' && r2.chart) r = r2; } catch (e){} }
             logReq(combined, r.status === 'ok' ? 'built_after_feedback' : r.status, fbText);
             if (r.status === 'ok' && !r.chart) return sendJson(res, 200, { status: 'ok', rebuilt: false, kept: true, view: view, chart: vizApply(data, view), message: 'There are no numbers for that version in this period, so the chart is unchanged. Name the period, for example "by month last year".' });
             if (r.status === 'ok'){ r.message = 'I rebuilt it with your change.'; r.request = String(b.request).slice(0, 400); r.rebuilt = true; return sendJson(res, 200, r); }
