@@ -1,0 +1,415 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Verilume — Sign In</title>
+<meta name="description" content="Sign in to your Verilume account.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Poppins:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/vl-auth.css">
+<style>#passwordChangeStep, #loginMfaStep{display:none;}</style>
+</head>
+<body data-vl-back="index.html">
+<script>
+// Shared utility-nav logic (identical on every page). Only acts if the page
+// has #utilNavPortalLink / #utilNavAuthLink, so it is a no-op on this page.
+(function(){
+  function vlUtilBackendUrl(){
+    return (typeof window !== 'undefined' && window.location && window.location.protocol !== 'file:')
+      ? ''
+      : 'http://localhost:8787';
+  }
+  function vlActiveAccountId(){
+    try { return localStorage.getItem('verilume_active_account') || ''; } catch (e) { return ''; }
+  }
+  function vlUtilityNavInit(){
+    var accountId = vlActiveAccountId();
+    var portalLink = document.getElementById('utilNavPortalLink');
+    var authLink = document.getElementById('utilNavAuthLink');
+    if (!portalLink || !authLink) return;
+    if (accountId){
+      var onPortalPage = /\/?portal\.html$/.test((window.location && window.location.pathname) || '');
+      if (onPortalPage){
+        portalLink.style.display = 'none';
+      } else {
+        portalLink.href = 'portal.html?accountId=' + encodeURIComponent(accountId);
+        portalLink.style.display = '';
+      }
+      authLink.textContent = 'Logout';
+      authLink.href = '#';
+      authLink.onclick = function(e){
+        e.preventDefault();
+        var token = null;
+        try { token = localStorage.getItem('verilume_session_' + accountId); } catch (e2) {}
+        var finish = function(){
+          try {
+            localStorage.removeItem('verilume_session_' + accountId);
+            localStorage.removeItem('verilume_member_' + accountId);
+            localStorage.removeItem('verilume_active_account');
+          } catch (e3) {}
+          location.href = '/';
+        };
+        if (token){
+          fetch(vlUtilBackendUrl() + '/api/auth/logout', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ token: token })
+          }).then(finish).catch(finish);
+        } else {
+          finish();
+        }
+      };
+    } else {
+      portalLink.style.display = 'none';
+      authLink.textContent = 'Log in';
+      authLink.href = 'login.html';
+      authLink.onclick = null;
+    }
+  }
+  if (document.readyState === 'loading'){
+    document.addEventListener('DOMContentLoaded', vlUtilityNavInit);
+  } else {
+    vlUtilityNavInit();
+  }
+  window.addEventListener('pageshow', function(e){ vlUtilityNavInit(); });
+  window.addEventListener('storage', function(e){
+    if (!e.key || e.key === 'verilume_active_account') vlUtilityNavInit();
+  });
+  window.vlUtilityNavInit = vlUtilityNavInit;
+})();
+</script>
+
+<div class="login-card">
+
+    <div id="loginStep">
+      <h1>Sign in to Verilume</h1>
+      <p class="lede">Use the email and password for your Verilume account.</p>
+      <div class="field has-icon">
+        <label for="loginEmail">Email</label>
+        <svg class="field-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#8A8470" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="2"></rect><path d="M3 7l9 6 9-6"></path></svg>
+        <input type="email" id="loginEmail" autocomplete="username" placeholder="you@company.com" onkeydown="if(event.key==='Enter')submitLogin();">
+      </div>
+      <div class="field has-icon has-toggle">
+        <label for="loginPassword">Password</label>
+        <svg class="field-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#8A8470" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="10" width="16" height="10" rx="2"></rect><path d="M8 10V7a4 4 0 0 1 8 0v3"></path></svg>
+        <input type="password" id="loginPassword" autocomplete="current-password" onkeydown="if(event.key==='Enter')submitLogin();">
+        <button type="button" class="field-toggle" aria-label="Show password" onclick="togglePasswordVisibility('loginPassword', this)">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="#8A8470" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7z"></path><circle cx="12" cy="12" r="3"></circle></svg>
+        </button>
+      </div>
+      <div class="link-row align-right">
+        <a href="#" id="forgotPasswordLink">Forgot your password?</a>
+      </div>
+      <button class="btn-primary" id="loginBtn" onclick="submitLogin()">Log in</button>
+      <div class="error-note" id="loginError"></div>
+      <p class="signup-note">New to Verilume? <a href="packages.html">Start your free week →</a></p>
+    </div>
+
+    <div id="passwordChangeStep">
+      <h1>Set your password</h1>
+      <p class="lede">You signed in with a temporary password. Set a real one now (at least 8 characters) — this only happens once.</p>
+      <div class="field has-icon has-toggle">
+        <label for="newPassword">New password</label>
+        <svg class="field-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#8A8470" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="10" width="16" height="10" rx="2"></rect><path d="M8 10V7a4 4 0 0 1 8 0v3"></path></svg>
+        <input type="password" id="newPassword" autocomplete="new-password" onkeydown="if(event.key==='Enter')submitPasswordChange();">
+        <button type="button" class="field-toggle" aria-label="Show password" onclick="togglePasswordVisibility('newPassword', this)">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="#8A8470" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7z"></path><circle cx="12" cy="12" r="3"></circle></svg>
+        </button>
+      </div>
+      <div class="field has-icon has-toggle">
+        <label for="newPasswordConfirm">Confirm new password</label>
+        <svg class="field-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#8A8470" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="10" width="16" height="10" rx="2"></rect><path d="M8 10V7a4 4 0 0 1 8 0v3"></path></svg>
+        <input type="password" id="newPasswordConfirm" autocomplete="new-password" onkeydown="if(event.key==='Enter')submitPasswordChange();">
+        <button type="button" class="field-toggle" aria-label="Show password" onclick="togglePasswordVisibility('newPasswordConfirm', this)">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="#8A8470" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7z"></path><circle cx="12" cy="12" r="3"></circle></svg>
+        </button>
+      </div>
+      <button class="btn-primary" id="passwordChangeBtn" onclick="submitPasswordChange()">Set password and continue</button>
+      <div class="error-note" id="passwordChangeError"></div>
+    </div>
+
+    <!-- Login step-up MFA: shown only when login-user reports mfaRequired. -->
+    <div id="loginMfaStep">
+      <h1>Verify it's you</h1>
+      <p class="lede" id="loginMfaIntro">We sent a 6-digit code.</p>
+      <div class="field">
+        <label for="loginMfaCode">Verification code</label>
+        <input type="text" id="loginMfaCode" inputmode="numeric" maxlength="6" autocomplete="one-time-code" placeholder="123456" onkeydown="if(event.key==='Enter')submitLoginMfaCode();">
+      </div>
+      <div class="field" style="margin-bottom:8px;">
+        <label style="display:flex;align-items:center;gap:8px;font-weight:400;text-transform:none;font-size:13px;color:var(--navy);">
+          <input type="checkbox" id="loginMfaRemember" checked style="width:auto;">
+          Trust this device for 30 days
+        </label>
+      </div>
+      <button class="btn-primary" id="loginMfaBtn" onclick="submitLoginMfaCode()">Verify and continue</button>
+      <div class="error-note" id="loginMfaError"></div>
+      <div class="error-note" id="loginMfaInterimNote" style="color:var(--cx);display:none;"></div>
+      <div class="link-row">
+        <a href="#" id="loginMfaResendLink">Resend code</a>
+        <a href="#" id="loginMfaSwitchLink">Verify by email instead</a>
+      </div>
+      <div class="link-row">
+        <a href="#" id="loginMfaBackLink">← Back to sign in</a>
+      </div>
+    </div>
+
+  </div>
+
+<script src="/vl-auth.js"></script>
+
+<script>
+const BACKEND_URL = (typeof window !== 'undefined' && window.location && window.location.protocol !== 'file:')
+  ? ''
+  : 'http://localhost:8787';
+
+function togglePasswordVisibility(inputId, btn){
+  const input = document.getElementById(inputId);
+  if (!input) return;
+  const showing = input.type === 'text';
+  input.type = showing ? 'password' : 'text';
+  btn.setAttribute('aria-label', showing ? 'Show password' : 'Hide password');
+}
+
+const params = new URLSearchParams(location.search);
+// Set when a protected page redirects here; absent this, sign-in lands on the Portal.
+const nextUrl = params.get('next');
+
+function sessionStorageKey(accountId){
+  return `verilume_session_${accountId}`;
+}
+function memberStorageKey(accountId){
+  return `verilume_member_${accountId}`;
+}
+function persistSessionFor(accountId, token, memberId){
+  try {
+    localStorage.setItem(sessionStorageKey(accountId), token);
+    if (memberId) localStorage.setItem(memberStorageKey(accountId), memberId);
+    localStorage.setItem('verilume_active_account', accountId);
+  } catch (e) { /* storage unavailable — session still works for this page load */ }
+}
+
+function destinationFor(accountId){
+  if (nextUrl) return nextUrl;
+  return `portal.html?accountId=${encodeURIComponent(accountId)}`;
+}
+
+// Login step-up MFA device trust (localStorage, keyed by lowercased login email).
+function deviceTrustStorageKey(email){
+  return `verilume_device_trust_${(email || '').trim().toLowerCase()}`;
+}
+function getStoredDeviceToken(email){
+  try { return localStorage.getItem(deviceTrustStorageKey(email)) || ''; }
+  catch (e) { return ''; }
+}
+function storeDeviceToken(email, token){
+  try { localStorage.setItem(deviceTrustStorageKey(email), token); }
+  catch (e) { /* MFA will just be asked for again next time */ }
+}
+
+let pendingAccountId = null;
+let pendingToken = null;
+let pendingMfaEmail = null;
+let pendingMfaVerificationId = null;
+let pendingMfaMemberId = null;
+let pendingMfaChannel = null;
+
+document.getElementById('forgotPasswordLink').addEventListener('click', function(e){
+  e.preventDefault();
+  const email = document.getElementById('loginEmail').value.trim();
+  const qs = new URLSearchParams();
+  if (email) qs.set('email', email);
+  if (nextUrl) qs.set('next', nextUrl);
+  const suffix = qs.toString();
+  location.href = 'forgot-password.html' + (suffix ? `?${suffix}` : '');
+});
+
+async function submitLogin(){
+  const email = document.getElementById('loginEmail').value.trim();
+  const password = document.getElementById('loginPassword').value;
+  const errEl = document.getElementById('loginError');
+  const btn = document.getElementById('loginBtn');
+  if (!email || !password){ errEl.textContent = 'Enter your email and password to continue.'; return; }
+  btn.disabled = true;
+  errEl.textContent = '';
+  try {
+    const resp = await fetch(`${BACKEND_URL}/api/auth/login-user`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email, password, deviceToken: getStoredDeviceToken(email) })
+    });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok){
+      errEl.textContent = data.error || `Couldn't sign in (${resp.status}).`;
+      btn.disabled = false;
+      return;
+    }
+    if (data.mfaRequired){
+      pendingMfaEmail = email;
+      pendingMfaVerificationId = data.verificationId;
+      pendingMfaMemberId = data.memberId;
+      pendingMfaChannel = data.channel;
+      showLoginMfaStep(data);
+      btn.disabled = false;
+      return;
+    }
+    if (data.mustChangePassword){
+      pendingAccountId = data.accountId;
+      pendingToken = data.token;
+      document.getElementById('loginStep').style.display = 'none';
+      document.getElementById('passwordChangeStep').style.display = 'block';
+      document.getElementById('passwordChangeError').textContent = '';
+      document.getElementById('newPassword').focus();
+      return;
+    }
+    persistSessionFor(data.accountId, data.token, data.memberId);
+    location.href = destinationFor(data.accountId);
+  } catch (e){
+    errEl.textContent = 'Could not reach the backend to sign in — try again.';
+    btn.disabled = false;
+  }
+}
+
+function showLoginMfaStep(data){
+  document.getElementById('loginStep').style.display = 'none';
+  document.getElementById('passwordChangeStep').style.display = 'none';
+  document.getElementById('loginMfaStep').style.display = 'block';
+  document.getElementById('loginMfaIntro').textContent = data.channel === 'sms'
+    ? `We texted a 6-digit code to ${data.target}. Enter it below to finish signing in on this device.`
+    : `We emailed a 6-digit code to ${data.target}. Enter it below to finish signing in on this device. It can take a minute, so check your spam folder too.`;
+  const switchLink = document.getElementById('loginMfaSwitchLink');
+  switchLink.textContent = data.channel === 'sms' ? 'Verify by email instead' : 'Verify by text instead';
+  switchLink.style.display = (data.channel === 'email' && data.canSms === false) ? 'none' : '';
+  const interimNote = document.getElementById('loginMfaInterimNote');
+  if (data.interimCode){
+    interimNote.style.display = 'block';
+    interimNote.textContent = `No live ${data.channel === 'sms' ? 'SMS' : 'email'} provider configured yet in this environment — your code is ${data.interimCode} (shown here only because there's nowhere else to deliver it right now).`;
+  } else {
+    interimNote.style.display = 'none';
+  }
+  document.getElementById('loginMfaCode').value = '';
+  document.getElementById('loginMfaError').textContent = '';
+  document.getElementById('loginMfaCode').focus();
+}
+
+async function submitLoginMfaCode(){
+  const code = document.getElementById('loginMfaCode').value.trim();
+  const errEl = document.getElementById('loginMfaError');
+  const btn = document.getElementById('loginMfaBtn');
+  errEl.textContent = '';
+  if (!/^\d{6}$/.test(code)){ errEl.textContent = 'Enter the 6-digit code.'; return; }
+  btn.disabled = true;
+  try {
+    const rememberDevice = document.getElementById('loginMfaRemember').checked;
+    const resp = await fetch(`${BACKEND_URL}/api/auth/verify-login-code`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ verificationId: pendingMfaVerificationId, code, rememberDevice })
+    });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok){
+      errEl.textContent = data.error || `Couldn't verify that code (${resp.status}).`;
+      btn.disabled = false;
+      return;
+    }
+    if (data.deviceToken) storeDeviceToken(pendingMfaEmail, data.deviceToken);
+    if (data.mustChangePassword){
+      pendingAccountId = data.accountId;
+      pendingToken = data.token;
+      document.getElementById('loginMfaStep').style.display = 'none';
+      document.getElementById('passwordChangeStep').style.display = 'block';
+      document.getElementById('passwordChangeError').textContent = '';
+      document.getElementById('newPassword').focus();
+      return;
+    }
+    persistSessionFor(data.accountId, data.token, data.memberId);
+    location.href = destinationFor(data.accountId);
+  } catch (e){
+    errEl.textContent = 'Could not reach the backend to verify — try again.';
+    btn.disabled = false;
+  }
+}
+
+document.getElementById('loginMfaResendLink').addEventListener('click', async function(e){
+  e.preventDefault();
+  if (!pendingMfaMemberId || !pendingMfaChannel) return;
+  const errEl = document.getElementById('loginMfaError');
+  errEl.textContent = '';
+  try {
+    const resp = await fetch(`${BACKEND_URL}/api/auth/request-login-mfa`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ memberId: pendingMfaMemberId, channel: pendingMfaChannel })
+    });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok){ errEl.textContent = data.error || 'Could not resend a code.'; return; }
+    pendingMfaVerificationId = data.verificationId;
+    showLoginMfaStep(data);
+  } catch (e){
+    errEl.textContent = 'Could not reach the backend to resend a code.';
+  }
+});
+
+document.getElementById('loginMfaSwitchLink').addEventListener('click', async function(e){
+  e.preventDefault();
+  if (!pendingMfaMemberId || !pendingMfaChannel) return;
+  const nextChannel = pendingMfaChannel === 'sms' ? 'email' : 'sms';
+  const errEl = document.getElementById('loginMfaError');
+  errEl.textContent = '';
+  try {
+    const resp = await fetch(`${BACKEND_URL}/api/auth/request-login-mfa`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ memberId: pendingMfaMemberId, channel: nextChannel })
+    });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok){ errEl.textContent = data.error || 'Could not send a code that way.'; return; }
+    pendingMfaVerificationId = data.verificationId;
+    pendingMfaChannel = nextChannel;
+    showLoginMfaStep(data);
+  } catch (e){
+    errEl.textContent = 'Could not reach the backend to send a code that way.';
+  }
+});
+
+document.getElementById('loginMfaBackLink').addEventListener('click', function(e){
+  e.preventDefault();
+  document.getElementById('loginMfaStep').style.display = 'none';
+  document.getElementById('loginStep').style.display = 'block';
+  document.getElementById('loginPassword').value = '';
+  document.getElementById('loginError').textContent = '';
+  pendingMfaEmail = null; pendingMfaVerificationId = null; pendingMfaMemberId = null; pendingMfaChannel = null;
+});
+
+async function submitPasswordChange(){
+  const pw = document.getElementById('newPassword').value;
+  const pwConfirm = document.getElementById('newPasswordConfirm').value;
+  const errEl = document.getElementById('passwordChangeError');
+  const btn = document.getElementById('passwordChangeBtn');
+  if (pw.length < 8){ errEl.textContent = 'Password must be at least 8 characters.'; return; }
+  if (pw !== pwConfirm){ errEl.textContent = "Passwords don't match."; return; }
+  btn.disabled = true;
+  errEl.textContent = '';
+  try {
+    const resp = await fetch(`${BACKEND_URL}/api/auth/change-password`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${pendingToken}` },
+      body: JSON.stringify({ newPassword: pw })
+    });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok){
+      errEl.textContent = data.error || `Couldn't set your password (${resp.status}).`;
+      btn.disabled = false;
+      return;
+    }
+    persistSessionFor(pendingAccountId, pendingToken);
+    location.href = destinationFor(pendingAccountId);
+  } catch (e){
+    errEl.textContent = 'Could not reach the backend — try again.';
+    btn.disabled = false;
+  }
+}
+</script>
+</body>
+</html>
