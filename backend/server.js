@@ -98,7 +98,7 @@ const path = require('path');
 // any DATABASE_URL question. If a request's logs don't show this exact
 // line, the crash-fix deploy hasn't actually taken effect yet, no matter
 // what the deploy dashboard says.
-console.log('[server.js] BUILD MARKER: 2026-12-08-viz-range-1 (also check GET /api/health -> buildStamp)');
+console.log('[server.js] BUILD MARKER: 2026-12-08-client-layer-1 (also check GET /api/health -> buildStamp)');
 const crypto = require('crypto');
 const fs = require('fs');
 const { spawn } = require('child_process');
@@ -962,6 +962,41 @@ ensureColumn('campaigns', 'approvedAssetSummary', 'TEXT');
 // refresh. Persisting it here is what makes gating Campaign/Ad Hoc creation
 // on Voice approval workable. 1:1 with an account, same as company/
 // industry/footprint — extends `accounts`, not a new table.
+ensureColumn('accounts', 'clientId', 'TEXT');
+// 2026-12-08 -- client layer. Several accounts can belong to one client (an agency, a holding company, a brand family). An account with no clientId is its own client, so nothing changes for existing accounts.
+function clientOfAccount(accountId){
+  try { const r = db.prepare('SELECT clientId FROM accounts WHERE accountId = ?').get(accountId); return (r && r.clientId) || accountId; } catch (e){ return accountId; }
+}
+// Decides whether an email may be added to an account. Allowed when it is unused, or when every account already using it belongs to the same client.
+function emailAddCheck(email, accountId){
+  const rows = db.prepare('SELECT id, accountId, passwordHash, passwordSalt, phone, mfasms, status FROM team_members WHERE lower(email) = lower(?)').all(email);
+  if (!rows.length) return { ok: true, sibling: null };
+  const client = clientOfAccount(accountId);
+  for (const r of rows){
+    if (r.accountId === accountId) return { ok: false, error: 'this email is already on this account' };
+    if (clientOfAccount(r.accountId) !== client) return { ok: false, error: 'this email is already registered to a Verilume account' };
+  }
+  const sib = rows.find(r => r.passwordHash) || rows[0];
+  return { ok: true, sibling: sib };
+}
+// People who share an email inside one client share one password.
+// Other accounts of the same client where this email also has a profile (for the account switcher).
+function clientAccountsFor(email, accountId){
+  try {
+    const client = clientOfAccount(accountId);
+    return db.prepare('SELECT t.accountId AS accountId, a.company AS company FROM team_members t JOIN accounts a ON a.accountId = t.accountId WHERE lower(t.email) = lower(?)').all(email)
+      .filter(r => clientOfAccount(r.accountId) === client).map(r => ({ accountId: r.accountId, company: r.company }));
+  } catch (e){ return []; }
+}
+function syncSiblingPasswords(memberId, hash, salt){
+  try {
+    const me = db.prepare('SELECT email, accountId FROM team_members WHERE id = ?').get(memberId);
+    if (!me || !me.email) return;
+    const client = clientOfAccount(me.accountId);
+    const rows = db.prepare('SELECT id, accountId FROM team_members WHERE lower(email) = lower(?) AND id <> ?').all(me.email, memberId);
+    for (const r of rows){ if (clientOfAccount(r.accountId) === client) db.prepare('UPDATE team_members SET passwordHash = ?, passwordSalt = ?, mustChangePassword = 0 WHERE id = ?').run(hash, salt, r.id); }
+  } catch (e){ console.warn('[client] password sync skipped:', e.message); }
+}
 ensureColumn('accounts', 'voiceGuideText', 'TEXT');
 ensureColumn('accounts', 'voiceApproved', 'INTEGER DEFAULT 0');
 ensureColumn('accounts', 'voiceVersion', 'INTEGER DEFAULT 0');
@@ -37321,7 +37356,7 @@ async function handleRequestInner(req, res) {
         dbReachable, dbMs, ...(dbError ? { dbError } : {}),
         queues: { claude: aiQueues.anthropic.snapshot(), openai: aiQueues.openai.snapshot(), xai: aiQueues.xai.snapshot(), gemini: aiQueues.gemini.snapshot(), voice: voiceQueue.snapshot() },
         dbHost: (() => { try { return process.env.DATABASE_URL ? new URL(process.env.DATABASE_URL).hostname : null; } catch (e){ return 'unparseable DATABASE_URL'; } })(),
-        buildStamp: '2026-12-08-viz-range-1', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
+        buildStamp: '2026-12-08-client-layer-1', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
         interviewWeeklyCap: INTERVIEW_WEEKLY_CAP,
         xaiPrModel: (process.env.XAI_PR_MODEL || '').trim() || null,
         // 2026-09-27 — which vendor integrations this running instance has
@@ -38028,12 +38063,12 @@ async function handleRequestInner(req, res) {
       try {
         if (useAsyncPg){
           const r = await getAuthPgPool().query(
-            'SELECT id, "accountId", name, "passwordHash", "passwordSalt", "mustChangePassword", status, phone, email, "isAdmin", mfasms FROM team_members WHERE lower(email) = lower($1) ORDER BY (CASE WHEN lower(coalesce(name,\'\') || \' \' || coalesce(email,\'\')) LIKE \'%test%\' THEN 1 ELSE 0 END), "createdAt" DESC LIMIT 1',
-            [body.email]
+            'SELECT id, "accountId", name, "passwordHash", "passwordSalt", "mustChangePassword", status, phone, email, "isAdmin", mfasms FROM team_members WHERE lower(email) = lower($1)' + (body.accountId ? ' AND "accountId" = $2' : '') + ' ORDER BY (CASE WHEN lower(coalesce(name,\'\') || \' \' || coalesce(email,\'\')) LIKE \'%test%\' THEN 1 ELSE 0 END), "createdAt" DESC LIMIT 1',
+            body.accountId ? [body.email, String(body.accountId)] : [body.email]
           );
           member = r.rows[0];
         } else {
-          member = db.prepare('SELECT id, accountId, name, passwordHash, passwordSalt, mustChangePassword, status, phone, email, isAdmin, mfasms FROM team_members WHERE lower(email) = lower(?) ORDER BY (CASE WHEN lower(coalesce(name,\'\') || \' \' || coalesce(email,\'\')) LIKE \'%test%\' THEN 1 ELSE 0 END), createdAt DESC LIMIT 1').get(body.email);
+          member = db.prepare('SELECT id, accountId, name, passwordHash, passwordSalt, mustChangePassword, status, phone, email, isAdmin, mfasms FROM team_members WHERE lower(email) = lower(?)' + (body.accountId ? ' AND accountId = ?' : '') + ' ORDER BY (CASE WHEN lower(coalesce(name,\'\') || \' \' || coalesce(email,\'\')) LIKE \'%test%\' THEN 1 ELSE 0 END), createdAt DESC LIMIT 1').get(...(body.accountId ? [body.email, String(body.accountId)] : [body.email]));
         }
       } catch (e){
         console.error('login-user: member lookup failed:', e.message);
@@ -38088,7 +38123,8 @@ async function handleRequestInner(req, res) {
           memberId: member.id,
           name: member.name,
           isAdmin: !!member.isAdmin,
-          mustChangePassword: !!member.mustChangePassword
+          mustChangePassword: !!member.mustChangePassword,
+          linkedAccounts: clientAccountsFor(member.email, member.accountId)
         });
       }
 
@@ -38468,6 +38504,18 @@ async function handleRequestInner(req, res) {
     // all. If it's false (someone voluntarily changing an already-real
     // password later), currentPassword must be supplied and correct, same
     // as any real "change password" form.
+    // POST /api/auth/switch-account -- { accountId } moves a signed-in person to another account of the same client where the same email has a profile.
+    if (req.method === 'POST' && parts.length === 3 && parts[0] === 'api' && parts[1] === 'auth' && parts[2] === 'switch-account'){
+      const session = authenticate(req);
+      if (!session || !session.memberId) return sendJson(res, 401, { error: 'unauthorized' });
+      const body = await readBody(req);
+      const me = db.prepare('SELECT id, email, accountId FROM team_members WHERE id = ?').get(session.memberId);
+      if (!me || !me.email || !body.accountId) return sendJson(res, 400, { error: 'accountId is required' });
+      const target = db.prepare('SELECT id, accountId, name, isAdmin, status, mustChangePassword FROM team_members WHERE lower(email) = lower(?) AND accountId = ?').get(me.email, String(body.accountId));
+      if (!target || clientOfAccount(target.accountId) !== clientOfAccount(me.accountId) || target.status === 'inactive') return sendJson(res, 403, { error: 'You do not have a profile on that account.' });
+      const ns = createSession(target.accountId, target.id);
+      return sendJson(res, 200, { token: ns.token, expiresAt: ns.expiresAt, accountId: target.accountId, memberId: target.id, name: target.name, isAdmin: !!target.isAdmin, mustChangePassword: !!target.mustChangePassword, linkedAccounts: clientAccountsFor(me.email, target.accountId) });
+    }
     if (req.method === 'POST' && parts.length === 3 && parts[0] === 'api' && parts[1] === 'auth' && parts[2] === 'change-password'){
       const session = authenticate(req);
       if (!session || !session.memberId){
@@ -38488,6 +38536,7 @@ async function handleRequestInner(req, res) {
       }
       const { hash, salt } = hashAccessCode(body.newPassword);
       db.prepare('UPDATE team_members SET passwordHash = ?, passwordSalt = ?, mustChangePassword = 0 WHERE id = ?').run(hash, salt, member.id);
+      syncSiblingPasswords(member.id, hash, salt);
       return sendJson(res, 200, { ok: true });
     }
 
@@ -38884,6 +38933,7 @@ async function handleRequestInner(req, res) {
       if (!member) return sendJson(res, 404, { error: 'user not found' });
       const { hash, salt } = hashAccessCode(body.newPassword);
       db.prepare('UPDATE team_members SET passwordHash = ?, passwordSalt = ?, mustChangePassword = 0 WHERE id = ?').run(hash, salt, member.id);
+      syncSiblingPasswords(member.id, hash, salt);
       db.prepare('UPDATE password_resets SET usedAt = ? WHERE token = ?').run(new Date().toISOString(), body.resetToken);
       db.prepare('DELETE FROM sessions WHERE memberId = ?').run(member.id);
       const session = createSession(member.accountId, member.id);
@@ -57376,17 +57426,26 @@ Write 1-3 concrete, specific observations as a single short paragraph (this is a
       if ((body.inviteVia === 'text' || body.inviteVia === 'both') && body.sendInvite !== false && !toE164(body.phone)) return sendJson(res, 400, { error: 'To send a text, enter a mobile number with at least 10 digits.' });
       if ((newKind === 'external' || newKind === 'viewer' || newKind === 'leader' || newKind === 'recipient' || body.accessLevel) && !requireAdminMember(req, res, accountId)) return;
       if (newKind === 'recipient' && !body.email) return sendJson(res, 400, { error: 'an email is required for a data recipient (it is how they sign in)' });
-      let passwordHash = null, passwordSalt = null, mustChangePassword = 0, tempPassword = null;
+      let passwordHash = null, passwordSalt = null, mustChangePassword = 0, tempPassword = null, linkedExisting = false;
       if (body.email){
-        const emailTaken = db.prepare('SELECT id FROM team_members WHERE lower(email) = lower(?)').get(body.email);
-        if (emailTaken){
-          return sendJson(res, 409, { error: 'this email is already registered to a Verilume account' });
+        const chk = emailAddCheck(body.email, accountId);
+        if (!chk.ok){
+          return sendJson(res, 409, { error: chk.error });
         }
-        tempPassword = generateTempPassword();
-        const hashed = hashAccessCode(tempPassword);
-        passwordHash = hashed.hash;
-        passwordSalt = hashed.salt;
-        mustChangePassword = 1;
+        if (chk.sibling && chk.sibling.passwordHash){
+          // Same client: this is the same person on a second account. Reuse their password; no invitation needed.
+          passwordHash = chk.sibling.passwordHash;
+          passwordSalt = chk.sibling.passwordSalt;
+          mustChangePassword = 0;
+          linkedExisting = true;
+          if (!body.phone && chk.sibling.phone) body.phone = chk.sibling.phone;
+        } else {
+          tempPassword = generateTempPassword();
+          const hashed = hashAccessCode(tempPassword);
+          passwordHash = hashed.hash;
+          passwordSalt = hashed.salt;
+          mustChangePassword = 1;
+        }
       }
       const memberId = generateId('TEAM');
       const now = new Date().toISOString();
@@ -57406,6 +57465,7 @@ Write 1-3 concrete, specific observations as a single short paragraph (this is a
       try { db.prepare('UPDATE team_members SET mfasms = 0 WHERE id = ? AND mfasms IS NULL').run(memberId); } catch (e){}
       { const sp = cleanStartPage(body.startPage); if (sp) { try { db.prepare('UPDATE team_members SET startpage = ? WHERE id = ?').run(sp, memberId); } catch (e){} } }
       const response = { memberId, handle: newHandle, memberKind: newKind, accessExpiresAt };
+      if (linkedExisting){ response.linkedExisting = true; try { const sp0 = db.prepare('SELECT mfasms FROM team_members WHERE lower(email) = lower(?) AND id <> ? LIMIT 1').get(body.email, memberId); if (sp0 && sp0.mfasms != null) db.prepare('UPDATE team_members SET mfasms = ? WHERE id = ?').run(sp0.mfasms, memberId); } catch (e){} }
       if (tempPassword){
         // 2026-10-27 — email the invitation link; only fall back to showing a temporary password when the email could not be sent.
         let inviter = ''; try { const me = authenticate(req); if (me && me.memberId){ const r = db.prepare('SELECT name FROM team_members WHERE id = ?').get(me.memberId); inviter = (r && r.name) || ''; } } catch (e){}
