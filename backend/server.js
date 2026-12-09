@@ -1660,7 +1660,7 @@ function bestPracticeStageMixLines(industry, allowedChannels){
   const table = BEST_PRACTICE_STAGE_CHANNEL_WEIGHTS[industry] || BEST_PRACTICE_STAGE_CHANNEL_WEIGHTS.generic;
   const allow = allowedChannels && allowedChannels.size ? allowedChannels : null;
   return Object.keys(BEST_PRACTICE_STAGE_BUDGET_WEIGHTS).map(st => {
-    const row = Object.entries(table[st] || {}).filter(([ch]) => !allow || allow.has(ch));
+    const row = Object.entries(table[st] || {}).filter(([ch]) => ch !== 'Internal Email' && (!allow || allow.has(ch))); // owned, $0 media: never in the paid mix
     const sum = row.reduce((t, [, w]) => t + w, 0); if (!sum) return null;
     return `- ${st} (${Math.round(BEST_PRACTICE_STAGE_BUDGET_WEIGHTS[st] * 100)}% of a full-funnel budget): ` + row.sort((a, b) => b[1] - a[1]).map(([ch, w]) => `${ch} ${Math.round(w / sum * 100)}%`).join(', ');
   }).filter(Boolean).join('\n');
@@ -46317,7 +46317,6 @@ Submit your response via the campaign_intake_turn tool.`;
     function extractUserStatedChannelBudgets(intake){
       const CHANNEL_FAMILY_PATTERNS = [
         { test: /direct\s*mail/i, channels: ['Direct Mail — Prospects', 'Direct Mail — Past Guests', 'Direct Mail — Inquiries'] },
-        { test: /\binternal\s+email\b|\bemail\b/i, channels: ['Internal Email'] },
         { test: /paid\s*social/i, channels: ['Paid Social'] },
         { test: /non[- ]brand\s*search/i, channels: ['Non-Brand Search'] },
         { test: /brand\s*search/i, channels: ['Brand Search'] },
@@ -46457,7 +46456,7 @@ Submit your response via the campaign_intake_turn tool.`;
       // its own list here (not imported — this is the backend, portal.html
       // is the frontend) so it's obvious this must be kept in sync with
       // CHANNEL_MIX_GROUPS if that ever changes.
-      const RECO_GENERATION_CHANNELS = ['Linear TV', 'OTV', 'CTV', 'Newspapers', 'Magazines', 'Direct Mail — Prospects', 'Direct Mail — Past Guests', 'Direct Mail — Inquiries', 'Programmatic Display', 'Non-Brand Search', 'Paid Social', 'Partner Media', 'Podcasts', 'Retail Media', 'Radio', 'Out-of-Home', 'Field / ABM', 'Internal Email']; // 2026-10-18 — Brand Search and Remarketing are not budgeted; they live in the creative workflow
+      const RECO_GENERATION_CHANNELS = ['Linear TV', 'OTV', 'CTV', 'Newspapers', 'Magazines', 'Direct Mail — Prospects', 'Direct Mail — Past Guests', 'Direct Mail — Inquiries', 'Programmatic Display', 'Non-Brand Search', 'Paid Social', 'Partner Media', 'Podcasts', 'Retail Media', 'Radio', 'Out-of-Home', 'Field / ABM']; // 2026-12-09 — Internal Email is owned, $0 media and is not part of the paid mix. // 2026-10-18 — Brand Search and Remarketing are not budgeted; they live in the creative workflow
       // Mirrors ACCOUNT_SEGMENTS (portal.html) — same vocabulary the Loop
       // Stage & Audience row's own tile picker uses, so whatever this
       // extracts lines up exactly with what a human would pick by hand.
@@ -46635,8 +46634,8 @@ Submit via the recommendation_from_intake tool.`;
       // already-present is not counted again. Previously the total across all lines could pass the budget.
       // 2026-10-18 — Brand Search and Remarketing are not part of the campaign budget: drop them from the extracted lines, and clear any
       // unapproved draft line a past run left behind so the plan total and the budget share are not carrying them.
-      channels = channels.filter(c => !['brand search', 'remarketing'].includes(String(c && c.channel || '').trim().toLowerCase()));
-      try { db.prepare("DELETE FROM channel_planning_details WHERE campaignId = ? AND LOWER(channel) IN ('brand search','remarketing') AND LOWER(COALESCE(status,'')) = 'draft'").run(campaignId); } catch (e){ console.warn('draft Brand Search / Remarketing cleanup skipped', e && e.message); }
+      channels = channels.filter(c => !['brand search', 'remarketing', 'internal email'].includes(String(c && c.channel || '').trim().toLowerCase()));
+      try { db.prepare("DELETE FROM channel_planning_details WHERE campaignId = ? AND LOWER(channel) IN ('brand search','remarketing','internal email') AND LOWER(COALESCE(status,'')) = 'draft'").run(campaignId); } catch (e){ console.warn('draft Brand Search / Remarketing cleanup skipped', e && e.message); }
       let existingLiveSum = 0; const existingKeysForClamp = new Set();
       try {
         db.prepare("SELECT channel, budget, status FROM channel_planning_details WHERE campaignId = ?").all(campaignId).forEach(r => {
