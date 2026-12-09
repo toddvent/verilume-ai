@@ -98,7 +98,7 @@ const path = require('path');
 // any DATABASE_URL question. If a request's logs don't show this exact
 // line, the crash-fix deploy hasn't actually taken effect yet, no matter
 // what the deploy dashboard says.
-console.log('[server.js] BUILD MARKER: 2026-12-09-brain-recommends (also check GET /api/health -> buildStamp)');
+console.log('[server.js] BUILD MARKER: 2026-12-09-reco-reliable (also check GET /api/health -> buildStamp)');
 const crypto = require('crypto');
 const fs = require('fs');
 const { spawn } = require('child_process');
@@ -8645,6 +8645,67 @@ function mixPricingFor(campaign){
   });
   const campaignBudget = Number(campaign.budget) || 0;
   return { lines, planTotal: Math.round(planTotal), neededTotal: Math.round(neededTotal), campaignBudget, suggestedBudget: Math.round(campaignBudget + (neededTotal - planTotal)), needsUpdate: changed && Math.abs(neededTotal - planTotal) >= Math.max(10, planTotal * 0.01) };
+}
+
+// 2026-12-09 — the AI Brain recommendation must always produce a plan. Every run is logged with an outcome so the success rate is
+// measurable, and when the AI step fails or yields nothing usable the plan is built here from the account's own history instead.
+createTableIfNeeded(`
+  CREATE TABLE IF NOT EXISTS reco_generation_log (
+    id TEXT PRIMARY KEY,
+    accountId TEXT,
+    campaignId TEXT,
+    outcome TEXT,
+    reason TEXT,
+    attempts INTEGER,
+    ms INTEGER,
+    savedCount INTEGER,
+    "createdAt" TEXT
+  );
+`);
+function logRecoGeneration(campaign, o){
+  try { db.prepare('INSERT INTO reco_generation_log (id, accountId, campaignId, outcome, reason, attempts, ms, savedCount, "createdAt") VALUES (?,?,?,?,?,?,?,?,?)').run(generateId('RGL'), campaign.accountId, campaign.id, o.outcome, String(o.reason || '').slice(0, 300), o.attempts || 1, o.ms || 0, o.savedCount == null ? null : o.savedCount, new Date().toISOString()); } catch (e){ console.warn('reco log skipped:', e.message); }
+}
+// Channels and rough shares from this account's own trailing-12-month paid spend, blended with the stage's best-practice weights,
+// kept to lines big enough to fund at the campaign budget. Never empty: with no history it is best practice alone.
+function deterministicRecoChannels(campaign, allowed){
+  const budget = Number(campaign.budget) || 0;
+  const stage = ['Awareness', 'Consideration', 'Purchase', 'Loyalty', 'Advocacy'].includes(campaign.stage) ? campaign.stage : 'Awareness';
+  const NAME = { 'Paid Search (total)': 'Non-Brand Search', 'Paid Search': 'Non-Brand Search', 'Search': 'Non-Brand Search' };
+  const ok = new Set(allowed);
+  const hist = {}; let hTotal = 0;
+  try {
+    db.prepare("SELECT channel, SUM(spend) AS sp FROM account_digital_performance WHERE accountId = ? AND grain = 'overview' GROUP BY channel").all(campaign.accountId).forEach(r => {
+      const ch = NAME[r.channel] || r.channel; const sp = Number(r.sp) || 0;
+      if (ok.has(ch) && sp > 0){ hist[ch] = (hist[ch] || 0) + sp; hTotal += sp; }
+    });
+  } catch (e){}
+  const table = (BEST_PRACTICE_STAGE_CHANNEL_WEIGHTS.generic || {})[stage] || {};
+  const bp = {}; let bTotal = 0;
+  Object.keys(table).forEach(ch => { if (ok.has(ch)){ bp[ch] = table[ch]; bTotal += table[ch]; } });
+  const w = {}; const names = new Set([...Object.keys(hist), ...Object.keys(bp)]);
+  names.forEach(ch => { w[ch] = (hTotal ? 0.6 * ((hist[ch] || 0) / hTotal) : 0) + (bTotal ? (hTotal ? 0.4 : 1) * ((bp[ch] || 0) / bTotal) : 0); });
+  let list = Object.keys(w).sort((a, b) => w[b] - w[a]).slice(0, 5);
+  // smallest line each channel can sensibly run at (same spirit as the rate-card minimums); the weakest line is dropped until all fit
+  const MIN_LINE = { 'Linear TV': 25000, 'OTV': 10000, 'CTV': 10000, 'Magazines': 5000, 'Newspapers': 5000, 'Radio': 5000, 'Out-of-Home': 5000, 'Direct Mail — Prospects': 5000, 'Direct Mail — Past Guests': 3000, 'Direct Mail — Inquiries': 3000, 'Field / ABM': 5000 };
+  let kept = list.slice();
+  if (budget > 0){
+    for (let guard = 0; guard < 10 && kept.length > 1; guard++){
+      const tot = kept.reduce((t, c) => t + w[c], 0) || 1;
+      const bad = kept.filter(ch => w[ch] / tot * budget < Math.max(1000, MIN_LINE[ch] || 0));
+      if (!bad.length) break;
+      bad.sort((a, b) => w[a] - w[b]); kept = kept.filter(ch => ch !== bad[0]);
+    }
+  }
+  if (!kept.length) kept = list.slice(0, 1);
+  const sum = kept.reduce((t, c) => t + w[c], 0) || 1;
+  const out = kept.map(ch => {
+    const share = w[ch] / sum;
+    const histPct = hTotal && hist[ch] ? Math.round(hist[ch] / hTotal * 100) : 0;
+    return { channel: ch, stage: null, budget: Math.round(budget * share), impressions: null,
+      why: histPct ? 'About ' + histPct + '% of this account\'s paid spend over the last 12 months has gone here, and it fits a ' + stage + ' campaign.' : 'Best-practice channel for a ' + stage + ' campaign; this account has no spend history on it yet.',
+      assumptionNote: histPct ? 'Weighted from account history and ' + stage + ' best practice.' : 'Best-practice weight for ' + stage + ' (no account history on this channel).', audiencePastCustomers: false };
+  });
+  return out;
 }
 
 // 2026-10-18 — Remarketing ceilings, per Todd: Remarketing is bounded two ways. (1) It is no more than 12% of the
@@ -24825,7 +24886,7 @@ function brainLessonActor(req, accountId){
 }
 const BRAIN_LEDGER_LABELS = { voice_guide: ['Brand voice guide', 'Customer Experiences'], website_scan: ['Website scan', 'Train the Brain'], website_profile: ['Website profile', 'Train the Brain'], competitive_positioning: ['Competitive positioning', 'Strategy'], brand_writing_sample_style: ['Writing samples', 'Customer Experiences'], training_digest: ['Training digest', 'Train the Brain'], model_readout_finding: ['Analysis readout', 'Media Science'], video_analysis: ['Video analysis', 'Customer Experiences'], forecast_calibration: ['Forecast calibration', 'Strategy'] };
 // Tables that hold an accountId but are not data sets the Brain consumes (settings, sessions, logs, decisions, caches).
-const CATALOG_EXEMPT = new Set(['account_market_facts', 'member_session_tasks', 'account_card_pins', 'account_charts', 'account_notifications', 'account_chart_requests', 'account_pr_profile', 'account_ga4_meta', 'account_plan_scenarios', 'plan_scenario_events', 'mix_benchmark_cpm', 'account_lead_source_channel', 'plan_baseline_drafts', 'plan_scenario_lines', 'scenario_plan_lines', 'account_rate_card_minimums', 'marketing_projects', 'marketing_project_tasks', 'account_learned_cpm', 'account_channel_product_inputs', 'onboarding_assignments', 'media_tests', 'export_fetch_log', 'creative_handoffs', 'creative_guest_campaigns', 'creative_job_notes', 'gsc_uploads', 'search_brand_terms', 'search_priorities', 'search_group_matches', 'search_reads', 'brain_facts', 'search_questions', 'search_brand_checks', 'search_brand_words', 'brain_fact_changes', 'account_guest_bookings_staging', 'brain_dump_welcome', 'short_links', 'user_preferences', 'creative_brief_requests', 'accounts', 'sessions', 'team_members', 'legal_acceptances', 'trusted_devices', 'voice_tokens', 'password_resets', 'phone_verifications', 'score_history', 'content_score_history', 'self_ratings', 'invoices', 'account_data_access_log', 'ai_brain_contributions', 'ai_brain_contribution_log', 'brain_lessons', 'ai_brain_transparency_items', 'ai_brain_context_cache', 'assessment_ai_calls', 'brain_dump_weeks', 'brain_dump_comments', 'creative_job_decisions', 'pr_corp_comm_decisions', 'mmm_adstock_lag_decisions', 'mmm_adstock_lag_decision_log', 'campaign_recommendation_comments', 'campaign_allocation_draws', 'campaign_mbu_draws', 'account_voice_interviews', 'campaign_copy_interviews', 'pr_copy_interviews', 'creative_job_interviews', 'contest_rankings', 'uploaded_files', 'account_transaction_settings', 'account_lead_form_settings', 'account_taxonomies', 'account_taxonomy_mappings', 'account_category_mapping_memory', 'account_channel_timing_overrides', 'account_active_channels', 'account_priority_models', 'print_specs_custom', 'partner_capability_requests', 'channel_planning_upload_batches', 'account_store_sets', 'market_customer_rows', 'marketing_budget_uploads', 'marketing_budget_category_overrides', 'marketing_budget_category_splits', 'mmm_category_mappings', 'search_optimizations', 'website_audits', 'news_feed_hidden', 'reputation_mentions', 'reputation_sweeps', 'financial_audit_log', 'budget_approval_requests', 'search_guide_ratings', 'search_guide_history', 'coach_needs', 'coach_career', 'coach_plan_items', 'coach_tasks', 'coach_dumps', 'coach_sessions', 'coach_sharing']);
+const CATALOG_EXEMPT = new Set(['account_market_facts', 'member_session_tasks', 'account_card_pins', 'account_charts', 'account_notifications', 'account_chart_requests', 'account_pr_profile', 'account_ga4_meta', 'account_plan_scenarios', 'plan_scenario_events', 'mix_benchmark_cpm', 'account_lead_source_channel', 'plan_baseline_drafts', 'plan_scenario_lines', 'scenario_plan_lines', 'account_rate_card_minimums', 'marketing_projects', 'marketing_project_tasks', 'account_learned_cpm', 'reco_generation_log', 'account_channel_product_inputs', 'onboarding_assignments', 'media_tests', 'export_fetch_log', 'creative_handoffs', 'creative_guest_campaigns', 'creative_job_notes', 'gsc_uploads', 'search_brand_terms', 'search_priorities', 'search_group_matches', 'search_reads', 'brain_facts', 'search_questions', 'search_brand_checks', 'search_brand_words', 'brain_fact_changes', 'account_guest_bookings_staging', 'brain_dump_welcome', 'short_links', 'user_preferences', 'creative_brief_requests', 'accounts', 'sessions', 'team_members', 'legal_acceptances', 'trusted_devices', 'voice_tokens', 'password_resets', 'phone_verifications', 'score_history', 'content_score_history', 'self_ratings', 'invoices', 'account_data_access_log', 'ai_brain_contributions', 'ai_brain_contribution_log', 'brain_lessons', 'ai_brain_transparency_items', 'ai_brain_context_cache', 'assessment_ai_calls', 'brain_dump_weeks', 'brain_dump_comments', 'creative_job_decisions', 'pr_corp_comm_decisions', 'mmm_adstock_lag_decisions', 'mmm_adstock_lag_decision_log', 'campaign_recommendation_comments', 'campaign_allocation_draws', 'campaign_mbu_draws', 'account_voice_interviews', 'campaign_copy_interviews', 'pr_copy_interviews', 'creative_job_interviews', 'contest_rankings', 'uploaded_files', 'account_transaction_settings', 'account_lead_form_settings', 'account_taxonomies', 'account_taxonomy_mappings', 'account_category_mapping_memory', 'account_channel_timing_overrides', 'account_active_channels', 'account_priority_models', 'print_specs_custom', 'partner_capability_requests', 'channel_planning_upload_batches', 'account_store_sets', 'market_customer_rows', 'marketing_budget_uploads', 'marketing_budget_category_overrides', 'marketing_budget_category_splits', 'mmm_category_mappings', 'search_optimizations', 'website_audits', 'news_feed_hidden', 'reputation_mentions', 'reputation_sweeps', 'financial_audit_log', 'budget_approval_requests', 'search_guide_ratings', 'search_guide_history', 'coach_needs', 'coach_career', 'coach_plan_items', 'coach_tasks', 'coach_dumps', 'coach_sessions', 'coach_sharing']);
 // Lists every table that carries an accountId and is neither in the catalog nor exempt, so a new data set cannot go unnoticed.
 function catalogCoverage(){
   let tables = [];
@@ -37453,7 +37514,7 @@ async function handleRequestInner(req, res) {
         dbReachable, dbMs, ...(dbError ? { dbError } : {}),
         queues: { claude: aiQueues.anthropic.snapshot(), openai: aiQueues.openai.snapshot(), xai: aiQueues.xai.snapshot(), gemini: aiQueues.gemini.snapshot(), voice: voiceQueue.snapshot() },
         dbHost: (() => { try { return process.env.DATABASE_URL ? new URL(process.env.DATABASE_URL).hostname : null; } catch (e){ return 'unparseable DATABASE_URL'; } })(),
-        buildStamp: '2026-12-09-brain-recommends', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
+        buildStamp: '2026-12-09-reco-reliable', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
         interviewWeeklyCap: INTERVIEW_WEEKLY_CAP,
         xaiPrModel: (process.env.XAI_PR_MODEL || '').trim() || null,
         // 2026-09-27 — which vendor integrations this running instance has
@@ -46424,7 +46485,13 @@ Submit your response via the campaign_intake_turn tool.`;
       if (!campaign) return sendJson(res, 404, { error: 'campaign not found' });
       if (!requireAccount(req, res, campaign.accountId)) return;
       const existingRows = db.prepare('SELECT id FROM channel_planning_details WHERE campaignId = ?').all(campaignId);
-      if (existingRows.length) return sendJson(res, 200, { generated: false, reason: 'campaign already has a channel plan' });
+      let regenBody = {}; try { regenBody = (await readBody(req)) || {}; } catch (e){}
+      if (existingRows.length){
+        const allDraft = (() => { try { return db.prepare('SELECT status, clientApprovedAt FROM channel_planning_details WHERE campaignId = ?').all(campaignId).every(r => String(r.status || '').toLowerCase() === 'draft' && !aliasVal(r, 'clientApprovedAt')); } catch (e){ return false; } })();
+        if (regenBody.regenerate && allDraft) db.prepare('DELETE FROM channel_planning_details WHERE campaignId = ?').run(campaignId);
+        else return sendJson(res, 200, { generated: false, reason: 'campaign already has a channel plan' });
+      }
+      const genStart = Date.now(); let genAttempts = 0, genFallback = null;
       let intake = [];
       try {
         // 2026-09-19 fix, per Todd's direct report ("Objective conversation
@@ -46541,18 +46608,27 @@ ${exclusionPromptLine(campaign)}
 NEVER include Brand Search or Remarketing as channels: they are not part of the campaign budget (their ads and site links are built in the creative workflow).
 
 Submit via the recommendation_from_intake tool.`;
-      let parsed;
-      try {
-        parsed = await callClaudeForJSON({
-          model: MODEL_REASONING, maxTokens: 1200, content: prompt,
-          toolName: 'recommendation_from_intake', toolDescription: 'Submit the extracted channel/budget recommendation for this campaign.',
-          schema: RECO_GENERATION_SCHEMA, timeoutMs: 25000
-        });
-      } catch (e){
-        console.warn('[POST /api/campaigns/:id/generate-recommendation-from-intake] AI extraction failed:', e.message);
-        return sendJson(res, 200, { generated: false, reason: 'AI Brain could not extract a recommendation right now — try again' });
+      let parsed = null;
+      for (let attempt = 1; attempt <= 2 && !parsed; attempt++){
+        genAttempts = attempt;
+        try {
+          parsed = await callClaudeForJSON({
+            model: MODEL_REASONING, maxTokens: 1500, content: prompt,
+            toolName: 'recommendation_from_intake', toolDescription: 'Submit the extracted channel/budget recommendation for this campaign.',
+            schema: RECO_GENERATION_SCHEMA, timeoutMs: 45000
+          });
+        } catch (e){
+          console.warn('[POST /api/campaigns/:id/generate-recommendation-from-intake] AI extraction failed (attempt ' + attempt + '):', e.message);
+          genFallback = 'AI step failed: ' + String(e.message || e).slice(0, 120);
+        }
       }
+      if (!parsed || typeof parsed !== 'object') parsed = { channels: [] };
       let channels = Array.isArray(parsed.channels) ? parsed.channels.filter(c => c && RECO_GENERATION_CHANNELS.includes(c.channel)) : [];
+      if (!channels.length){
+        genFallback = genFallback || 'AI step returned no usable channels';
+        channels = deterministicRecoChannels(campaign, RECO_GENERATION_CHANNELS);
+        parsed.dataConfidenceNote = 'The AI Brain could not turn the conversation into a plan this time (' + genFallback + '), so this plan was built from your account history and best practice. Review and change anything, or regenerate.';
+      }
       // 2026-10-11 — excluded audiences, enforced in code for THIS campaign only: drop any line aimed at an excluded audience
       // (a past-customer line, or a channel that exists only for that audience), whatever the model returned.
       const exclusionRemoved = [];
@@ -46783,7 +46859,8 @@ Submit via the recommendation_from_intake tool.`;
       try { const rc = capRemarketingForCampaign(campaignId); if (rc.capped) console.log('[remarketing cap]', campaignId, JSON.stringify(rc.lines)); } catch (e){ console.warn('remarketing cap skipped', e && e.message); }
       try { applyLoopStageRules(campaign.accountId, { apply: true, campaignId }); } catch (e){ console.warn('loop-stage rules after intake failed', e && e.message); }
       syncCampaignProductCreativeGroupsFromChannelPlanning(campaignId);
-      return sendJson(res, 200, { generated: savedCount > 0, savedCount, excludedAudiencesRemoved: exclusionRemoved, skippedExistingChannels: skippedExisting, skippedInactiveProducts, stageApplied: stage, stagesUsed: Object.keys(stageBudgets), audienceApplied: audienceSegments.length ? audienceSegments : null });
+      logRecoGeneration(campaign, { outcome: savedCount > 0 ? (genFallback ? 'fallback' : 'ai') : 'empty', reason: genFallback || (savedCount > 0 ? '' : 'nothing saved after filters'), attempts: genAttempts, ms: Date.now() - genStart, savedCount });
+      return sendJson(res, 200, { generated: savedCount > 0, fallback: genFallback, savedCount, excludedAudiencesRemoved: exclusionRemoved, skippedExistingChannels: skippedExisting, skippedInactiveProducts, stageApplied: stage, stagesUsed: Object.keys(stageBudgets), audienceApplied: audienceSegments.length ? audienceSegments : null });
     }
 
     // POST /api/campaigns/:id/channel-planning/:entryId/client-approve —
