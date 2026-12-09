@@ -98,7 +98,7 @@ const path = require('path');
 // any DATABASE_URL question. If a request's logs don't show this exact
 // line, the crash-fix deploy hasn't actually taken effect yet, no matter
 // what the deploy dashboard says.
-console.log('[server.js] BUILD MARKER: 2026-12-09-gaps-pdf (also check GET /api/health -> buildStamp)');
+console.log('[server.js] BUILD MARKER: 2026-12-09-cpm-mix (also check GET /api/health -> buildStamp)');
 const crypto = require('crypto');
 const fs = require('fs');
 const { spawn } = require('child_process');
@@ -8376,6 +8376,7 @@ createTableIfNeeded(`
     PRIMARY KEY (accountId, channel)
   );
 `);
+try { ensureColumn('account_learned_cpm', 'isoverride', 'INTEGER DEFAULT 0'); } catch (e){ console.warn('isoverride column:', e.message); }
 // ============================================================
 // 2026-10-09 — Spend Authority, budget approvals and the financial audit trail.
 // Built for clients whose auditors ask about separation of duties (SOX-style review).
@@ -8558,7 +8559,10 @@ function spendRequestOut(r){
 
 function learnedCpmsFor(accountId){
   const out = {};
-  try { db.prepare('SELECT channel, cpm, samples, "updatedAt" FROM account_learned_cpm WHERE accountId = ?').all(accountId).forEach(r => { out[r.channel] = { cpm: Number(r.cpm), samples: Number(r.samples) || 1, updatedAt: r.updatedAt || r.updatedat || null }; }); } catch (e){}
+  let rows = [];
+  try { rows = db.prepare('SELECT channel, cpm, samples, "updatedAt", isoverride FROM account_learned_cpm WHERE accountId = ?').all(accountId); }
+  catch (e){ try { rows = db.prepare('SELECT channel, cpm, samples, "updatedAt" FROM account_learned_cpm WHERE accountId = ?').all(accountId); } catch (e2){ rows = []; } }
+  rows.forEach(r => { out[r.channel] = { cpm: Number(r.cpm), samples: Number(r.samples) || 1, override: Number(r.isoverride) === 1, updatedAt: r.updatedAt || r.updatedat || null }; });
   return out;
 }
 // 2026-10-17 — trailing-12-month CPM from this account's own digital performance (spend ÷ impressions × 1000).
@@ -8571,19 +8575,47 @@ function measuredCpmFor(accountId, channel){
   } catch (e){}
   return null;
 }
+// 2026-12-09 — one place that says which CPM a channel is priced at, and why. Order: a CPM the client set and approved on this
+// account > the account's own measured trailing CPM > a taught CPM (3+ samples) > the built-in illustrative table > the $18 blend.
+// skipOverride gives the "starting number" the line was first sized with, so a change can be reconciled against it.
+function resolveChannelCpm(accountId, channel, skipOverride){
+  const l = accountId ? learnedCpmsFor(accountId)[channel] : null;
+  if (!skipOverride && l && l.override && l.cpm > 0) return { cpm: l.cpm, source: 'account', label: 'Your approved CPM' };
+  const m = accountId ? measuredCpmFor(accountId, channel) : null;
+  if (m) return { cpm: Math.round(m * 100) / 100, source: 'measured', label: 'Your last 12 months of spend' };
+  if (l && l.cpm > 0 && l.samples >= 3) return { cpm: l.cpm, source: 'taught', label: 'Taught from ' + l.samples + ' approved campaigns' };
+  if (SERVER_CHANNEL_CPM[channel]) return { cpm: SERVER_CHANNEL_CPM[channel], source: 'table', label: 'Starting estimate (no history yet)' };
+  return { cpm: SERVER_DEFAULT_BLENDED_CPM, source: 'default', label: 'Starting estimate (blended default)' };
+}
 function estimateImpressionsFromBudget(channel, budget, accountId){
   // Field / ABM is priced per contact, not per ad; every other line gets an estimate. Direct Mail counts pieces
   // delivered (budget ÷ cost per thousand pieces) so the row is never blank.
   if (channel === 'Field / ABM') return null;
   const amt = Number(budget) || 0;
   if (amt <= 0) return null;
-  let cpm = null;
-  if (accountId){
-    cpm = measuredCpmFor(accountId, channel);
-    if (!cpm){ const l = learnedCpmsFor(accountId)[channel]; if (l && l.cpm > 0 && l.samples >= 3) cpm = l.cpm; }
-  }
-  cpm = cpm || SERVER_CHANNEL_CPM[channel] || SERVER_DEFAULT_BLENDED_CPM;
+  const cpm = resolveChannelCpm(accountId, channel).cpm;
   return Math.round((amt / cpm) * 1000);
+}
+
+// 2026-12-09 — per-line CPM, where it came from, why the channel is in the mix, and the budget needed to deliver the planned
+// impressions at the CPM now in force. Starting CPM (no override) is the basis the line was first sized with.
+function mixPricingFor(campaign){
+  const rows = db.prepare('SELECT id, channel, stage, budget, impressions, status, detailsJson FROM channel_planning_details WHERE campaignId = ?').all(campaign.id);
+  const lines = []; let planTotal = 0, neededTotal = 0, changed = false;
+  rows.forEach(r => {
+    const st = String(r.status || '').toLowerCase(); if (st === 'cancelled' || st === 'rejected') return;
+    const b = Number(r.budget) || 0; let d = {}; try { d = r.detailsJson ? (typeof r.detailsJson === 'string' ? JSON.parse(r.detailsJson) : r.detailsJson) : {}; } catch (e){}
+    if (SERVER_NON_IMPRESSION_CHANNELS.has(r.channel) || r.channel === 'Field / ABM' || b <= 0){ planTotal += b; neededTotal += b; return; }
+    const eff = resolveChannelCpm(campaign.accountId, r.channel), base = resolveChannelCpm(campaign.accountId, r.channel, true);
+    const imps = Number(r.impressions) > 0 ? Number(r.impressions) : Math.round(b / base.cpm * 1000);
+    const need = Math.round(imps * eff.cpm / 1000);
+    const why = d.why || (d.exactFromConversation ? 'You gave this amount in the Objectives conversation.' : ('Serves ' + (r.stage || 'the campaign') + (d.assumptionNote ? '. ' + d.assumptionNote : ' as part of the recommended mix.')));
+    if (Math.abs(need - b) > Math.max(5, b * 0.01)) changed = true;
+    planTotal += b; neededTotal += need;
+    lines.push({ id: r.id, channel: r.channel, stage: r.stage || null, budget: b, impressions: imps, cpm: eff.cpm, source: eff.source, sourceLabel: eff.label, startCpm: base.cpm, why, neededBudget: need });
+  });
+  const campaignBudget = Number(campaign.budget) || 0;
+  return { lines, planTotal: Math.round(planTotal), neededTotal: Math.round(neededTotal), campaignBudget, suggestedBudget: Math.round(campaignBudget + (neededTotal - planTotal)), needsUpdate: changed && Math.abs(neededTotal - planTotal) >= Math.max(10, planTotal * 0.01) };
 }
 
 // 2026-10-18 — Remarketing ceilings, per Todd: Remarketing is bounded two ways. (1) It is no more than 12% of the
@@ -35222,6 +35254,25 @@ const seCache = { at: 0, rows: null };
 
 // ---- 2026-12-01 — Across-all-competitors gap read. One generated read of where the named competitors cluster, where the white space is, where the client is exposed, and what to do; built ONLY from the saved briefs, captured prices, and recent events. Saved so it opens instantly.
 db.exec(`CREATE TABLE IF NOT EXISTS competitor_gaps (accountId TEXT PRIMARY KEY, gapsjson TEXT, genat TEXT, basis TEXT)`);
+// Sample writings, newest and approved first, for the brand description prompt. Returns the readable excerpts and how many samples exist.
+const BRAND_PROMPT_MIN_SAMPLES = 2;
+async function brandSamplesForPrompt(accountId, maxBlocks){
+  const rows = db.prepare(`SELECT * FROM brand_writing_samples WHERE accountId = ? AND (excluded IS NULL OR excluded = 0) ORDER BY CASE WHEN outcome = 'approved' THEN 0 ELSE 1 END, docDate DESC, createdAt DESC LIMIT 20`).all(accountId);
+  const blocks = [];
+  for (const sm of rows){
+    try {
+      let text = null;
+      if (sm.sourceType === 'url_fetch') text = sm.extractedText;
+      else if (sm.sourceType === 'video_analysis') text = sm.notes;
+      else if (sm.uploadedFileId){ const file = db.prepare('SELECT * FROM uploaded_files WHERE id = ?').get(sm.uploadedFileId); text = await extractSampleText(file); }
+      text = String(text || '').replace(/\s+/g, ' ').trim();
+      if (text.length < 80) continue;
+      blocks.push(`--- "${sm.title}" (${categoryLabel(sm.category)}, ${sm.docDate}) ---\n${text.slice(0, 1100)}`);
+      if (blocks.length >= maxBlocks) break;
+    } catch (e){}
+  }
+  return { total: rows.length, usable: blocks.length, blocks };
+}
 async function buildCompetitorGaps(accountId){
   const account = db.prepare('SELECT * FROM accounts WHERE accountId = ?').get(accountId) || {};
   const names = db.prepare('SELECT competitorName FROM competitor_profiles WHERE accountId = ?').all(accountId).map(r => aliasVal(r, 'competitorName')).filter(Boolean);
@@ -37373,7 +37424,7 @@ async function handleRequestInner(req, res) {
         dbReachable, dbMs, ...(dbError ? { dbError } : {}),
         queues: { claude: aiQueues.anthropic.snapshot(), openai: aiQueues.openai.snapshot(), xai: aiQueues.xai.snapshot(), gemini: aiQueues.gemini.snapshot(), voice: voiceQueue.snapshot() },
         dbHost: (() => { try { return process.env.DATABASE_URL ? new URL(process.env.DATABASE_URL).hostname : null; } catch (e){ return 'unparseable DATABASE_URL'; } })(),
-        buildStamp: '2026-12-09-gaps-pdf', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
+        buildStamp: '2026-12-09-cpm-mix', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
         interviewWeeklyCap: INTERVIEW_WEEKLY_CAP,
         xaiPrModel: (process.env.XAI_PR_MODEL || '').trim() || null,
         // 2026-09-27 — which vendor integrations this running instance has
@@ -40135,32 +40186,77 @@ async function handleRequestInner(req, res) {
       return sendJson(res, 200, { saved: true, description: nextDescription, approved: !!nextApproved, feedback: feedbackHistory });
     }
 
-    // POST /api/accounts/:id/brand-description/refresh: drafts a new description from everything on file (nothing is saved until the user keeps it).
-    if (req.method === 'POST' && parts.length === 5 && parts[0] === 'api' && parts[1] === 'accounts' && parts[3] === 'brand-description' && parts[4] === 'refresh'){
+    // 2026-12-09 — Brand description prompt. It is the standing instruction that sits at the top of every copywriting request, so it is built in a fixed order:
+    // Products, Style guide, Sample writings, Website understanding. Sample writings are REQUIRED before a draft is made. Competitor positioning is used only when the client asks for it.
+    // GET /api/accounts/:id/brand-description/readiness: what is on file for each input, and whether a draft can be made.
+    if (req.method === 'GET' && parts.length === 5 && parts[0] === 'api' && parts[1] === 'accounts' && parts[3] === 'brand-description' && parts[4] === 'readiness'){
       const accountId = decodeURIComponent(parts[2]);
       if (!requireAccount(req, res, accountId)) return;
       const a = db.prepare('SELECT * FROM accounts WHERE accountId = ?').get(accountId);
       if (!a) return sendJson(res, 404, { error: 'account not found' });
       const g = (k) => { const v = aliasVal(a, k); return v == null ? '' : String(v).trim(); };
-      const used = [], parts2 = [];
-      const add = (label, text, max) => { const t = String(text || '').trim(); if (t){ used.push(label); parts2.push(`${label}:\n${t.slice(0, max || 1200)}`); } };
-      add('Company', [g('company'), g('industry') && ('Industry: ' + g('industry')), g('footprint') && ('Footprint: ' + g('footprint')), g('audience') && ('Audience: ' + g('audience')), g('wealth') && ('Wealth tier: ' + g('wealth'))].filter(Boolean).join('. '), 500);
+      let products = 0; try { const pb = productsPromptBlock(accountId); products = pb ? (String(pb).match(/\n- |\n\d+\./g) || []).length || 1 : (g('productsServices') ? 1 : 0); } catch (e){}
+      const smp = await brandSamplesForPrompt(accountId, 3);
+      let web = false; try { web = !!websiteContextRollup(accountId); } catch (e){}
+      let named = 0, briefs = 0; try { const names = db.prepare('SELECT competitorName FROM competitor_profiles WHERE accountId = ?').all(accountId).map(r => aliasVal(r, 'competitorName')).filter(Boolean); named = names.length; briefs = names.filter(n => { const r = ciReadRow(accountId, n); return r && r.battleBrief; }).length; } catch (e){}
+      return sendJson(res, 200, { products, styleGuide: !!(g('voiceGuideText') || g('styleNotes')), samples: { total: smp.total, usable: smp.usable }, website: web, competitors: { named, briefs }, ready: smp.usable >= BRAND_PROMPT_MIN_SAMPLES, minSamples: BRAND_PROMPT_MIN_SAMPLES });
+    }
+    // POST /api/accounts/:id/brand-description/refresh { includeCompetitors?: boolean }: drafts the prompt (nothing is saved until the user keeps it).
+    if (req.method === 'POST' && parts.length === 5 && parts[0] === 'api' && parts[1] === 'accounts' && parts[3] === 'brand-description' && parts[4] === 'refresh'){
+      const accountId = decodeURIComponent(parts[2]);
+      if (!requireAccount(req, res, accountId)) return;
+      const a = db.prepare('SELECT * FROM accounts WHERE accountId = ?').get(accountId);
+      if (!a) return sendJson(res, 404, { error: 'account not found' });
+      const body = await readBody(req).catch(() => ({})) || {};
+      const g = (k) => { const v = aliasVal(a, k); return v == null ? '' : String(v).trim(); };
+      const smp = await brandSamplesForPrompt(accountId, 4);
+      if (smp.usable < BRAND_PROMPT_MIN_SAMPLES) return sendJson(res, 400, { error: 'Add at least ' + BRAND_PROMPT_MIN_SAMPLES + ' sample writings first (' + smp.usable + ' readable on file). The prompt is written to match how your brand actually sounds, and one sample is not enough to show a pattern. Add more under Sample writings, then try again.', needs: 'sampleWritings' });
+      const used = [], blocks = [];
+      const add = (label, text, max) => { const t = String(text || '').trim(); if (t){ used.push(label); blocks.push(`${label.toUpperCase()}:\n${t.slice(0, max || 1200)}`); } };
+      const prods = productsPromptBlock(accountId); if (prods) add('Products', prods, 2200); else add('Products', g('productsServices'), 800);
+      add('Style guide', [g('voiceGuideText'), g('styleNotes')].filter(Boolean).join('\n'), 2200);
+      add('Sample writings', smp.blocks.join('\n\n'), 4800);
       let web = null; try { web = websiteContextRollup(accountId); } catch (e){}
-      if (web) add('What the website says', websiteSnapshotText(web), 1500);
-      const prods = productsPromptBlock(accountId); if (prods) add('Products', prods, 2200); else add('Products and services', g('productsServices'), 800);
-      try { const j = JSON.parse(g('onboardingSurveyJson') || '{}'); const c = j.core || j; add('How the company sells', howYouSellSummary(c), 700); } catch (e){}
-      add('3-year business growth plan', g('corporateGoals'), 1500);
-      add('Brand voice guide', g('voiceGuideText'), 1200);
-      add('Style notes from the style guide', [g('styleNotes'), g('logoUsageNotes')].filter(Boolean).join('\n'), 1200);
-      add('Current description (keep what is still true)', g('assessmentDescription'), 1500);
-      if (parts2.length < 2) return sendJson(res, 400, { error: 'There is not enough on file yet. Add your website under Company, then try again.' });
+      if (web) add('Website understanding', websiteSnapshotText(web), 1500);
+      add('Company', [g('company'), g('industry') && ('Industry: ' + g('industry')), g('audience') && ('Audience: ' + g('audience')), g('wealth') && ('Wealth tier: ' + g('wealth'))].filter(Boolean).join('. '), 500);
+      if (aliasVal(a, 'brandDescriptionApproved') == 1) add('Approved description (keep wording that still holds)', g('assessmentDescription'), 1500);
+      let compBlock = '';
+      if (body.includeCompetitors){
+        try {
+          const names = db.prepare('SELECT competitorName FROM competitor_profiles WHERE accountId = ?').all(accountId).map(r => aliasVal(r, 'competitorName')).filter(Boolean);
+          const bits = [];
+          names.forEach(n => { const r = ciReadRow(accountId, n); if (r && r.battleBrief && r.battleBrief.summary) bits.push(`- ${n}: ${String(r.battleBrief.summary).slice(0, 380)}`); });
+          const gr = db.prepare('SELECT gapsjson FROM competitor_gaps WHERE accountId = ?').get(accountId); let gp = null; try { gp = gr ? JSON.parse(aliasVal(gr, 'gapsjson')) : null; } catch (e){}
+          if (gp && Array.isArray(gp.whiteSpace) && gp.whiteSpace.length) bits.push('Open ground no competitor claims: ' + gp.whiteSpace.slice(0, 3).join(' '));
+          if (bits.length){ used.push('Competitor positioning'); compBlock = `\n\nCOMPETITOR POSITIONING (use only to sharpen what is distinctive about this brand. Never name a competitor in the prompt):\n${bits.join('\n').slice(0, 2400)}`; }
+        } catch (e){}
+      }
       try {
-        const out = await callClaudeForJSON({ model: ANTHROPIC_STANDARD_MODEL, maxTokens: 900, timeoutMs: 60000, toolName: 'brand_description', toolDescription: 'Submit the refreshed brand description.',
-          schema: { type: 'object', properties: { description: { type: 'string', description: 'One to two paragraphs, plain and specific, written the way the company would say it. No claims that are not in the material.' } }, required: ['description'] },
-          content: `Write a fresh brand description for this company in one or two paragraphs. Use only the material below. Where the current description and newer material disagree, prefer the newer material. Match the voice guide if one is given. Do not invent facts, prices or awards.\n\n${parts2.join('\n\n')}\n\nSubmit via the brand_description tool.` });
-        return sendJson(res, 200, { description: String(out.description || '').trim(), used });
+        const out = await callClaudeForJSON({ model: ANTHROPIC_STANDARD_MODEL, maxTokens: 1100, timeoutMs: 60000, toolName: 'brand_description_prompt', toolDescription: 'Submit the brand description prompt.',
+          schema: { type: 'object', properties: {
+            whoWeAre: { type: 'string', description: 'One or two sentences: what the brand is and the promise it makes. Timeless.' },
+            whoWeServe: { type: 'string', description: 'One or two sentences: who the brand speaks to and what they care about.' },
+            whatSetsUsApart: { type: 'string', description: 'One or two sentences: what is genuinely distinctive, drawn from the products, style guide and website.' },
+            howWeSound: { type: 'string', description: 'Two or three sentences describing voice and tone as shown by the sample writings and style guide: sentence length, warmth, vocabulary, what it never sounds like.' },
+            weSay: { type: 'array', items: { type: 'string' }, description: '3 to 5 short phrases or patterns the brand uses, taken from the samples.' },
+            weAvoid: { type: 'array', items: { type: 'string' }, description: '3 to 5 words, claims or styles the brand avoids, from the style guide and what the samples never do.' },
+            guardrails: { type: 'array', items: { type: 'string' }, description: '2 to 4 rules for any copy written from this prompt.' }
+          }, required: ['whoWeAre', 'whoWeServe', 'whatSetsUsApart', 'howWeSound', 'weSay', 'weAvoid', 'guardrails'] },
+          content: `Write the brand description prompt for this company. It is a standing brief that sits at the top of every AI copywriting request for the brand (ads, email, PR, contest entries), so it must still be true a year from now.\n\nRules:\n- Describe identity, audience, what is distinctive and how the brand sounds. Match the voice shown in the sample writings.\n- Leave out anything that goes out of date or is internal: news, releases, dates, record results, prices, discounts, promotions, award counts, itinerary counts, ratings, scores, strengths and weaknesses of the team, and market commentary.\n- Never address the reader, ask for corrections, or describe the material as a first read. This is an instruction to a copywriter, not a report to the client.\n- Use only the material below. Do not invent facts.\n\n${blocks.join('\n\n')}${compBlock}\n\nSubmit via the brand_description_prompt tool.` });
+        const list = (arr) => (Array.isArray(arr) ? arr : []).map(x => String(x || '').trim().replace(/[.;]+$/, '')).filter(Boolean);
+        const rules = list(out.guardrails); if (!rules.some(r => /price|promotion|date/i.test(r))) rules.push('State no prices, dates, promotions, awards or statistics unless they are supplied with the request');
+        const text = [
+          'Who we are: ' + String(out.whoWeAre || '').trim(),
+          'Who we serve: ' + String(out.whoWeServe || '').trim(),
+          'What sets us apart: ' + String(out.whatSetsUsApart || '').trim(),
+          'How we sound: ' + String(out.howWeSound || '').trim(),
+          list(out.weSay).length ? 'We say: ' + list(out.weSay).join('; ') + '.' : '',
+          list(out.weAvoid).length ? 'We avoid: ' + list(out.weAvoid).join('; ') + '.' : '',
+          'Guardrails: ' + rules.join('; ') + '.'
+        ].filter(Boolean).join('\n\n');
+        return sendJson(res, 200, { description: text, used });
       } catch (e){
-        return sendJson(res, 502, { error: 'Could not draft a description right now. Try again in a minute.' });
+        return sendJson(res, 502, { error: 'Could not draft the prompt right now. Try again in a minute.' });
       }
     }
 
@@ -46366,6 +46462,7 @@ Submit your response via the campaign_intake_turn tool.`;
                 stage: { type: ['string', 'null'], enum: ['Awareness', 'Consideration', 'Purchase', 'Loyalty', 'Advocacy', null], description: 'The Lifecycle Stage THIS SPECIFIC LINE serves — e.g. a past-guest reactivation mailing is Loyalty, a new-prospect acquisition channel is Consideration or Awareness. Different lines in the same campaign can and often should have different stages — this is a whole-account media mix, not a single-stage campaign. Use null only if genuinely unclear for this line.' },
                 budget: { type: 'number', description: 'Real dollar amount for this line, in USD. 0 for an owned/no-cost channel the user described as free (e.g. their own email list). Estimate a reasonable amount from the total campaign budget and what the conversation described when no exact number was given, and say how in assumptionNote.' },
                 impressions: { type: ['number', 'null'], description: 'Estimated impressions/reach for this line if inferable (e.g. drop count × list size for direct mail), else null.' },
+                why: { type: ['string', 'null'], description: 'One plain sentence on WHY this channel is in the mix for this campaign (its job at this lifecycle stage, the audience it reaches, and what in the conversation points to it). No jargon, no dollar math.' },
                 assumptionNote: { type: ['string', 'null'], description: 'One short sentence on any estimate made for this line (e.g. "assumed $0.85/piece for direct mail"), or null if the number came straight from the conversation.' },
                 // 2026-09-20, per Todd's direct structural instruction: "All
                 // past customer audience spend should fall into the Loyalty
@@ -46617,7 +46714,7 @@ Submit via the recommendation_from_intake tool.`;
             impressions: lineImpressions,
             status: 'draft',
             stage: lineStage, stageFromAi: true,
-            detailsJson: Object.assign({}, productTag ? { partner: productTag.partner, productGroupFamily: productTag.group, partnerProduct: productTag.product, partnerProductLabel: productTag.productLabel, resultType: productTag.resultType, resultTypeSource: productTag.resultTypeSource, economicsBasis: productTag.economicsBasis } : {}, lineStage === 'Advocacy' ? { explicitStage: 'Advocacy' } : {}, c.assumptionNote ? { assumptionNote: c.assumptionNote } : {}, c.audiencePastCustomers ? { audiencePastCustomers: true } : {}, c.exactFromConversation ? { exactFromConversation: true } : {})
+            detailsJson: Object.assign({}, productTag ? { partner: productTag.partner, productGroupFamily: productTag.group, partnerProduct: productTag.product, partnerProductLabel: productTag.productLabel, resultType: productTag.resultType, resultTypeSource: productTag.resultTypeSource, economicsBasis: productTag.economicsBasis } : {}, lineStage === 'Advocacy' ? { explicitStage: 'Advocacy' } : {}, c.assumptionNote ? { assumptionNote: c.assumptionNote } : {}, c.why ? { why: String(c.why).slice(0, 400) } : {}, c.audiencePastCustomers ? { audiencePastCustomers: true } : {}, c.exactFromConversation ? { exactFromConversation: true } : {})
           });
           savedCount++;
           if (lineStage) stageBudgets[lineStage] = (stageBudgets[lineStage] || 0) + (Number(c.budget) || 0);
@@ -46976,6 +47073,60 @@ Submit via the recommendation_from_intake tool.`;
       const accountId = decodeURIComponent(parts[2]);
       if (!requireAccount(req, res, accountId)) return;
       return sendJson(res, 200, { cpms: learnedCpmsFor(accountId) });
+    }
+
+    // 2026-12-09 GET /api/campaigns/:id/mix-pricing — what each line of the recommended mix is priced at, why it is in the mix,
+    // and what it would cost to deliver the planned impressions at those CPMs (so a changed CPM can be reconciled to the budget).
+    if (req.method === 'GET' && parts.length === 4 && parts[0] === 'api' && parts[1] === 'campaigns' && parts[3] === 'mix-pricing'){
+      const campaignId = decodeURIComponent(parts[2]);
+      const campaign = db.prepare('SELECT * FROM campaigns WHERE id = ?').get(campaignId);
+      if (!campaign) return sendJson(res, 404, { error: 'campaign not found' });
+      if (!requireAccount(req, res, campaign.accountId)) return;
+      return sendJson(res, 200, mixPricingFor(campaign));
+    }
+
+    // POST /api/campaigns/:id/cpm-overrides — the client edited CPMs on the recommended mix. Saved to the ACCOUNT so every
+    // later campaign starts from them. Body: { overrides: { "<channel>": cpm } }.
+    if (req.method === 'POST' && parts.length === 4 && parts[0] === 'api' && parts[1] === 'campaigns' && parts[3] === 'cpm-overrides'){
+      const campaignId = decodeURIComponent(parts[2]);
+      const campaign = db.prepare('SELECT * FROM campaigns WHERE id = ?').get(campaignId);
+      if (!campaign) return sendJson(res, 404, { error: 'campaign not found' });
+      if (!requireAccount(req, res, campaign.accountId)) return;
+      const body = (await readBody(req)) || {};
+      const ov = body.overrides && typeof body.overrides === 'object' ? body.overrides : {};
+      const now = new Date().toISOString(); const saved = [];
+      Object.keys(ov).forEach(ch => {
+        const cpm = Math.round(Number(ov[ch]) * 100) / 100;
+        if (!(cpm > 0 && cpm < 100000) || SERVER_NON_IMPRESSION_CHANNELS.has(ch)) return;
+        const k = learnedCpmsFor(campaign.accountId)[ch];
+        db.prepare('DELETE FROM account_learned_cpm WHERE accountId = ? AND channel = ?').run(campaign.accountId, ch);
+        db.prepare('INSERT INTO account_learned_cpm (accountId, channel, cpm, samples, "lastCampaignId", "updatedAt", isoverride) VALUES (?,?,?,?,?,?,1)').run(campaign.accountId, ch, cpm, k ? k.samples : 1, campaignId, now);
+        saved.push({ channel: ch, cpm });
+      });
+      if (saved.length){
+        try { brainWrite(campaign.accountId, { dashboard: 'Brain Train', action: 'Taught', subject: ('CPMs set on ' + (campaign.name || campaignId) + ': ' + saved.map(t => t.channel + ' $' + t.cpm).join(', ')).slice(0, 120), refId: campaignId, actor: brainLessonActor(req, campaign.accountId).id || null }); } catch (e){}
+      }
+      return sendJson(res, 200, { saved, pricing: mixPricingFor(campaign) });
+    }
+
+    // POST /api/campaigns/:id/apply-mix-budget — the client accepted the reconciled budget: each priced line keeps its planned
+    // impressions at the CPM now in force, and the campaign budget moves by the same amount.
+    if (req.method === 'POST' && parts.length === 4 && parts[0] === 'api' && parts[1] === 'campaigns' && parts[3] === 'apply-mix-budget'){
+      const campaignId = decodeURIComponent(parts[2]);
+      const campaign = db.prepare('SELECT * FROM campaigns WHERE id = ?').get(campaignId);
+      if (!campaign) return sendJson(res, 404, { error: 'campaign not found' });
+      if (!requireAccount(req, res, campaign.accountId)) return;
+      const mp = mixPricingFor(campaign);
+      let delta = 0;
+      mp.lines.forEach(l => {
+        if (!l.impressions || !(l.neededBudget >= 0)) return;
+        delta += l.neededBudget - l.budget;
+        db.prepare('UPDATE channel_planning_details SET budget = ? WHERE id = ?').run(l.neededBudget, l.id);
+      });
+      const before = Number(campaign.budget) || 0;
+      const after = Math.max(0, Math.round(before + delta));
+      db.prepare('UPDATE campaigns SET budget = ? WHERE id = ?').run(after, campaignId);
+      return sendJson(res, 200, { budgetBefore: before, budgetAfter: after, pricing: mixPricingFor(db.prepare('SELECT * FROM campaigns WHERE id = ?').get(campaignId)) });
     }
 
     // POST /api/campaigns/:id/teach-cpm — after the budget is approved, a person chooses which
