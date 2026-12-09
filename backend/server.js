@@ -98,7 +98,7 @@ const path = require('path');
 // any DATABASE_URL question. If a request's logs don't show this exact
 // line, the crash-fix deploy hasn't actually taken effect yet, no matter
 // what the deploy dashboard says.
-console.log('[server.js] BUILD MARKER: 2026-12-08-client-layer-2 (also check GET /api/health -> buildStamp)');
+console.log('[server.js] BUILD MARKER: 2026-12-09-gaps-pdf (also check GET /api/health -> buildStamp)');
 const crypto = require('crypto');
 const fs = require('fs');
 const { spawn } = require('child_process');
@@ -35847,6 +35847,21 @@ function ciBattleDoc(account, row){
     implications: (b.counterMoves || []).map(m => ({ lead: m.move, text: (m.horizon ? (m.horizon === 'near term' ? 'Near term. ' : 'Longer term. ') : '') + m.why })),
     bottomLine: first[0] || '', sources: P.srcUrls };
 }
+function ciGapsDoc(account, gapsRow, names){
+  const g = gapsRow.gaps || {}; const co = account.company || 'the client';
+  const split = (t, fb) => { t = String(t || '').trim(); const m = /^(.{8,80}?[:.])\s+(\S[\s\S]*)$/.exec(t); return m ? { lead: m[1], text: m[2] } : { lead: fb, text: t }; };
+  const sections = [];
+  const add = (heading, arr, fb) => { if (Array.isArray(arr) && arr.length) sections.push({ heading, bullets: arr.map(x => split(x, fb)) }); };
+  add('What the named competitors all say, so it does not differentiate', g.commonGround, 'Shared claim.');
+  add('White space no named competitor is claiming', g.whiteSpace, 'Open ground.');
+  add('Where ' + co + ' is exposed', g.exposed, 'Exposure.');
+  add('Price and promotion across the competitors', g.priceAndPromotion, 'Price signal.');
+  add('Worth watching', g.watch, 'Watch.');
+  return { title: 'Gaps and opportunities across the named competitors', subtitle: 'Prepared for ' + co + (account.industry ? ' in ' + account.industry : '') + '. Competitors read: ' + (names || []).join(', '),
+    executiveSummary: [{ lead: 'The read.', text: g.headline || '' }], sections,
+    implications: (g.actions || []).map(a => split(a, 'Action.')),
+    bottomLine: g.headline || '', sources: [] };
+}
 function ciProfileDoc(account, row){
   const t = row.profile || {}; const P = ciDocParts(row); const co = account.company || 'the client'; const comp = row.competitorName || 'the competitor';
   const one = o => (o && o.text) ? o.text + P.cite(o.sources) : '';
@@ -36772,7 +36787,7 @@ async function handleRequestInner(req, res) {
         const body = await readBody(req) || {};
         const BATTLE_CALLS = {
           'competitor-profile': { m: 'POST', w: true }, 'competitor-battle-brief': { m: 'POST', w: true }, 'competitor-trend': { m: 'POST', w: true }, 'competitor-placements': { m: 'POST', w: true },
-          'competitor-website': { m: 'POST', w: false }, 'competitor-battle-brief-pdf': { m: 'POST', w: false }, 'competitor-profile-pdf': { m: 'POST', w: false },
+          'competitor-website': { m: 'POST', w: false }, 'competitor-battle-brief-pdf': { m: 'POST', w: false }, 'competitor-profile-pdf': { m: 'POST', w: false }, 'competitor-gaps-pdf': { m: 'POST', w: false },
           'competitor-gaps:GET': { m: 'GET', w: false, p: 'competitor-gaps' }, 'competitor-gaps:POST': { m: 'POST', w: true, p: 'competitor-gaps' },
           'competitor-events:GET': { m: 'GET', w: false, p: 'competitor-events' }, 'competitor-events:run': { m: 'POST', w: true, p: 'competitor-events/run' },
           'ai-opportunity:GET': { m: 'GET', w: false, p: 'ai-opportunity' }, 'ai-opportunity:run': { m: 'POST', w: true, p: 'ai-opportunity/run' },
@@ -37358,7 +37373,7 @@ async function handleRequestInner(req, res) {
         dbReachable, dbMs, ...(dbError ? { dbError } : {}),
         queues: { claude: aiQueues.anthropic.snapshot(), openai: aiQueues.openai.snapshot(), xai: aiQueues.xai.snapshot(), gemini: aiQueues.gemini.snapshot(), voice: voiceQueue.snapshot() },
         dbHost: (() => { try { return process.env.DATABASE_URL ? new URL(process.env.DATABASE_URL).hostname : null; } catch (e){ return 'unparseable DATABASE_URL'; } })(),
-        buildStamp: '2026-12-08-client-layer-2', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
+        buildStamp: '2026-12-09-gaps-pdf', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
         interviewWeeklyCap: INTERVIEW_WEEKLY_CAP,
         xaiPrModel: (process.env.XAI_PR_MODEL || '').trim() || null,
         // 2026-09-27 — which vendor integrations this running instance has
@@ -44193,6 +44208,25 @@ Submit your response via the campaign_intake_turn tool.`;
       let pdf; try { pdf = await VLDOCS.renderPdf(ciProfileDoc(account, row), { eyebrow: 'Competitor profile', runningTitle: 'Competitor profile: ' + row.competitorName, updated: row.profileGeneratedAt && !isNaN(new Date(row.profileGeneratedAt)) ? new Date(row.profileGeneratedAt).toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' }) : '', client: account.company || '', notices: CI_DOC_NOTICES() }); } catch (e){ console.log('[docs] profile PDF failed: ' + String(e && e.message || e).slice(0, 160)); return sendJson(res, 500, { error: 'Could not build the PDF.' }); }
       const slug = slugP; docSave(accountId, 'competitor_profile', ciKey(row.competitorName), 'Competitor profile: ' + row.competitorName, `competitor-profile-${slug}.pdf`, pdf, hashP);
       res.writeHead(200, { 'Content-Type': 'application/pdf', 'Content-Disposition': `attachment; filename="competitor-profile-${slug}.pdf"` });
+      return res.end(pdf);
+    }
+    if (req.method === 'POST' && parts.length === 4 && parts[0] === 'api' && parts[1] === 'accounts' && parts[3] === 'competitor-gaps-pdf'){
+      const accountId = decodeURIComponent(parts[2]);
+      if (!requireAccount(req, res, accountId)) return;
+      const account = db.prepare('SELECT * FROM accounts WHERE accountId = ?').get(accountId);
+      if (!account) return sendJson(res, 404, { error: 'account not found' });
+      const r = db.prepare('SELECT gapsjson, genat, basis FROM competitor_gaps WHERE accountId = ?').get(accountId);
+      let g = null; try { g = r ? JSON.parse(aliasVal(r, 'gapsjson')) : null; } catch (e){}
+      if (!g) return sendJson(res, 400, { error: 'Build the across-competitors read first.' });
+      if (!VLDOCS || !VLDOCS.available()) return sendJson(res, 500, { error: 'The document layout is not available on the server right now.' });
+      const names = db.prepare('SELECT competitorName FROM competitor_profiles WHERE accountId = ?').all(accountId).map(x => aliasVal(x, 'competitorName')).filter(Boolean);
+      const gen = aliasVal(r, 'genat');
+      const hashG = docHash({ v: 1, g, c: account.company, n: names });
+      const body = await readBody(req);
+      if (!body.regenerate){ const hit = docFind(accountId, 'competitor_gaps', 'all', hashG); if (hit && hit.buf.length) return docSendPdf(res, hit.buf, 'competitor-gaps.pdf', { 'X-VL-Saved': 'reused' }); }
+      let pdf; try { pdf = await VLDOCS.renderPdf(ciGapsDoc(account, { gaps: g }, names), { eyebrow: 'Competitive gaps and opportunities', runningTitle: 'Gaps and opportunities across competitors', updated: gen && !isNaN(new Date(gen)) ? new Date(gen).toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' }) : '', client: account.company || '', notices: CI_DOC_NOTICES() }); } catch (e){ console.log('[docs] gaps PDF failed: ' + String(e && e.message || e).slice(0, 160)); return sendJson(res, 500, { error: 'Could not build the PDF.' }); }
+      docSave(accountId, 'competitor_gaps', 'all', 'Gaps and opportunities across competitors', 'competitor-gaps.pdf', pdf, hashG);
+      res.writeHead(200, { 'Content-Type': 'application/pdf', 'Content-Disposition': 'attachment; filename="competitor-gaps.pdf"' });
       return res.end(pdf);
     }
     if (req.method === 'POST' && parts.length === 4 && parts[0] === 'api' && parts[1] === 'accounts' && parts[3] === 'industry-trends'){
