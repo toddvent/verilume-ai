@@ -6,7 +6,7 @@
 
 <!-- Primary SEO -->
 <title>Integrated Execution — Verilume</title>
-<meta name="description" content="Silos eliminated. Budgets, the Brief, the marketing calendar and team collaboration in one view.">
+<meta name="description" content="The CMO as conductor. Budgets, the Brief, the marketing calendar and team collaboration in one view.">
 <meta name="keywords" content="customer experience audit, CX audit tool, brand experience assessment, brand health assessment, marketing and CX gap, free brand assessment, CX scorecard, white label CX diagnostic for agencies">
 <link rel="canonical" href="https://www.verilume.ai/execution.html">
 <meta name="robots" content="index, follow">
@@ -15,7 +15,7 @@
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Verilume">
 <meta property="og:title" content="Integrated Execution — Verilume">
-<meta property="og:description" content="Silos eliminated. Budgets, the Brief, the marketing calendar and team collaboration in one view.">
+<meta property="og:description" content="The CMO as conductor. Budgets, the Brief, the marketing calendar and team collaboration in one view.">
 <meta property="og:url" content="https://www.verilume.ai/execution.html">
 <meta property="og:image" content="https://www.verilume.ai/og-image.png">
 <meta property="og:image:width" content="1200">
@@ -139,6 +139,13 @@ footer:not(:has(.footer-inner)) > span{color:rgba(237,234,224,.55)!important;}
 .btn-ghost{border:1.5px solid currentColor!important;padding:15px 26px!important;border-radius:999px!important;display:inline-block;}
 .hero .btn-ghost{border-color:rgba(255,255,255,.5)!important;}
 
+
+/* 2026-12-07: tighter lead sections, no "In your workspace" tag */
+section.s-cond#silos{min-height:0!important;padding:88px 0 56px!important}
+section.s-cond#silos .glow{display:none!important}
+section.s-cond#silos h1,section.s-cond#silos .lede{min-height:0!important}
+section.s-cond#silos .lede{margin-bottom:0!important}
+section.s-cond#silos .tgd3{margin-top:36px}
 </style>
 
 <style id="preview-add">
@@ -855,13 +862,23 @@ footer{padding:64px 0 36px;}
 @media(max-width:520px){.silos{grid-template-columns:1fr}}
 </style>
 
-<section class="s-cond" id="silos" aria-labelledby="ex-h">
+<section class="s-cond" id="silos" aria-labelledby="cond-h">
   <div class="glow" aria-hidden="true"></div>
   <div class="wrap" style="position:relative">
     <p class="kicker">Integrated Execution</p>
-    <h1 id="ex-h">Silos eliminated. <em>One AI Brain, watching it all.</em></h1>
-    <p class="lede">Continuous monitoring brings growth, performance and customer experience management into one view. <b style="color:#fff">Humans decide. AI recommends.</b></p>
-    <p class="ws" style="margin:0"><i>In your workspace</i> <b>Continuous Monitoring</b></p>
+    <h1 id="cond-h">The CMO as <em>conductor,</em> not every light switch.</h1>
+    <p class="lede">A conductor carries current with very little resistance. Your job is the same: direct where the energy goes, and let AI agents handle the switches. <b style="color:#fff">Humans decide. AI recommends.</b> Try it.</p>
+    <div class="tgd3" id="cond">
+      <div class="t1"><div class="tg"><span>Truth · AI finds</span><span class="samplebadge">Sample</span></div>
+        <p>Search converts at 3.1% and has headroom. Streaming reach grew 12% last month with no lift in purchases.</p>
+        <p class="why">Source on file: last month's channel report. Coverage gap: streaming has no post-view tracking.</p></div>
+      <div class="t2"><div class="tg"><span>Guidance · AI recommends</span></div>
+        <p>Move 15% of next month's streaming budget to search and paid social, and read the result against a matched market.</p>
+        <p class="why">Why: the gap is in the conversion step, not in reach. The matched market keeps the read honest.</p></div>
+      <div class="t3"><div class="tg"><span>Illumination · you decide</span></div>
+        <div class="acts"><button class="ok" id="cdOk">Approve the move</button><button id="cdTest">Test it first</button><button id="cdNo">Decline</button></div>
+        <div class="st neutral" id="cdSt" role="status">Waiting on a person.</div></div>
+    </div>
   </div>
 </section>
 
@@ -1138,6 +1155,12 @@ footer{padding:64px 0 36px;}
   'use strict';
   var $=function(s,r){return (r||document).querySelector(s)}, $$=function(s,r){return [].slice.call((r||document).querySelectorAll(s))};
   function esc(s){return String(s).replace(/[&<>"]/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]})}
+  /* conductor */
+  var st=$('#cdSt');
+  function say(t,n){st.textContent=t;st.className='st'+(n?' neutral':'')}
+  $('#cdOk').addEventListener('click',function(){say('Approved by you. The agent moves the budget and logs who decided.')});
+  $('#cdTest').addEventListener('click',function(){say('Good call. The agent sets up a matched market and waits for the read before moving anything.')});
+  $('#cdNo').addEventListener('click',function(){say('Declined. The plan stays as it is, and the agent notes your reason for next time.',true)});
   var nt=$('#navToggle'),nl=$('#navLinks');
   function setOpen(o){nt.classList.toggle('open',o);nt.setAttribute('aria-expanded',o?'true':'false');nl.classList.toggle('open',o);nl.style.maxHeight=o?nl.scrollHeight+'px':'0px'}
   nt.addEventListener('click',function(){setOpen(!nl.classList.contains('open'))});
