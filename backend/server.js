@@ -98,7 +98,7 @@ const path = require('path');
 // any DATABASE_URL question. If a request's logs don't show this exact
 // line, the crash-fix deploy hasn't actually taken effect yet, no matter
 // what the deploy dashboard says.
-console.log('[server.js] BUILD MARKER: 2026-12-09-reco-reliable (also check GET /api/health -> buildStamp)');
+console.log('[server.js] BUILD MARKER: 2026-12-09-visits-context (also check GET /api/health -> buildStamp)');
 const crypto = require('crypto');
 const fs = require('fs');
 const { spawn } = require('child_process');
@@ -15825,7 +15825,7 @@ ${mediaMixLines}
 THIS ACCOUNT'S HISTORICAL CAMPAIGN PERFORMANCE (real actuals from past campaigns, best conversions/$1k first):
 ${performanceLines}
 
-${buildMixMemoryBlock(accountId, campaign)}${buildChannelScorecardBlock(accountId)}${buildGa4SourceBlock(accountId)}`;
+${buildMixMemoryBlock(accountId, campaign)}${buildChannelScorecardBlock(accountId)}${buildWebsiteVisitsBlock(accountId)}${buildGa4SourceBlock(accountId)}`;
   return { promptBlock, hasAccountBudget, hasPerformanceData, hasMediaPlanMix };
 }
 
@@ -24280,6 +24280,21 @@ function buildGa4Scorecard(accountId){
   const keywords = Object.values(kb).map(o => Object.assign(o, { keyRatePct: o.sessions ? r3(o.keyEvents / o.sessions * 100) : null })).sort((a, b) => b.keyEvents - a.keyEvents);
   return { available: src.length > 0 || srch.length > 0, meta, sources, keyEventNames, evBySrc, searchKinds, campaigns, keywords,
     totals: { sessions: Math.round(sources.reduce((t, o) => t + o.sessions, 0)), keyEvents: Math.round(sources.reduce((t, o) => t + o.keyEvents, 0)) } };
+}
+// 2026-12-09 — the uploaded monthly website visit totals and the cost per visit they give. The AI Brain context only listed campaign-level
+// actuals and GA4 source data, so it told clients there were no website visits on file when the account had uploaded them.
+function buildWebsiteVisitsBlock(accountId){
+  try {
+    const m = sotWebUsersMonthly(accountId);
+    const keys = Object.keys(m).filter(k => m[k] > 0).sort();
+    if (!keys.length) return '\nWEBSITE VISITS: no monthly website visit totals are uploaded for this account yet.\n';
+    const last = keys.slice(-12); const total = last.reduce((t, k) => t + m[k], 0);
+    let cpv = null, window = null;
+    try { const b = buildBudgetBenchmarks(accountId, {}); if (b && b.available && b.costPerVisit > 0){ cpv = b.costPerVisit; window = b.window; } } catch (e){}
+    return '\nWEBSITE VISITS (real, uploaded for this account): ' + last.length + ' months on file, ' + last[0] + ' to ' + last[last.length - 1] + ', ' + Math.round(total).toLocaleString('en-US') + ' total, about ' + Math.round(total / last.length).toLocaleString('en-US') + ' a month.'
+      + (cpv ? ' Trailing-12-month paid cost per website visit is $' + cpv.toFixed(2) + (window ? ' (' + window.from + ' to ' + window.to + ')' : '') + '.' : '')
+      + ' Account-level website visit history IS on file: never say the account has no website visit data. Only source-by-source GA4 detail may be missing, and only mention that if it matters.\n';
+  } catch (e){ return ''; }
 }
 function buildGa4SourceBlock(accountId){
   try {
@@ -37514,7 +37529,7 @@ async function handleRequestInner(req, res) {
         dbReachable, dbMs, ...(dbError ? { dbError } : {}),
         queues: { claude: aiQueues.anthropic.snapshot(), openai: aiQueues.openai.snapshot(), xai: aiQueues.xai.snapshot(), gemini: aiQueues.gemini.snapshot(), voice: voiceQueue.snapshot() },
         dbHost: (() => { try { return process.env.DATABASE_URL ? new URL(process.env.DATABASE_URL).hostname : null; } catch (e){ return 'unparseable DATABASE_URL'; } })(),
-        buildStamp: '2026-12-09-reco-reliable', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
+        buildStamp: '2026-12-09-visits-context', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
         interviewWeeklyCap: INTERVIEW_WEEKLY_CAP,
         xaiPrModel: (process.env.XAI_PR_MODEL || '').trim() || null,
         // 2026-09-27 — which vendor integrations this running instance has
