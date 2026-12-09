@@ -98,7 +98,7 @@ const path = require('path');
 // any DATABASE_URL question. If a request's logs don't show this exact
 // line, the crash-fix deploy hasn't actually taken effect yet, no matter
 // what the deploy dashboard says.
-console.log('[server.js] BUILD MARKER: 2026-12-09-cmo-noemail (also check GET /api/health -> buildStamp)');
+console.log('[server.js] BUILD MARKER: 2026-12-09-brain-recommends (also check GET /api/health -> buildStamp)');
 const crypto = require('crypto');
 const fs = require('fs');
 const { spawn } = require('child_process');
@@ -37453,7 +37453,7 @@ async function handleRequestInner(req, res) {
         dbReachable, dbMs, ...(dbError ? { dbError } : {}),
         queues: { claude: aiQueues.anthropic.snapshot(), openai: aiQueues.openai.snapshot(), xai: aiQueues.xai.snapshot(), gemini: aiQueues.gemini.snapshot(), voice: voiceQueue.snapshot() },
         dbHost: (() => { try { return process.env.DATABASE_URL ? new URL(process.env.DATABASE_URL).hostname : null; } catch (e){ return 'unparseable DATABASE_URL'; } })(),
-        buildStamp: '2026-12-09-cmo-noemail', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
+        buildStamp: '2026-12-09-brain-recommends', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
         interviewWeeklyCap: INTERVIEW_WEEKLY_CAP,
         xaiPrModel: (process.env.XAI_PR_MODEL || '').trim() || null,
         // 2026-09-27 — which vendor integrations this running instance has
@@ -42992,7 +42992,7 @@ ${acctContext}`;
       const conversationText = history.map(h => `${h.role === 'assistant' ? 'AI Brain' : 'User'}: ${h.text}`).join('\n');
       const prompt = `You are the AI Brain inside a marketing platform, helping a real marketer start a new campaign by understanding what they want to accomplish — through real conversation, not a form. Ask one focused follow-up at a time; don't interrogate. Once you genuinely understand the goal well enough to be useful (usually 2-4 exchanges), say so and set readyToRecommend to true — don't drag the conversation out past that point.
 ${activeCampaign ? `
-This conversation is happening on the Campaign Objectives screen for a campaign that ALREADY EXISTS — Campaign Creation already captured real details below. NEVER ask the user for anything already listed in "THIS CAMPAIGN'S DETAILS" — that would make you look like you weren't paying attention to what they already told the platform. Instead, open by acknowledging what you already know about this specific campaign in plain language, and use it (plus the account's real budget/media mix context below) to ask about what's genuinely still unknown — audience specifics, channel preferences, timing considerations, anything not already captured.
+This conversation is happening on the Campaign Objectives screen for a campaign that ALREADY EXISTS — Campaign Creation already captured real details below. NEVER ask the user for anything already listed in "THIS CAMPAIGN'S DETAILS" — that would make you look like you weren't paying attention to what they already told the platform. This screen only confirms the objective. Channel and budget recommendations happen on the NEXT step, so do not recommend a channel mix, do not propose channel shares or amounts, and do not ask the user how they want to reach an audience or which channels they prefer or want ruled in or out. Open with one short line on what you already know, then state the objective in your own words (what success looks like, for which audience, by when), using the account's real history below only to say whether the goal looks realistic for the budget and dates on file. Ask a question only if something essential to the objective is missing and cannot be inferred (no goal, no dates, no budget), and then ask exactly one. When the creation details are enough, set readyToRecommend to true in this first reply and tell the user the next step shows the recommended channel budgets, based on the account's history, for them to review and change.
 ${activeCampaignContextBlock}${acctBudgetMixContextBlock}` : ''}
 THIS ACCOUNT'S CORPORATE GOALS (real, on file — weigh these whenever the conversation touches strategy or KPI choice):
 ${(account.corporateGoals || '').trim() || '(none on file for this account yet)'}
