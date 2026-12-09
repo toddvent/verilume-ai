@@ -98,7 +98,7 @@ const path = require('path');
 // any DATABASE_URL question. If a request's logs don't show this exact
 // line, the crash-fix deploy hasn't actually taken effect yet, no matter
 // what the deploy dashboard says.
-console.log('[server.js] BUILD MARKER: 2026-12-09-visits-context (also check GET /api/health -> buildStamp)');
+console.log('[server.js] BUILD MARKER: 2026-12-09-ttb-context (also check GET /api/health -> buildStamp)');
 const crypto = require('crypto');
 const fs = require('fs');
 const { spawn } = require('child_process');
@@ -15825,8 +15825,29 @@ ${mediaMixLines}
 THIS ACCOUNT'S HISTORICAL CAMPAIGN PERFORMANCE (real actuals from past campaigns, best conversions/$1k first):
 ${performanceLines}
 
-${buildMixMemoryBlock(accountId, campaign)}${buildChannelScorecardBlock(accountId)}${buildWebsiteVisitsBlock(accountId)}${buildGa4SourceBlock(accountId)}`;
+${buildMixMemoryBlock(accountId, campaign)}${buildChannelScorecardBlock(accountId)}${buildWebsiteVisitsBlock(accountId)}${buildGa4SourceBlock(accountId)}${buildTrainTheBrainDataBlock(accountId)}`;
   return { promptBlock, hasAccountBudget, hasPerformanceData, hasMediaPlanMix };
+}
+
+// 2026-12-09, per Todd: "The purpose of TTB is to actually train the AI Brain."
+// The campaign AI Brain prompts only read budget, channel scorecard, website
+// visits and GA4 sources. Everything else uploaded in Train the Brain was
+// reaching Ask/voice only. This folds the SAME existing blocks Ask uses into
+// the campaign prompts: the uploaded data sets inventory (website users,
+// engagement, leads, digital performance, annual plan, budget, GA4), the
+// customer transaction file, Search Console, and the forecast model (which is
+// built from warehouse leads/bookings/calls, year results, demand fulfilment,
+// marketable sizes, DM and magazine costs, MMM inputs). No new engine.
+function buildTrainTheBrainDataBlock(accountId){
+  const cap = (t, n) => { t = String(t || ''); return t.length > n ? t.slice(0, n) + ' ...(trimmed)' : t; };
+  const parts = [];
+  const add = (label, fn, n) => { try { const t = fn(); if (t) parts.push(cap(t, n)); } catch (e){ console.warn('[ttb-context] ' + label + ' failed:', e.message); } };
+  add('data sets', () => dqSetsContextBlock(accountId, null), 6000);
+  add('transactions', () => dqContextBlock(accountId, null), 4000);
+  add('search console', () => gscContextBlock(accountId, null), 2500);
+  add('forecast model', () => forecastContextBlock(accountId), 3500);
+  if (!parts.length) return '';
+  return '\n\nTRAIN THE BRAIN UPLOADS (the client\'s own uploaded data. This is real account history: use it, together with the budget and channel history above, when recommending channels and budgets, and never tell the client data is missing when a block below lists it):\n' + parts.join('\n\n');
 }
 
 // 2026-09-20, per Todd's direct question after watching the AI Brain reply
@@ -37529,7 +37550,7 @@ async function handleRequestInner(req, res) {
         dbReachable, dbMs, ...(dbError ? { dbError } : {}),
         queues: { claude: aiQueues.anthropic.snapshot(), openai: aiQueues.openai.snapshot(), xai: aiQueues.xai.snapshot(), gemini: aiQueues.gemini.snapshot(), voice: voiceQueue.snapshot() },
         dbHost: (() => { try { return process.env.DATABASE_URL ? new URL(process.env.DATABASE_URL).hostname : null; } catch (e){ return 'unparseable DATABASE_URL'; } })(),
-        buildStamp: '2026-12-09-visits-context', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
+        buildStamp: '2026-12-09-ttb-context', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
         interviewWeeklyCap: INTERVIEW_WEEKLY_CAP,
         xaiPrModel: (process.env.XAI_PR_MODEL || '').trim() || null,
         // 2026-09-27 — which vendor integrations this running instance has
@@ -43042,8 +43063,11 @@ THIS CAMPAIGN'S DETAILS, ALREADY CAPTURED AT CAMPAIGN CREATION (real — never a
 - Dates: ${activeCampaign.startDate && activeCampaign.endDate ? `${activeCampaign.startDate} to ${activeCampaign.endDate}` : '(not set)'}
 `;
         const { promptBlock: acctContext } = buildAccountBudgetAndPerformanceContextForPrompt(accountId, activeCampaign);
+        let kpiMediaExtra = '';
+        try { kpiMediaExtra += '\n\n' + buildAccountMonthlyKpiContextForPromptCached(accountId).promptBlock; } catch (e){}
+        try { kpiMediaExtra += '\n\n' + buildConnectedMediaContextForPrompt(accountId).promptBlock; } catch (e){}
         acctBudgetMixContextBlock = `
-${acctContext}`;
+${acctContext}${kpiMediaExtra}`;
       }
       // 2026-09-21 fix, per direct report: a cancelled campaign was being
       // offered as a "recommended campaign to replicate" here (fell through
