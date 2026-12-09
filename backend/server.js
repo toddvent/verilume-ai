@@ -8461,6 +8461,18 @@ function campaignPlanAmount(campaignId, campaign){
   if (sum > 0) return Math.round(sum * 100) / 100;
   return Math.round((Number(campaign && campaign.budget) || 0) * 100) / 100;
 }
+// 2026-12-09 — a campaign that runs two or more channels is a multi-channel plan and is approved by the CMO whatever the amount.
+// A campaign with a single channel (the stand-alone path) follows each approver's Spend Authority limit.
+function campaignNeedsCmo(campaignId){
+  try {
+    const set = new Set();
+    db.prepare('SELECT channel, status FROM channel_planning_details WHERE campaignId = ?').all(campaignId).forEach(r => {
+      const st = String(r.status || '').toLowerCase(); if (st === 'cancelled' || st === 'rejected') return;
+      if (r.channel) set.add(String(r.channel).trim().toLowerCase());
+    });
+    return set.size >= 2;
+  } catch (e){ return false; }
+}
 function spendTeam(accountId){
   try { return db.prepare("SELECT id, name, email, level, reportsToId, status, spendauthority, spendunlimited FROM team_members WHERE accountId = ?").all(accountId).filter(m => !m.status || m.status === 'active'); } catch (e){ return []; }
 }
@@ -8486,6 +8498,23 @@ function spendStatusFor(campaign){
   const accountId = campaign.accountId;
   const amount = campaignPlanAmount(campaign.id, campaign);
   if (!spendControlsOn(accountId)) return { required: false, status: 'not_required', amount };
+  const cmoOnly = campaignNeedsCmo(campaign.id);
+  const base = cmoOnly ? { requiresCmo: true, rule: 'Multi-channel campaigns are approved by the CMO.' } : { requiresCmo: false };
+  const r0 = spendStatusCore(campaign, accountId, amount);
+  // an approval given before the campaign became multi-channel only stands if a CMO gave it
+  if (cmoOnly && r0.status === 'approved'){
+    let byCmo = false;
+    try {
+      const rid = aliasVal(campaign, 'spendapprovalid');
+      const rr = rid ? db.prepare('SELECT decidedbyid FROM budget_approval_requests WHERE id = ?').get(rid) : null;
+      const m = rr && rr.decidedbyid ? spendTeam(accountId).find(x => x.id === rr.decidedbyid) : null;
+      byCmo = !!(m && String(m.level || '') === 'CMO');
+    } catch (e){}
+    if (!byCmo) return Object.assign({ required: true, status: 'stale', amount, approvedAmount: r0.approvedAmount }, base);
+  }
+  return Object.assign(r0, base);
+}
+function spendStatusCore(campaign, accountId, amount){
   const approvedAt = aliasVal(campaign, 'spendapprovedat'); const approvedAmt = Number(aliasVal(campaign, 'spendapprovedamount')) || 0;
   const last = spendLatestRequest(campaign.id);
   const sameAmt = last && Math.abs(Number(last.amount) - amount) < 0.005;
@@ -46825,7 +46854,9 @@ Submit via the recommendation_from_intake tool.`;
       const requester = spendMemberFromSession(req, accountId);
       const actor = finActor(req, accountId);
       const team = spendTeam(accountId);
-      const approver = findSpendApprover(team, requester && requester.id, requester ? reportsToOf(requester) : null, amount);
+      const approver = cur.requiresCmo
+        ? (team.filter(m => String(m.level || '') === 'CMO' && m.id !== (requester && requester.id))[0] || null)
+        : findSpendApprover(team, requester && requester.id, requester ? reportsToOf(requester) : null, amount);
       const now = new Date().toISOString();
       db.prepare("UPDATE budget_approval_requests SET status = 'superseded' WHERE campaignid = ? AND status IN ('pending','needs_approver')").run(campaignId);
       const id = generateId('BAR');
@@ -46867,6 +46898,10 @@ Submit via the recommendation_from_intake tool.`;
         db.prepare("UPDATE budget_approval_requests SET status = 'superseded' WHERE id = ?").run(reqId);
         finLog(accountId, campaignId, 'spend_approval_superseded', actor, { requestId: reqId, requestedAmount: Number(reqRow.amount), currentAmount: now });
         return sendJson(res, 409, { error: 'The budget changed from $' + Number(reqRow.amount).toLocaleString('en-US') + ' to $' + now.toLocaleString('en-US') + '. Request approval again.' });
+      }
+      if (decision === 'yes' && campaignNeedsCmo(campaignId) && String(me.level || '') !== 'CMO'){
+        finLog(accountId, campaignId, 'spend_approval_denied_authority', actor, { requestId: reqId, amount: now, reason: 'multi-channel campaign needs the CMO' });
+        return sendJson(res, 403, { error: 'This campaign runs more than one channel, so the CMO has to approve it.' });
       }
       if (decision === 'yes' && memberSpendAuthority(me) < now){
         finLog(accountId, campaignId, 'spend_approval_denied_authority', actor, { requestId: reqId, amount: now, authority: memberSpendAuthority(me) });
