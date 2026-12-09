@@ -98,7 +98,7 @@ const path = require('path');
 // any DATABASE_URL question. If a request's logs don't show this exact
 // line, the crash-fix deploy hasn't actually taken effect yet, no matter
 // what the deploy dashboard says.
-console.log('[server.js] BUILD MARKER: 2026-12-09-funnel-chain (also check GET /api/health -> buildStamp)');
+console.log('[server.js] BUILD MARKER: 2026-12-09-reco-deadline (also check GET /api/health -> buildStamp)');
 const crypto = require('crypto');
 const fs = require('fs');
 const { spawn } = require('child_process');
@@ -37550,7 +37550,7 @@ async function handleRequestInner(req, res) {
         dbReachable, dbMs, ...(dbError ? { dbError } : {}),
         queues: { claude: aiQueues.anthropic.snapshot(), openai: aiQueues.openai.snapshot(), xai: aiQueues.xai.snapshot(), gemini: aiQueues.gemini.snapshot(), voice: voiceQueue.snapshot() },
         dbHost: (() => { try { return process.env.DATABASE_URL ? new URL(process.env.DATABASE_URL).hostname : null; } catch (e){ return 'unparseable DATABASE_URL'; } })(),
-        buildStamp: '2026-12-09-funnel-chain', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
+        buildStamp: '2026-12-09-reco-deadline', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
         interviewWeeklyCap: INTERVIEW_WEEKLY_CAP,
         xaiPrModel: (process.env.XAI_PR_MODEL || '').trim() || null,
         // 2026-09-27 — which vendor integrations this running instance has
@@ -46650,13 +46650,19 @@ NEVER include Brand Search or Remarketing as channels: they are not part of the 
 Submit via the recommendation_from_intake tool.`;
       let parsed = null;
       if (skipAi) genFallback = skipAi;
+      // Hard 58s budget for the whole AI step so the screen can never sit on "Building" while a slow model call runs
+      // past the proxy timeout: attempt 1 on the reasoning model (<=38s), attempt 2 on the faster standard model with
+      // whatever time is left, then the deterministic history-based plan.
+      const recoDeadline = Date.now() + 58000;
       for (let attempt = 1; attempt <= 2 && !parsed && !skipAi; attempt++){
+        const left = recoDeadline - Date.now();
+        if (left < 8000) break;
         genAttempts = attempt;
         try {
           parsed = await callClaudeForJSON({
-            model: MODEL_REASONING, maxTokens: 1500, content: prompt,
+            model: attempt === 1 ? MODEL_REASONING : MODEL_STANDARD, maxTokens: 1500, content: prompt,
             toolName: 'recommendation_from_intake', toolDescription: 'Submit the extracted channel/budget recommendation for this campaign.',
-            schema: RECO_GENERATION_SCHEMA, timeoutMs: 45000
+            schema: RECO_GENERATION_SCHEMA, timeoutMs: attempt === 1 ? Math.min(38000, left) : Math.min(25000, left)
           });
         } catch (e){
           console.warn('[POST /api/campaigns/:id/generate-recommendation-from-intake] AI extraction failed (attempt ' + attempt + '):', e.message);
