@@ -82576,11 +82576,15 @@ async function ciBuildBattle(i){
 function ciResearchBlockHtml(c, i){
   const p = ciProfileFor(c.name); const e = escapeHtml;
   const noProv = state.ciProviders && !state.ciProviders.length;
-  return `<div style="margin:10px 0;padding:10px;border:1px solid var(--border,#ddd);border-radius:6px;">
-    <div class="hint" style="margin-bottom:6px;"><strong>Sourced research</strong>: profile this competitor from its own public materials, then compare it with your account.</div>
-    <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;">
-      <input type="text" id="ctCiSite${i}" style="flex:1;min-width:200px;" value="${e(c.websiteUrl || '')}" placeholder="Website (optional, found automatically if blank)" oninput="state.positioning.competitors[${i}].websiteUrl=this.value">
-      <button type="button" class="btn-ghost" onclick="ciResearchCompetitor(${i})">${p && p.profile ? 'Refresh sources and profile' : 'Research sources and build profile'} →</button>
+  return `<div class="dash-tile" style="margin:12px 0;padding:16px 18px;">
+    <div style="font-size:0.7813rem;font-weight:700;letter-spacing:0.08em;text-transform:uppercase;color:var(--ink-3,#5B5647);margin-bottom:4px;">Sourced research</div>
+    <div class="hint" style="margin-bottom:12px;">Profile this competitor from its own public materials, then compare it with your account.</div>
+    <div class="field" style="margin-bottom:12px;max-width:none;">
+      <label for="ctCiSite${i}">Website (optional)</label>
+      <input type="text" id="ctCiSite${i}" style="width:100%;" value="${e(c.websiteUrl || '')}" placeholder="https://www.competitor.com (found automatically if blank)" oninput="state.positioning.competitors[${i}].websiteUrl=this.value">
+    </div>
+    <div class="btn-row" style="gap:10px;flex-wrap:wrap;">
+      <button type="button" class="btn-primary" onclick="ciResearchCompetitor(${i})">${p && p.profile ? 'Refresh sources and profile' : 'Research sources and build profile'} →</button>
       ${p && p.profile ? `<button type="button" class="btn-ghost" onclick="ciBuildBattle(${i})">${p.battleBrief ? 'Rewrite Battle Brief' : 'Generate Battle Brief'} →</button>` : ''}
     </div>
     ${noProv ? `<div class="hint" style="margin-top:6px;">No web-search connection is set up, so recent news and media mix will come only from the pages and filings that can be read.</div>` : ''}
