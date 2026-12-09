@@ -46977,6 +46977,23 @@ Submit via the recommendation_from_intake tool.`;
       const actorName = typeof body.actorName === 'string' ? body.actorName : '';
       const now = new Date().toISOString();
       db.prepare('UPDATE campaigns SET budgetApprovedAt = ?, budgetApprovedBy = ? WHERE id = ?').run(now, actorName, campaignId);
+      // 2026-12-09 — approving the mix saves any CPM the client changed (a line's actual budget / impressions differs from the
+      // starting CPM by more than 2%) to the account, so later campaigns start from it.
+      try {
+        const agg = {};
+        db.prepare('SELECT channel, budget, impressions, status FROM channel_planning_details WHERE campaignId = ?').all(campaignId).forEach(l => {
+          const st = String(l.status || '').toLowerCase(); const b = Number(l.budget) || 0, im = Number(l.impressions) || 0;
+          if (st === 'cancelled' || st === 'rejected' || SERVER_NON_IMPRESSION_CHANNELS.has(l.channel) || b <= 0 || im <= 0) return;
+          (agg[l.channel] = agg[l.channel] || { b: 0, im: 0 }); agg[l.channel].b += b; agg[l.channel].im += im;
+        });
+        Object.keys(agg).forEach(ch => {
+          const cpm = Math.round(agg[ch].b / agg[ch].im * 1000 * 100) / 100; const start = resolveChannelCpm(campaign.accountId, ch, true).cpm;
+          if (!(cpm > 0) || Math.abs(cpm - start) / start <= 0.02) return;
+          const k = learnedCpmsFor(campaign.accountId)[ch];
+          db.prepare('DELETE FROM account_learned_cpm WHERE accountId = ? AND channel = ?').run(campaign.accountId, ch);
+          db.prepare('INSERT INTO account_learned_cpm (accountId, channel, cpm, samples, "lastCampaignId", "updatedAt", isoverride) VALUES (?,?,?,?,?,?,1)').run(campaign.accountId, ch, cpm, k ? k.samples : 1, campaignId, now);
+        });
+      } catch (e){ console.warn('approve: CPM save skipped:', e.message); }
       finLog(campaign.accountId, campaignId, 'plan_signed_off', finActor(req, campaign.accountId), { name: actorName });
       return sendJson(res, 200, { budgetApprovedAt: now, budgetApprovedBy: actorName });
     }
@@ -47155,6 +47172,7 @@ Submit via the recommendation_from_intake tool.`;
         const cpm = Math.round((agg[ch].b / agg[ch].im) * 1000 * 100) / 100;
         if (!(cpm > 0 && isFinite(cpm))) return;
         const k = known[ch];
+        if (k && k.override) return; // a CPM the client set on approval is not averaged away by the Teach step
         const samples = k ? k.samples + 1 : 1;
         const blended = k ? Math.round(((k.cpm * k.samples + cpm) / samples) * 100) / 100 : cpm;
         db.prepare('DELETE FROM account_learned_cpm WHERE accountId = ? AND channel = ?').run(campaign.accountId, ch);
