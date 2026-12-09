@@ -46512,8 +46512,9 @@ Submit your response via the campaign_intake_turn tool.`;
         const notes = campaign.activityNotesJson ? JSON.parse(campaign.activityNotesJson) : null;
         intake = (notes && Array.isArray(notes.objectivesIntake)) ? notes.objectivesIntake : [];
       } catch (e){ intake = []; }
-      if (!intake.length) return sendJson(res, 200, { generated: false, reason: 'no Objectives conversation saved for this campaign yet' });
-      if (!process.env.ANTHROPIC_API_KEY) return sendJson(res, 200, { generated: false, reason: 'AI Brain not configured' });
+      let skipAi = null;
+      if (!intake.length) skipAi = 'no Objectives conversation was saved for this campaign';
+      else if (!process.env.ANTHROPIC_API_KEY) skipAi = 'AI Brain is not configured';
       const transcript = intake.map(m => `${m.role === 'user' ? 'User' : 'AI Brain'}: ${m.text}`).join('\n');
       // Union of the Recommendation screen's own Add/Edit Channel dropdown
       // list (CHANNEL_OPTIONS, portal.html) plus 'Internal Email' — the
@@ -46609,7 +46610,8 @@ NEVER include Brand Search or Remarketing as channels: they are not part of the 
 
 Submit via the recommendation_from_intake tool.`;
       let parsed = null;
-      for (let attempt = 1; attempt <= 2 && !parsed; attempt++){
+      if (skipAi) genFallback = skipAi;
+      for (let attempt = 1; attempt <= 2 && !parsed && !skipAi; attempt++){
         genAttempts = attempt;
         try {
           parsed = await callClaudeForJSON({
@@ -46859,6 +46861,19 @@ Submit via the recommendation_from_intake tool.`;
       try { const rc = capRemarketingForCampaign(campaignId); if (rc.capped) console.log('[remarketing cap]', campaignId, JSON.stringify(rc.lines)); } catch (e){ console.warn('remarketing cap skipped', e && e.message); }
       try { applyLoopStageRules(campaign.accountId, { apply: true, campaignId }); } catch (e){ console.warn('loop-stage rules after intake failed', e && e.message); }
       syncCampaignProductCreativeGroupsFromChannelPlanning(campaignId);
+      if (savedCount === 0){
+        // the AI's lines were all filtered or skipped: build the history-based plan so the client never lands on an empty step
+        try {
+          genFallback = genFallback || 'the AI lines were all filtered out';
+          deterministicRecoChannels(campaign, RECO_GENERATION_CHANNELS).forEach(c => {
+            try {
+              insertChannelPlanningRow({ campaignId, channel: c.channel, budget: c.budget, impressions: estimateImpressionsFromBudget(c.channel, c.budget, campaign.accountId), status: 'draft', stage: null, detailsJson: { why: c.why, assumptionNote: c.assumptionNote } });
+              savedCount++;
+            } catch (e){ console.warn('fallback line save failed', c.channel, e && e.message); }
+          });
+          if (savedCount > 0) db.prepare('UPDATE campaigns SET recommendationDataConfidenceNote = ? WHERE id = ?').run('The AI Brain\'s lines could not be used this time (' + genFallback + '), so this plan was built from your account history and best practice. Review and change anything.', campaignId);
+        } catch (e){ console.warn('deterministic safety net failed', e && e.message); }
+      }
       logRecoGeneration(campaign, { outcome: savedCount > 0 ? (genFallback ? 'fallback' : 'ai') : 'empty', reason: genFallback || (savedCount > 0 ? '' : 'nothing saved after filters'), attempts: genAttempts, ms: Date.now() - genStart, savedCount });
       return sendJson(res, 200, { generated: savedCount > 0, fallback: genFallback, savedCount, excludedAudiencesRemoved: exclusionRemoved, skippedExistingChannels: skippedExisting, skippedInactiveProducts, stageApplied: stage, stagesUsed: Object.keys(stageBudgets), audienceApplied: audienceSegments.length ? audienceSegments : null });
     }
