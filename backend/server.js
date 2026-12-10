@@ -98,7 +98,7 @@ const path = require('path');
 // any DATABASE_URL question. If a request's logs don't show this exact
 // line, the crash-fix deploy hasn't actually taken effect yet, no matter
 // what the deploy dashboard says.
-console.log('[server.js] BUILD MARKER: 2026-12-09-reco-deadline (also check GET /api/health -> buildStamp)');
+console.log('[server.js] BUILD MARKER: 2026-12-10-one-engine (also check GET /api/health -> buildStamp)');
 const crypto = require('crypto');
 const fs = require('fs');
 const { spawn } = require('child_process');
@@ -8665,13 +8665,91 @@ createTableIfNeeded(`
 function logRecoGeneration(campaign, o){
   try { db.prepare('INSERT INTO reco_generation_log (id, accountId, campaignId, outcome, reason, attempts, ms, savedCount, "createdAt") VALUES (?,?,?,?,?,?,?,?,?)').run(generateId('RGL'), campaign.accountId, campaign.id, o.outcome, String(o.reason || '').slice(0, 300), o.attempts || 1, o.ms || 0, o.savedCount == null ? null : o.savedCount, new Date().toISOString()); } catch (e){ console.warn('reco log skipped:', e.message); }
 }
+// ---- ONE RECOMMENDATION ENGINE (2026-12-10, per Todd) ----
+// Inputs: marketing loop stage, audiences selected, primary KPI, budget and dates, and the account's AVAILABLE DATABASE COUNTS
+// (Train the Brain marketable sizes). Nothing a human selected or saved before the review is used. Direct mail is a physical
+// list: it can only run to the audiences selected, and only up to list size x drops x cost per piece.
+const RECO_DM_AUDIENCE_KEYS = {
+  'Direct Mail — Prospects': { label: 'Prospects', keys: ['prospects'], segs: ['Prospects'] },
+  'Direct Mail — Inquiries': { label: 'Hand-Raisers / inquiries', keys: ['handRaisers'], segs: ['Hand-Raisers'] },
+  'Direct Mail — Past Guests': { label: 'Past and Future Customers', keys: ['pastCustomers', 'futureCustomers'], segs: ['Past Customers', 'Future Customers'] }
+};
+function recoSelectedSegments(campaign){
+  return String(campaign.segment || '').split(',').map(x => x.trim()).filter(Boolean);
+}
+function recoMaxDrops(campaign){
+  const a = Date.parse(campaign.startDate), b = Date.parse(campaign.endDate);
+  const days = (isFinite(a) && isFinite(b) && b > a) ? (b - a) / 86400000 : 0;
+  return days >= 84 ? 3 : 2; // default planning rule: two drops inside a ~10 week window, three on a longer one
+}
+function recoDmCapacity(campaign){
+  const out = {}; const segs = recoSelectedSegments(campaign); const drops = recoMaxDrops(campaign);
+  let sizes = {}; let anySize = false;
+  try { db.prepare('SELECT generationKey, dmMarketable FROM account_marketable_sizes WHERE accountId = ?').all(campaign.accountId).forEach(r => { const k = aliasVal(r, 'generationKey'); const v = Number(aliasVal(r, 'dmMarketable')); if (k && isFinite(v) && v > 0){ sizes[k] = v; anySize = true; } }); } catch (e){}
+  let cpp = {};
+  try { db.prepare('SELECT channel, costPerPiece FROM account_dm_cost_per_piece WHERE accountId = ?').all(campaign.accountId).forEach(r => { const v = Number(aliasVal(r, 'costPerPiece')); if (v > 0) cpp[r.channel] = v; }); } catch (e){}
+  Object.keys(RECO_DM_AUDIENCE_KEYS).forEach(ch => {
+    const m = RECO_DM_AUDIENCE_KEYS[ch];
+    const selected = !segs.length || m.segs.some(sg => segs.includes(sg));
+    const list = m.keys.reduce((t, k) => t + (sizes[k] || 0), 0);
+    const cost = cpp[ch] || (resolveChannelCpm(campaign.accountId, ch).cpm / 1000);
+    const known = anySize; // when no list counts exist at all, quantity cannot be checked (flagged, not blocked)
+    const eligible = selected && (!known || list > 0);
+    out[ch] = { channel: ch, audience: m.label, selected, list, known, drops, costPerPiece: cost, costSource: cpp[ch] ? 'account cost per piece' : 'platform default cost per piece',
+      maxSpend: (known && list > 0) ? Math.round(list * drops * cost) : null, eligible,
+      reason: !selected ? 'the ' + m.label + ' audience is not selected for this campaign' : (known && list <= 0 ? 'no marketable ' + m.label + ' direct mail count is on file in Train the Brain' : '') };
+  });
+  return out;
+}
+function recoCapacityPromptBlock(campaign){
+  const cap = recoDmCapacity(campaign); const segs = recoSelectedSegments(campaign);
+  const L = ['ENGINE INPUTS AND HARD LIMITS (the plan is rejected and corrected in code if it breaks these):',
+    '- Marketing loop stage: ' + (campaign.stage || '(not set; choose per line)') + '. Audiences selected: ' + (segs.join(', ') || '(none set; choose from the conversation)') + '. Primary KPI: ' + (campaign.primaryKpi || '(not set)') + '. Budget $' + (Number(campaign.budget) || 0).toLocaleString('en-US') + '.',
+    '- DIRECT MAIL runs only to a real list. ' + Object.values(cap).map(c => c.channel + ': ' + (c.eligible ? (c.known && c.list > 0 ? c.list.toLocaleString('en-US') + ' marketable ' + c.audience + ' contacts, ' + c.drops + ' drops at most, $' + c.costPerPiece.toFixed(2) + ' per piece (' + c.costSource + '), so no more than $' + (c.maxSpend || 0).toLocaleString('en-US') + ' and ' + (c.list * c.drops).toLocaleString('en-US') + ' pieces' : 'list size not on file, quantity unverified') : 'NOT ALLOWED, ' + c.reason)).join(' | ') + '.',
+    '- Mailing the same names more often than the drops above, or mailing an audience that is not selected, is never allowed. If a mail line would exceed its limit, put the rest of the dollars into other channels.',
+    '- Every line needs a "why" that ties the channel to the loop stage, the audience it reaches, and the primary KPI. When a line is direct mail and the KPI is a digital KPI such as website visits, the why must say what makes mail the better buy than targeted CTV/video or display for that KPI using this account\'s own history; if the history cannot support that, choose digital instead.'];
+  return L.join('\n');
+}
+// Enforce the limits in code, whatever the model returned, then fit the plan to the budget.
+function recoEnforceEngine(campaign, channels, totalBudget){
+  const cap = recoDmCapacity(campaign); const notes = [];
+  let list = channels.filter(c => c && c.channel).map(c => Object.assign({}, c));
+  list = list.filter(c => { const k = cap[c.channel]; if (k && !k.eligible){ notes.push(c.channel + ' removed: ' + k.reason + '.'); return false; } return true; });
+  const fixedCap = {};
+  list.forEach(c => { const k = cap[c.channel]; if (k && k.maxSpend != null){ fixedCap[c.channel] = k.maxSpend; if ((Number(c.budget) || 0) > k.maxSpend){ notes.push(c.channel + ' reduced from $' + Math.round(Number(c.budget) || 0).toLocaleString('en-US') + ' to $' + k.maxSpend.toLocaleString('en-US') + ' (' + k.list.toLocaleString('en-US') + ' marketable contacts x ' + k.drops + ' drops x $' + k.costPerPiece.toFixed(2) + ' per piece).'); c.budget = k.maxSpend; } } });
+  if (totalBudget > 0 && list.length){
+    for (let guard = 0; guard < 6; guard++){
+      const sum = list.reduce((t, c) => t + (Number(c.budget) || 0), 0); const diff = totalBudget - sum;
+      if (Math.abs(diff) < 1) break;
+      const flex = list.filter(c => diff < 0 ? (Number(c.budget) || 0) > 0 : (fixedCap[c.channel] == null || (Number(c.budget) || 0) < fixedCap[c.channel]));
+      if (!flex.length) break;
+      const base = flex.reduce((t, c) => t + (Number(c.budget) || 0), 0) || flex.length;
+      flex.forEach(c => { const share = ((Number(c.budget) || 0) || 1) / base; let nb = Math.max(0, (Number(c.budget) || 0) + diff * share); if (fixedCap[c.channel] != null) nb = Math.min(nb, fixedCap[c.channel]); c.budget = nb; });
+    }
+    list.forEach(c => { c.budget = Math.round(Number(c.budget) || 0); });
+    const rem = totalBudget - list.reduce((t, c) => t + c.budget, 0);
+    if (rem !== 0){ const f = list.filter(c => fixedCap[c.channel] == null || c.budget + rem <= fixedCap[c.channel]).sort((a, b) => b.budget - a.budget)[0]; if (f) f.budget += rem; }
+  }
+  list.forEach(c => {
+    const k = cap[c.channel];
+    if (k && c.budget > 0){
+      const pieces = Math.round(c.budget / k.costPerPiece); c.impressions = pieces;
+      const lim = k.known && k.list > 0 ? pieces.toLocaleString('en-US') + ' pieces to a ' + k.list.toLocaleString('en-US') + ' marketable ' + k.audience + ' list (' + (pieces / k.list).toFixed(1) + ' mailings of the whole list, limit ' + k.drops + ') at $' + k.costPerPiece.toFixed(2) + ' per piece (' + k.costSource + ').' : pieces.toLocaleString('en-US') + ' pieces at $' + k.costPerPiece.toFixed(2) + ' per piece; no list count is on file, so the quantity is unverified.';
+      c.assumptionNote = lim;
+    }
+    if (!c.why) c.why = 'Part of the recommended mix for a ' + (campaign.stage || 'campaign') + ' campaign aimed at ' + (recoSelectedSegments(campaign).join(', ') || 'the selected audience') + ' with ' + (campaign.primaryKpi || 'the primary KPI') + ' as the goal.';
+  });
+  return { channels: list, notes };
+}
+
 // Channels and rough shares from this account's own trailing-12-month paid spend, blended with the stage's best-practice weights,
 // kept to lines big enough to fund at the campaign budget. Never empty: with no history it is best practice alone.
 function deterministicRecoChannels(campaign, allowed){
   const budget = Number(campaign.budget) || 0;
   const stage = ['Awareness', 'Consideration', 'Purchase', 'Loyalty', 'Advocacy'].includes(campaign.stage) ? campaign.stage : 'Awareness';
   const NAME = { 'Paid Search (total)': 'Non-Brand Search', 'Paid Search': 'Non-Brand Search', 'Search': 'Non-Brand Search' };
-  const ok = new Set(allowed);
+  const dmCap = recoDmCapacity(campaign);
+  const ok = new Set(Array.from(allowed).filter(ch => !(dmCap[ch] && !dmCap[ch].eligible)));
   const hist = {}; let hTotal = 0;
   try {
     db.prepare("SELECT channel, SUM(spend) AS sp FROM account_digital_performance WHERE accountId = ? AND grain = 'overview' GROUP BY channel").all(campaign.accountId).forEach(r => {
@@ -8684,6 +8762,8 @@ function deterministicRecoChannels(campaign, allowed){
   Object.keys(table).forEach(ch => { if (ok.has(ch)){ bp[ch] = table[ch]; bTotal += table[ch]; } });
   const w = {}; const names = new Set([...Object.keys(hist), ...Object.keys(bp)]);
   names.forEach(ch => { w[ch] = (hTotal ? 0.6 * ((hist[ch] || 0) / hTotal) : 0) + (bTotal ? (hTotal ? 0.4 : 1) * ((bp[ch] || 0) / bTotal) : 0); });
+  // KPI fit: a digital KPI (website visits, clicks) is bought mainly by measurable digital channels, so offline and mail lines carry half weight unless the account's own history says otherwise.
+  if (/visit|click|traffic/i.test(String(campaign.primaryKpi || ''))){ const OFFLINE = new Set(['Linear TV', 'Magazines', 'Newspapers', 'Radio', 'Out-of-Home', 'Direct Mail \u2014 Prospects', 'Direct Mail \u2014 Inquiries', 'Direct Mail \u2014 Past Guests']); names.forEach(ch => { if (OFFLINE.has(ch) && !(hist[ch] > 0)) w[ch] *= 0.5; }); }
   let list = Object.keys(w).sort((a, b) => w[b] - w[a]).slice(0, 5);
   // smallest line each channel can sensibly run at (same spirit as the rate-card minimums); the weakest line is dropped until all fit
   const MIN_LINE = { 'Linear TV': 25000, 'OTV': 10000, 'CTV': 10000, 'Magazines': 5000, 'Newspapers': 5000, 'Radio': 5000, 'Out-of-Home': 5000, 'Direct Mail — Prospects': 5000, 'Direct Mail — Past Guests': 3000, 'Direct Mail — Inquiries': 3000, 'Field / ABM': 5000 };
@@ -37550,7 +37630,7 @@ async function handleRequestInner(req, res) {
         dbReachable, dbMs, ...(dbError ? { dbError } : {}),
         queues: { claude: aiQueues.anthropic.snapshot(), openai: aiQueues.openai.snapshot(), xai: aiQueues.xai.snapshot(), gemini: aiQueues.gemini.snapshot(), voice: voiceQueue.snapshot() },
         dbHost: (() => { try { return process.env.DATABASE_URL ? new URL(process.env.DATABASE_URL).hostname : null; } catch (e){ return 'unparseable DATABASE_URL'; } })(),
-        buildStamp: '2026-12-09-reco-deadline', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
+        buildStamp: '2026-12-10-one-engine', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
         interviewWeeklyCap: INTERVIEW_WEEKLY_CAP,
         xaiPrModel: (process.env.XAI_PR_MODEL || '').trim() || null,
         // 2026-09-27 — which vendor integrations this running instance has
@@ -46635,6 +46715,8 @@ ${formatCampaignDatesForPrompt(campaign)}
 
 ${acctContextBlock}
 
+${recoCapacityPromptBlock(campaign)}
+
 FULL OBJECTIVES CONVERSATION:
 ${transcript}
 
@@ -46736,7 +46818,16 @@ Submit via the recommendation_from_intake tool.`;
       // about what data the model had, not whether the save succeeded. Any
       // budget corrections made just above are folded in here too, so it's
       // visible to whoever reviews this recommendation, not a silent fix.
+      // ONE ENGINE: enforce audience, list-size, drop and budget limits in code, whatever the model (or the history fallback) returned.
+      let engineNotes = [];
+      try {
+        channels = channels.filter(c => !['brand search', 'remarketing', 'internal email'].includes(String(c && c.channel || '').trim().toLowerCase()));
+        let liveNow = 0; try { db.prepare("SELECT budget, status FROM channel_planning_details WHERE campaignId = ?").all(campaignId).forEach(r => { const st = String(r.status || '').toLowerCase(); if (st !== 'cancelled' && st !== 'rejected') liveNow += Number(r.budget) || 0; }); } catch (e){}
+        const eng = recoEnforceEngine(campaign, channels, Math.max(0, (Number(campaign.budget) || 0) - liveNow));
+        channels = eng.channels; engineNotes = eng.notes;
+      } catch (e){ console.warn('[reco engine] enforcement skipped:', e && e.message); }
       const dataConfidenceParts = [];
+      if (engineNotes.length) dataConfidenceParts.push('Limits applied by the recommendation engine: ' + engineNotes.join(' '));
       if (typeof parsed.dataConfidenceNote === 'string' && parsed.dataConfidenceNote.trim()) dataConfidenceParts.push(parsed.dataConfidenceNote.trim());
       if (budgetCorrectionNotes.length) dataConfidenceParts.push(`Corrected against your own stated numbers: ${budgetCorrectionNotes.join(' ')}`);
       try {
@@ -46910,7 +47001,7 @@ Submit via the recommendation_from_intake tool.`;
         // the AI's lines were all filtered or skipped: build the history-based plan so the client never lands on an empty step
         try {
           genFallback = genFallback || 'the AI lines were all filtered out';
-          deterministicRecoChannels(campaign, RECO_GENERATION_CHANNELS).forEach(c => {
+          recoEnforceEngine(campaign, deterministicRecoChannels(campaign, RECO_GENERATION_CHANNELS), Number(campaign.budget) || 0).channels.forEach(c => {
             try {
               insertChannelPlanningRow({ campaignId, channel: c.channel, budget: c.budget, impressions: estimateImpressionsFromBudget(c.channel, c.budget, campaign.accountId), status: 'draft', stage: null, detailsJson: { why: c.why, assumptionNote: c.assumptionNote } });
               savedCount++;
