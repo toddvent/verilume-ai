@@ -1944,6 +1944,7 @@ ensureColumn('accounts', 'corporateGoals', 'TEXT');
 // for partners tied to specific channels (a partner with no entry is offered on every channel).
 ensureColumn('accounts', 'partners', 'TEXT');
 ensureColumn('accounts', 'partnerChannelsJson', 'TEXT');
+ensureColumn('accounts', 'partnerTypesJson', 'TEXT');
 ensureColumn('accounts', 'billingJson', 'TEXT'); // Company Profile > Billing & invoicing (one JSON object; see BILLING_FIELDS)
 
 // Added 2026-07-23 (round 32) — Search Everywhere (SEO/AEO/GEO) keyword
@@ -25084,6 +25085,7 @@ function buildTrainTheBrain(accountId){
       { label: 'Prior-year results', done: rowsOf('account_year_results') > 0, rows: rowsOf('account_year_results'), gain: 'Last year\'s spend and results the plan is compared with.', step: 'yearResults' },
       { label: 'Active channels', done: (() => { try { const a = db.prepare('SELECT activeChannels FROM accounts WHERE accountId = ?').get(accountId); return !!(a && a.activeChannels && String(a.activeChannels).trim()); } catch (e) { return false; } })(), gain: 'Switch on the channels, and the ad products inside them, that you actually buy. Only those are offered on Campaign Creation and recommended on the Media Plan.', step: 'activeChannels' },
       { label: 'Non-working media', done: (() => { try { return db.prepare('SELECT nonWorkingMediaJson FROM media_plans WHERE accountId = ?').all(accountId).some(r => { try { const j = JSON.parse(r.nonWorkingMediaJson || '[]'); return Array.isArray(j) && j.length > 0; } catch (e) { return false; } }); } catch (e) { return false; } })(), gain: 'Agency, analytics, production and licence spend, kept apart from channel media.', step: 'nonWorkingMedia' },
+      { label: 'Agencies and vendors', done: (() => { try { const a = db.prepare('SELECT partners FROM accounts WHERE accountId = ?').get(accountId); const j = a && a.partners ? JSON.parse(a.partners) : []; return Array.isArray(j) && j.length > 0; } catch (e) { return false; } })(), gain: 'The agencies, printers, publishers and other vendors you work with, each tied to the channels it runs. They fill the Partner choice on placements and creative.', step: 'partnersVendors' },
       { label: 'Demand fulfillment assumptions', done: rowsOf('account_demand_fulfillment') > 0, rows: rowsOf('account_demand_fulfillment'), gain: 'How demand grows with website traffic.', step: 'demandFulfillment' },
       { label: 'Marketable audience sizes', done: rowsOf('account_marketable_sizes') > 0, rows: rowsOf('account_marketable_sizes'), gain: 'Direct mail and email list counts by audience.', step: 'marketableSizes' },
       { label: 'Direct mail cost per piece', done: rowsOf('account_dm_cost_per_piece') + rowsOf('account_dm_format_cost') > 0, rows: rowsOf('account_dm_cost_per_piece') + rowsOf('account_dm_format_cost'), gain: 'Turns audience size into a direct mail budget.', step: 'dmCost' },
@@ -42259,10 +42261,13 @@ async function handleRequestInner(req, res) {
         partners: Array.isArray(body.partners) ? JSON.stringify(body.partners.filter(x => typeof x === 'string' && x.trim()).map(x => x.trim().slice(0, 80)).slice(0, 300)) : existing.partners,
         partnerChannelsJson: (body.partnerChannels && typeof body.partnerChannels === 'object' && !Array.isArray(body.partnerChannels))
           ? JSON.stringify(Object.fromEntries(Object.entries(body.partnerChannels).filter(([k, v]) => typeof k === 'string' && Array.isArray(v)).slice(0, 300).map(([k, v]) => [k.slice(0, 80), v.filter(c => typeof c === 'string').map(c => c.slice(0, 80)).slice(0, 40)])))
-          : existing.partnerChannelsJson
+          : existing.partnerChannelsJson,
+        partnerTypesJson: (body.partnerTypes && typeof body.partnerTypes === 'object' && !Array.isArray(body.partnerTypes))
+          ? JSON.stringify(Object.fromEntries(Object.entries(body.partnerTypes).filter(([k, v]) => typeof k === 'string' && Array.isArray(v)).slice(0, 300).map(([k, v]) => [k.slice(0, 80), v.filter(c => typeof c === 'string').map(c => c.slice(0, 80)).slice(0, 60)])))
+          : existing.partnerTypesJson
       };
-      db.prepare('UPDATE accounts SET company = ?, industry = ?, footprint = ?, productsServices = ?, audience = ?, wealth = ?, wealthIndexTargetIncome = ?, activeChannels = ?, partnerCode = ?, corporateGoals = ?, billingJson = ?, partners = ?, partnerChannelsJson = ? WHERE accountId = ?')
-        .run(merged.company, merged.industry, merged.footprint, merged.productsServices, merged.audience, merged.wealth, merged.wealthIndexTargetIncome, merged.activeChannels, merged.partnerCode, merged.corporateGoals, merged.billingJson || null, merged.partners || null, merged.partnerChannelsJson || null, accountId);
+      db.prepare('UPDATE accounts SET company = ?, industry = ?, footprint = ?, productsServices = ?, audience = ?, wealth = ?, wealthIndexTargetIncome = ?, activeChannels = ?, partnerCode = ?, corporateGoals = ?, billingJson = ?, partners = ?, partnerChannelsJson = ?, partnerTypesJson = ? WHERE accountId = ?')
+        .run(merged.company, merged.industry, merged.footprint, merged.productsServices, merged.audience, merged.wealth, merged.wealthIndexTargetIncome, merged.activeChannels, merged.partnerCode, merged.corporateGoals, merged.billingJson || null, merged.partners || null, merged.partnerChannelsJson || null, merged.partnerTypesJson || null, accountId);
       return sendJson(res, 200, { updatedAt: new Date().toISOString(), company: merged.company });
     }
 
