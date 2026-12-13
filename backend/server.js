@@ -28805,7 +28805,7 @@ async function scoreContentRelevance(page, campaign){
 // score always exists once a page has been read and copy has been written.
 function campaignApprovedCopyText(campaign){
   let assets = []; try { assets = JSON.parse(aliasVal(campaign, 'approvedCreativeAssetsJson') || '[]'); } catch (e){}
-  if (!Array.isArray(assets)) return { text: '', fields: [] };
+  if (!Array.isArray(assets)) assets = [];
   const parts = [];
   assets.forEach(a => {
     const versions = (a && a.copyVersions && typeof a.copyVersions === 'object') ? a.copyVersions : {};
@@ -28814,6 +28814,13 @@ function campaignApprovedCopyText(campaign){
       ['headline', 'subhead', 'body', 'offer', 'cta', 'description', 'primaryText'].forEach(f => { const t = v.fields[f]; if (typeof t === 'string' && t.trim()) parts.push(t.trim()); });
     });
   });
+  // No channel-level copy approved yet: fall back to the campaign's own Long Form Copy and key message so the page can still be read against what the campaign says.
+  if (!parts.length){
+    const lf = String(aliasVal(campaign, 'longformCopy') || '').trim();
+    const km = String(aliasVal(campaign, 'keyMessage') || '').trim();
+    if (km) parts.push(km);
+    lf.split(/\n\s*\n/).map(x => x.trim()).filter(Boolean).slice(0, 6).forEach(x => parts.push(x.slice(0, 400)));
+  }
   const uniq = [...new Set(parts)].slice(0, 40);
   return { text: uniq.join('\n').slice(0, 2500), fields: uniq };
 }
@@ -37765,7 +37772,7 @@ async function handleRequestInner(req, res) {
         dbReachable, dbMs, ...(dbError ? { dbError } : {}),
         queues: { claude: aiQueues.anthropic.snapshot(), openai: aiQueues.openai.snapshot(), xai: aiQueues.xai.snapshot(), gemini: aiQueues.gemini.snapshot(), voice: voiceQueue.snapshot() },
         dbHost: (() => { try { return process.env.DATABASE_URL ? new URL(process.env.DATABASE_URL).hostname : null; } catch (e){ return 'unparseable DATABASE_URL'; } })(),
-        buildStamp: '2026-12-14-placement-copy', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
+        buildStamp: '2026-12-14-relevance-audit', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
         interviewWeeklyCap: INTERVIEW_WEEKLY_CAP,
         xaiPrModel: (process.env.XAI_PR_MODEL || '').trim() || null,
         // 2026-09-27 — which vendor integrations this running instance has
@@ -44253,27 +44260,31 @@ Submit your response via the campaign_intake_turn tool.`;
       try {
         const controller = new AbortController();
         const timer = setTimeout(() => controller.abort(), 10000);
-        const resp = await fetch(url, { redirect: 'follow', signal: controller.signal });
-        clearTimeout(timer);
-        if (!resp.ok){ fetchError = `Page returned HTTP ${resp.status}.`; }
-        else { pageHtml = await resp.text(); }
+        try {
+          const resp = await fetch(url, { redirect: 'follow', signal: controller.signal, headers: { 'User-Agent': 'Mozilla/5.0 (compatible; VerilumeBot/1.0; +https://www.verilume.ai)', 'Accept': 'text/html,application/xhtml+xml' } });
+          if (!resp.ok){ fetchError = `Page returned HTTP ${resp.status}.`; }
+          else { pageHtml = await resp.text(); }
+        } finally { clearTimeout(timer); }
       } catch (e){
-        fetchError = 'Could not fetch the page: ' + (e.message || 'request failed');
+        fetchError = 'Could not fetch the page: ' + (e && e.name === 'AbortError' ? 'it did not answer within 10 seconds' : (e.message || 'request failed'));
       }
       if (fetchError){
         const failed = { fetchOk: false, url, fetchError, runAt: new Date().toISOString(), explanation: { lines: ['We could not read this landing page, so it is not counted in the score yet.', fetchError, 'Check that the address is public, loads without a login, and starts with https://.', 'Once the page loads, we will read it against your ad copy.'], method: 'plain' } };
+        try { db.prepare('UPDATE campaigns SET landingPageAuditJson = ?, landingPageAuditAt = ? WHERE id = ?').run(JSON.stringify(failed), failed.runAt, campaignId); } catch (e){ /* the response below still tells the client */ }
         return sendJson(res, 200, failed);
       }
       const page = extractLandingPageContent(pageHtml, url);
+      // Every step is bounded so one slow call can never leave the request hanging until the gateway cuts it off.
+      const bounded = (p, ms, fallback) => Promise.race([Promise.resolve(p).catch(e => fallback(e)), new Promise(r => setTimeout(() => r(fallback(new Error('timed out'))), ms))]);
       const [ctaLinkCheck, contentRelevance, imageRelevance, copyMatch] = await Promise.all([
-        page.cta && page.cta.href ? checkLinkResolves(page.cta.href) : Promise.resolve(null),
-        scoreContentRelevance(page, campaign),
-        scoreImageRelevance(page.heroImageUrl, campaign),
-        scoreLandingCopyMatch(page, campaign)
+        page.cta && page.cta.href ? bounded(checkLinkResolves(page.cta.href), 20000, () => ({ ok: false, status: null, error: 'timed out' })) : Promise.resolve(null),
+        bounded(scoreContentRelevance(page, campaign), 45000, () => ({ score: null, note: 'Content scoring did not finish in time.' })),
+        bounded(scoreImageRelevance(page.heroImageUrl, campaign), 45000, () => ({ score: null, note: 'Image scoring did not finish in time.' })),
+        bounded(scoreLandingCopyMatch(page, campaign), 45000, () => ({ score: null, method: null, note: 'The copy match did not finish in time. Try again.' }))
       ]);
       const ctaPath = ctaPathCoherence(page.cta && page.cta.href, campaign.conversionType);
       const perfForExplain = { ctaFound: !!(page.cta && page.cta.href), ctaLinkResolves: ctaLinkCheck ? { ok: ctaLinkCheck.ok } : null, ctaPathCoherence: ctaPath };
-      const explanation = await explainLandingPage(campaign, url, page, contentRelevance, imageRelevance, copyMatch, perfForExplain);
+      const explanation = await bounded(explainLandingPage(campaign, url, page, contentRelevance, imageRelevance, copyMatch, perfForExplain), 30000, () => ({ lines: ['The written explanation did not finish in time. The scores above are complete.'], recommendations: [], method: 'none' }));
       const result = {
         fetchOk: true,
         url,
