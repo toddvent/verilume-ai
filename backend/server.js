@@ -34474,6 +34474,29 @@ function campaignCreativeMarketScope(campaign){
 // 5 named inputs requested) and an optional long-form expansion mode.
 // 2026-12-14 — Stand Alone placement copy: when the portal sends a `placement` (channel, creative type, spec, best-practice field limits), the contest and first draft write for that ONE channel only, within those limits, instead of generic long-form campaign copy.
 const PLACEMENT_BY_INTERVIEW = new Map();
+// When the campaign's Key Message is "use exactly as written", a placement's headline is that text word for word. The prompt asks for it; this makes it certain.
+function enforcePlacementHeadline(copy, campaign){
+  try {
+    const pl = campaign && campaign.__placement;
+    const km = campaign && campaign.keyMessage ? String(campaign.keyMessage).trim() : '';
+    if (!pl || !copy || !km || campaign.keyMessageMode === 'descriptive' || typeof copy !== 'string') return copy;
+    const lines = copy.split(/\r?\n/);
+    if (pl.shape === 'stacked'){
+      const idx = lines.findIndex(l => /^\s*HEADLINE\s*:/i.test(l));
+      if (idx >= 0) lines[idx] = 'HEADLINE: ' + km; else lines.unshift('HEADLINE: ' + km);
+      return lines.join('\n');
+    }
+    if (pl.shape === 'single'){
+      const first = pl.fields && pl.fields[0];
+      if (first && first.max && km.length > first.max) return copy;
+      if (copy.toLowerCase().includes(km.toLowerCase())) return copy;
+      const idx = lines.findIndex(l => /^\s*headline(\s*1)?\s*:/i.test(l));
+      if (idx >= 0) lines[idx] = lines[idx].replace(/:.*/, ': ' + km); else lines.unshift('Headline: ' + km);
+      return lines.join('\n');
+    }
+  } catch (e){ /* leave the copy as the model wrote it */ }
+  return copy;
+}
 function sanitizePlacement(p){
   if (!p || typeof p !== 'object' || typeof p.channel !== 'string' || !p.channel.trim()) return null;
   const str = (v, n) => (typeof v === 'string' ? v.replace(/\s+/g, ' ').trim().slice(0, n) : '');
@@ -34493,10 +34516,10 @@ function placementPromptBlock(pl){
     return `- ${f.label}: ${count}${f.max ? `, ${f.multi ? 'each ' : ''}no longer than ${f.max} characters` : ''}${f.optional ? ' (optional)' : ''}`;
   }).join('\n');
   let format;
-  if (pl.shape === 'stacked') format = 'Put your answer in the "copy" field as exactly these labeled lines, in this order: "HEADLINE: ...", "BODY: ...", "CTA: ...". Use only the labeled lines, nothing else. The editor has just those three boxes, so fit the spec\'s fields into them: the headline field goes in HEADLINE; primary text, body, supporting line and description go in BODY (put each on its own line inside BODY, each within its own limit); the button or call to action goes in CTA.';
+  if (pl.shape === 'stacked') format = 'Put your answer in the "copy" field as exactly these labeled lines, in this order: "HEADLINE: ...", "BODY: ...", "CTA: ...". Use only the labeled lines, nothing else. The editor has just those three boxes, so fit the spec\'s fields into them: the headline field goes in HEADLINE; subhead, primary text, body, supporting line and description go in BODY (put each on its own line inside BODY, each within its own limit); the button or call to action goes in CTA.';
   else if (pl.shape === 'frames') format = `Put your answer in the "copy" field as exactly ${pl.frames || 'the required number of'} labeled lines, "FRAME 1: ...", "FRAME 2: ...", and so on, then a final line "CTA: ...". Nothing else.`;
   else format = 'Put your answer in the "copy" field as plain labeled lines, one piece of copy per line (for example "Headline 1: ...", "Description 1: ..."), exactly as the limits below allow. Nothing else.';
-  return `\nPLACEMENT SPEC (this is the ONLY thing you are writing — one ${pl.channel} placement${pl.creativeType ? `, creative type "${pl.creativeType}"` : ''}${pl.spec ? `, size/format "${pl.spec}"` : ''}${pl.partner ? `, running with ${pl.partner}` : ''}):\n${pl.note ? `Best practice: ${pl.note}\n` : ''}${lines ? `Fields and hard limits:\n${lines}\n` : ''}Do not write long-form campaign copy, and do not write for any other channel. Count characters before you answer and stay inside every limit. ${format}\n`;
+  return `\nPLACEMENT SPEC (this is the ONLY thing you are writing — one ${pl.channel} placement${pl.creativeType ? `, creative type "${pl.creativeType}"` : ''}${pl.spec ? `, size/format "${pl.spec}"` : ''}${pl.partner ? `, running with ${pl.partner}` : ''}):\n${pl.note ? `Best practice: ${pl.note}\n` : ''}${lines ? `Fields and hard limits:\n${lines}\n` : ''}Do not write long-form campaign copy, and do not write for any other channel. Count characters before you answer and stay inside every limit. If the brief above carries a HEADLINE REQUIREMENT (exact wording), that wording is the headline word for word and wins over the headline limit. ${format}\n`;
 }
 function buildInterviewPrompt(campaign, account, sampleContext, audienceLabel, opts){
   opts = opts || {};
@@ -34560,7 +34583,7 @@ async function generateInterviewCandidateCopy(slot, campaign, account, sampleCon
       });
       const copy = typeof parsed.copy === 'string' ? parsed.copy.trim() : '';
       if (!copy) throw new Error('the model returned an empty draft');
-      return { copy, approach: typeof parsed.approach === 'string' ? parsed.approach : null, error: null };
+      return { copy: enforcePlacementHeadline(copy, campaign), approach: typeof parsed.approach === 'string' ? parsed.approach : null, error: null };
     } catch (e){ lastErr = e && e.message ? e.message : String(e); console.warn('[copy draft] attempt ' + (attempt + 1) + ' failed: ' + lastErr.slice(0, 200)); }
   }
   return { copy: null, approach: null, error: 'Generation failed: ' + lastErr };
@@ -34582,7 +34605,7 @@ async function generateVendorInterviewCopy(vendorKey, campaign, account, sampleC
       const text = await callVendorForText(vendorKey, prompt, timeoutMs);
       const parsed = parseJsonBlock(text);
       if (parsed && typeof parsed.copy === 'string' && parsed.copy.trim()){
-        return { copy: parsed.copy, approach: typeof parsed.approach === 'string' ? parsed.approach : null, error: null };
+        return { copy: enforcePlacementHeadline(parsed.copy, campaign), approach: typeof parsed.approach === 'string' ? parsed.approach : null, error: null };
       }
       lastErr = parsed ? 'Generation returned an empty draft.' : 'Generation returned no parseable JSON.';
     } catch (e){
@@ -37772,7 +37795,7 @@ async function handleRequestInner(req, res) {
         dbReachable, dbMs, ...(dbError ? { dbError } : {}),
         queues: { claude: aiQueues.anthropic.snapshot(), openai: aiQueues.openai.snapshot(), xai: aiQueues.xai.snapshot(), gemini: aiQueues.gemini.snapshot(), voice: voiceQueue.snapshot() },
         dbHost: (() => { try { return process.env.DATABASE_URL ? new URL(process.env.DATABASE_URL).hostname : null; } catch (e){ return 'unparseable DATABASE_URL'; } })(),
-        buildStamp: '2026-12-14-relevance-audit', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
+        buildStamp: '2026-12-14-exact-headline', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
         interviewWeeklyCap: INTERVIEW_WEEKLY_CAP,
         xaiPrModel: (process.env.XAI_PR_MODEL || '').trim() || null,
         // 2026-09-27 — which vendor integrations this running instance has
