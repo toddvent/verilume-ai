@@ -34465,6 +34465,32 @@ function campaignCreativeMarketScope(campaign){
 // own approach back (see INTERVIEW_COPY_SCHEMA); also added Channels to
 // CAMPAIGN CONTEXT (never referenced here before, despite being one of the
 // 5 named inputs requested) and an optional long-form expansion mode.
+// 2026-12-14 — Stand Alone placement copy: when the portal sends a `placement` (channel, creative type, spec, best-practice field limits), the contest and first draft write for that ONE channel only, within those limits, instead of generic long-form campaign copy.
+const PLACEMENT_BY_INTERVIEW = new Map();
+function sanitizePlacement(p){
+  if (!p || typeof p !== 'object' || typeof p.channel !== 'string' || !p.channel.trim()) return null;
+  const str = (v, n) => (typeof v === 'string' ? v.replace(/\s+/g, ' ').trim().slice(0, n) : '');
+  const fields = (Array.isArray(p.fields) ? p.fields : []).slice(0, 8).map(f => ({
+    label: str(f && f.label, 60),
+    max: Number.isFinite(Number(f && f.max)) ? Math.max(0, Math.min(2000, Math.round(Number(f.max)))) : 0,
+    multi: !!(f && f.multi), min: Number.isFinite(Number(f && f.min)) ? Math.round(Number(f.min)) : 0,
+    limit: Number.isFinite(Number(f && f.limit)) ? Math.round(Number(f.limit)) : 0,
+    optional: !!(f && f.optional)
+  })).filter(f => f.label);
+  const shape = ['frames', 'stacked', 'single'].includes(p.shape) ? p.shape : 'single';
+  return { channel: str(p.channel, 80), creativeType: str(p.creativeType, 80), spec: str(p.spec, 120), partner: str(p.partner, 80), shape, frames: Math.max(0, Math.min(12, Math.round(Number(p.frames) || 0))), note: str(p.note, 900), fields };
+}
+function placementPromptBlock(pl){
+  const lines = pl.fields.map(f => {
+    const count = f.multi ? (f.limit && f.min && f.limit === f.min ? `${f.limit} of them` : `${f.min || 1} to ${f.limit || 'several'} of them`) : 'one';
+    return `- ${f.label}: ${count}${f.max ? `, ${f.multi ? 'each ' : ''}no longer than ${f.max} characters` : ''}${f.optional ? ' (optional)' : ''}`;
+  }).join('\n');
+  let format;
+  if (pl.shape === 'stacked') format = 'Put your answer in the "copy" field as exactly these labeled lines, in this order: "HEADLINE: ...", "BODY: ...", "CTA: ...". Use only the labeled lines, nothing else. The editor has just those three boxes, so fit the spec\'s fields into them: the headline field goes in HEADLINE; primary text, body, supporting line and description go in BODY (put each on its own line inside BODY, each within its own limit); the button or call to action goes in CTA.';
+  else if (pl.shape === 'frames') format = `Put your answer in the "copy" field as exactly ${pl.frames || 'the required number of'} labeled lines, "FRAME 1: ...", "FRAME 2: ...", and so on, then a final line "CTA: ...". Nothing else.`;
+  else format = 'Put your answer in the "copy" field as plain labeled lines, one piece of copy per line (for example "Headline 1: ...", "Description 1: ..."), exactly as the limits below allow. Nothing else.';
+  return `\nPLACEMENT SPEC (this is the ONLY thing you are writing — one ${pl.channel} placement${pl.creativeType ? `, creative type "${pl.creativeType}"` : ''}${pl.spec ? `, size/format "${pl.spec}"` : ''}${pl.partner ? `, running with ${pl.partner}` : ''}):\n${pl.note ? `Best practice: ${pl.note}\n` : ''}${lines ? `Fields and hard limits:\n${lines}\n` : ''}Do not write long-form campaign copy, and do not write for any other channel. Count characters before you answer and stay inside every limit. ${format}\n`;
+}
 function buildInterviewPrompt(campaign, account, sampleContext, audienceLabel, opts){
   opts = opts || {};
   const stageJob = MEDIA_LOOP_STAGE_JOB[campaign.stage] || 'No Loop Stage set on this campaign yet.';
@@ -34472,8 +34498,11 @@ function buildInterviewPrompt(campaign, account, sampleContext, audienceLabel, o
   const styleNotes = (account.styleNotes || '').slice(0, 1200);
   const visionStatement = (account.visionStatement || '').trim();
   const longformVoiceExample = (account.longformVoiceExample || '').slice(0, 1000).trim();
-  const channelsText = campaignChannelsText(campaign);
-  const lengthInstruction = opts.longForm
+  const placement = campaign.__placement || null;
+  const channelsText = placement ? placement.channel : campaignChannelsText(campaign);
+  const lengthInstruction = placement
+    ? `Write real, finished, publish-ready ${placement.channel} ad copy that follows the placement spec below exactly — not long-form copy, not a summary, not a template.`
+    : opts.longForm
     ? 'Write real, finished, publish-ready LONG-FORM copy (400-600 words, 5-8 short paragraphs) — a genuine expansion, not padding. Keep the exact same strategic approach as your own prior short draft below; do not change direction.'
     : 'Write real, finished, publish-ready Long Form Copy (120-220 words, 3-5 short paragraphs) — not a summary, not a template.';
   return `You are a specialist copywriter. ${lengthInstruction} for ${industryPersonaPhrase(account)} campaign.
@@ -34496,6 +34525,7 @@ ${keyMessageHeadlineRule(campaign)}- Campaign writing style, if the account has 
 - Channels this copy will run on: ${channelsText || '(not yet set on this campaign -- write copy that reads naturally across channels)'}
 - Creative Focus / destination${campaign.creativeFocusGroups && campaign.creativeFocusGroups.includes(',') ? 's' : ''}, if set: ${campaign.creativeFocusGroups || '(none set)'}
 ${campaign.mandatoryPhrase ? `- MANDATORY PHRASE (required verbatim, word-for-word, somewhere in the copy -- this is not optional, its absence is a compliance failure): "${campaign.mandatoryPhrase}"\n` : ''}${campaignTypeBriefContext(campaign)}${businessInitiativeBriefContext(campaign)}
+${placement ? placementPromptBlock(placement) : ''}
 Submit your draft via the submit_copy tool (name: "copy"; also include a one-sentence "approach" field naming the real strategic approach you actually took). If you have no tool-calling capability, reply with exactly one JSON object of the form {"copy": "...", "approach": "..."} and nothing else.`;
 }
 // One partner's generation call (the Anthropic slot) — a lighter-weight
@@ -37735,7 +37765,7 @@ async function handleRequestInner(req, res) {
         dbReachable, dbMs, ...(dbError ? { dbError } : {}),
         queues: { claude: aiQueues.anthropic.snapshot(), openai: aiQueues.openai.snapshot(), xai: aiQueues.xai.snapshot(), gemini: aiQueues.gemini.snapshot(), voice: voiceQueue.snapshot() },
         dbHost: (() => { try { return process.env.DATABASE_URL ? new URL(process.env.DATABASE_URL).hostname : null; } catch (e){ return 'unparseable DATABASE_URL'; } })(),
-        buildStamp: '2026-12-13-partners-persist', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
+        buildStamp: '2026-12-14-placement-copy', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
         interviewWeeklyCap: INTERVIEW_WEEKLY_CAP,
         xaiPrModel: (process.env.XAI_PR_MODEL || '').trim() || null,
         // 2026-09-27 — which vendor integrations this running instance has
@@ -50428,7 +50458,10 @@ Write 2-4 sentences telling the Copywriter team the shape of this campaign — w
       // runCandidateInterview so the DB row/insert below stay untouched by
       // this prompt-only override.
       const requestedAssetTypes = Array.isArray(body.assetTypes) ? body.assetTypes.filter(t => typeof t === 'string' && t.trim()) : [];
-      const campaignForPrompt = requestedAssetTypes.length
+      const placementReq = sanitizePlacement(body.placement);
+      const campaignForPrompt = placementReq
+        ? Object.assign({}, campaign, { channels: placementReq.channel, mediaMixJson: null, __placement: placementReq })
+        : requestedAssetTypes.length
         ? (() => {
             const scopedChannels = assetTypesToApprovedChannelsText(requestedAssetTypes, campaign);
             return scopedChannels ? Object.assign({}, campaign, { channels: scopedChannels, mediaMixJson: null }) : campaign;
@@ -50462,8 +50495,10 @@ Write 2-4 sentences telling the Copywriter team the shape of this campaign — w
       db.prepare(`INSERT INTO campaign_copy_interviews (id, campaignId, accountId, sourceKey, requestedBy, candidatesJson, createdAt, audience)
         VALUES (?,?,?,?,?,?,?,?)`)
         .run(interviewId, campaignId, campaign.accountId, body.sourceKey, requestedBy, JSON.stringify(result.candidates), now, audienceLabel);
+      if (placementReq){ PLACEMENT_BY_INTERVIEW.set(interviewId, placementReq); if (PLACEMENT_BY_INTERVIEW.size > 500) PLACEMENT_BY_INTERVIEW.delete(PLACEMENT_BY_INTERVIEW.keys().next().value); }
       logContestScore(campaign, audienceLabel, topScoredContestCandidate(result.candidates), body.mode === 'default' ? 'first_draft' : 'contest');
       return sendJson(res, 200, {
+        placement: placementReq || null,
         available: true, interviewId, recommendedKey: result.recommendedKey, candidates: redactCandidatesForClient(result.candidates), createdAt: now, audience: audienceLabel,
         mode: body.mode === 'default' ? 'default' : 'contest', allowance: allowanceForClient(campaign.accountId)
       });
@@ -50517,7 +50552,10 @@ Write 2-4 sentences telling the Copywriter team the shape of this campaign — w
       const capCheck = checkInterviewWeeklyCap(campaign.accountId);
       if (capCheck) return sendJson(res, 429, capCheck);
       const audienceLabel = interview.audience || null;
-      const all = await extendCandidateInterviewWithContest(campaign, account, audienceLabel, existing);
+      const extBody = (await readBody(req).catch(() => null)) || {};
+      const extPlacement = PLACEMENT_BY_INTERVIEW.get(interviewId) || sanitizePlacement(extBody.placement);
+      const campaignExt = extPlacement ? Object.assign({}, campaign, { channels: extPlacement.channel, mediaMixJson: null, __placement: extPlacement }) : campaign;
+      const all = await extendCandidateInterviewWithContest(campaignExt, account, audienceLabel, existing);
       db.prepare('UPDATE campaign_copy_interviews SET candidatesJson = ? WHERE id = ?').run(JSON.stringify(all), interviewId);
       logContestScore(campaign, audienceLabel, topScoredContestCandidate(all), 'contest');
       const live = all.filter(c => c.configured !== false && !c.pending);
@@ -50548,6 +50586,8 @@ Write 2-4 sentences telling the Copywriter team the shape of this campaign — w
       if (!account) return sendJson(res, 404, { error: 'account not found' });
       const interview = db.prepare('SELECT * FROM campaign_copy_interviews WHERE id = ? AND campaignId = ?').get(interviewId, campaignId);
       if (!interview) return sendJson(res, 404, { error: 'copy contest not found for this campaign' });
+      const rpPlacement = PLACEMENT_BY_INTERVIEW.get(interviewId) || null;
+      const campaignRP = rpPlacement ? Object.assign({}, campaign, { channels: rpPlacement.channel, mediaMixJson: null, __placement: rpPlacement }) : campaign;
       let candidates = [];
       try { candidates = JSON.parse(interview.candidatesJson) || []; } catch (e){ candidates = []; }
       // r39: drafts whose AI score fell back to the rules check (the scorer hiccuped) are scored again on this same click.
@@ -50580,8 +50620,8 @@ Write 2-4 sentences telling the Copywriter team the shape of this campaign — w
       await Promise.all(pendingCandidates.map(async (c) => {
         try {
           const gen = c.key === INTERVIEW_ANTHROPIC_SLOT.key
-            ? await generateInterviewCandidateCopy(INTERVIEW_ANTHROPIC_SLOT, campaign, account, sampleContext, audienceLabel, VENDOR_PASS2_TIMEOUT_MS)
-            : await generateVendorInterviewCopy(c.key, campaign, account, sampleContext, audienceLabel, VENDOR_PASS2_TIMEOUT_MS);
+            ? await generateInterviewCandidateCopy(INTERVIEW_ANTHROPIC_SLOT, campaignRP, account, sampleContext, audienceLabel, VENDOR_PASS2_TIMEOUT_MS)
+            : await generateVendorInterviewCopy(c.key, campaignRP, account, sampleContext, audienceLabel, VENDOR_PASS2_TIMEOUT_MS);
           c.copy = gen.copy;
           c.approach = gen.approach || c.approach || null;
           c.error = gen.error;
