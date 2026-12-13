@@ -1939,6 +1939,11 @@ ensureColumn('accounts', 'competitorsJson', 'TEXT');
 // buildCampaignIntakePrompt() below as the account-wide grounding context
 // for the Campaign Creation AI Brain conversation's KPI recommendations.
 ensureColumn('accounts', 'corporateGoals', 'TEXT');
+// 2026-12-13: the creative partners list (Train the Brain, Your agencies & vendors) was never saved by the
+// backend, so it only lived in the browser. partners = JSON array of names; partnerChannelsJson = { name: [channels] }
+// for partners tied to specific channels (a partner with no entry is offered on every channel).
+ensureColumn('accounts', 'partners', 'TEXT');
+ensureColumn('accounts', 'partnerChannelsJson', 'TEXT');
 ensureColumn('accounts', 'billingJson', 'TEXT'); // Company Profile > Billing & invoicing (one JSON object; see BILLING_FIELDS)
 
 // Added 2026-07-23 (round 32) — Search Everywhere (SEO/AEO/GEO) keyword
@@ -35155,6 +35160,93 @@ const PRICE_SOURCES = {
   quark: { match: /quark/i, url: 'https://www.quarkexpeditions.com/search', parser: 'quark', priceLevel: 'itinerary', basis: 'Lowest cabin, per person' },
 };
 function priceSourceFor(name){ const n = String(name || ''); return Object.keys(PRICE_SOURCES).map(k => ({ key: k, ...PRICE_SOURCES[k] })).find(s => s.match.test(n)) || null; }
+// ---- 2026-12-11 — Price capture, phase 2. The industry the account is in decides what is captured and how it is read; the competitor brand decides which page and which reader.
+// Order of use for one competitor: (1) a source the team set for that brand, (2) a built-in brand reader (HX, Quark), (3) a generic reader on the competitor's website address.
+// The generic reader never invents a price: it takes only prices a page states (structured product data, embedded page data), and says plainly when it finds none.
+db.exec(`CREATE TABLE IF NOT EXISTS competitor_price_sources (
+    accountId TEXT NOT NULL, competitorKey TEXT NOT NULL, competitorName TEXT, urlsJson TEXT, adapter TEXT, notes TEXT, updatedAt TEXT, updatedBy TEXT,
+    PRIMARY KEY (accountId, competitorKey))`);
+const PRICE_INDUSTRY_PROFILES = {
+  travel:  { key: 'travel',  label: 'Travel, cruise and hospitality', unit: 'per person per day', segment: 'Destination', perUnitDays: true,  basis: 'Lowest published fare per person',
+             clientSide: 'Price paid per person per day from the transaction file, matched on Creative Focus region and sail month', needs: ['Transaction file with sail date and price paid', 'Creative Focus regions', 'Competitor departure or itinerary pages'] },
+  auto:    { key: 'auto',    label: 'Automotive',                     unit: 'per vehicle (advertised price)', segment: 'Model line', perUnitDays: false, basis: 'Advertised starting price (MSRP or lowest trim)',
+             clientSide: 'Average transaction price per model line from the sales transaction file', needs: ['Sales transaction file with model and sale price', 'Model lines', 'Competitor model or inventory pages'] },
+  retail:  { key: 'retail',  label: 'Retail and consumer goods',      unit: 'per item (shelf price)', segment: 'Category', perUnitDays: false, basis: 'Advertised shelf price, before shipping',
+             clientSide: 'Average selling price per product category from the transaction file', needs: ['Transaction file with product category and selling price', 'Product groups', 'Competitor product or category pages'] },
+  generic: { key: 'generic', label: 'Other industry',                 unit: 'per unit (advertised price)', segment: 'Category', perUnitDays: false, basis: 'Advertised price as shown on the page',
+             clientSide: 'Average price paid from the transaction file, by product group', needs: ['Transaction file with product and price paid', 'Product groups', 'Competitor product or pricing pages'] },
+};
+function priceIndustryKey(text){
+  const t = String(text || '').toLowerCase();
+  if (/cruise|travel|tour|hotel|resort|airline|hospitality|expedition|vacation|lodging/.test(t)) return 'travel';
+  if (/auto|vehicle|car\b|cars\b|dealer|motor|truck/.test(t)) return 'auto';
+  if (/retail|e-?commerce|apparel|fashion|store|consumer|grocery|goods|merchandis/.test(t)) return 'retail';
+  return 'generic';
+}
+function priceIndustryFor(accountId){
+  let a = null; try { a = db.prepare('SELECT industry FROM accounts WHERE accountId = ?').get(accountId); } catch (e){}
+  const industry = a ? String(aliasVal(a, 'industry') || '') : '';
+  return Object.assign({ industryText: industry }, PRICE_INDUSTRY_PROFILES[priceIndustryKey(industry)]);
+}
+function priceSegmentFor(profile, name, category){
+  if (profile.key === 'travel') return priceRegionFrom(name);
+  if (category && String(category).trim()) return String(category).trim().slice(0, 60);
+  if (profile.key === 'auto') return String(name || '').trim().split(/\s+/).slice(0, 2).join(' ').slice(0, 60) || 'Other';
+  return 'General';
+}
+const PRICE_SKIP_NAME = /^(cart|checkout|subscribe|sign ?up|newsletter|shipping|gift ?card)\b/i;
+function extractPricesGeneric(html, profile){
+  const out = []; const seen = new Set(); let nonUsd = 0;
+  const num = v => { if (v == null || v === '') return null; const n = Number(String(v).replace(/[^0-9.]/g, '')); return n > 0 ? n : null; };
+  const add = (name, price, list, cat, cur) => {
+    name = String(name || '').replace(/\s+/g, ' ').trim(); price = num(price); list = num(list);
+    if (!name || name.length < 3 || PRICE_SKIP_NAME.test(name) || !price || price < 1 || price > 5000000) return;
+    if (cur && !/^usd$/i.test(String(cur)) && String(cur) !== '$'){ nonUsd++; return; }
+    const k = name.toLowerCase() + '|' + price; if (seen.has(k) || out.length >= 400) return; seen.add(k);
+    const days = profile.perUnitDays ? (Number((name.match(/(\d+)\s*-?\s*(?:day|night)/i) || [])[1]) || null) : 1;
+    const was = list && list > price ? list : null;
+    out.push({ region: priceSegmentFor(profile, name, cat), itinerary: name.slice(0, 160), departureDate: null, lengthDays: days, pricePerPerson: price, listPrice: was,
+      promoFlag: was ? 'yes' : 'unknown', promoText: was ? `Advertised savings of ${Math.round(100 * (1 - price / was))}% against the list price` : '', promoCodes: '', scarcity: '' });
+  };
+  const ldWalk = o => {
+    if (!o || typeof o !== 'object') return;
+    if (Array.isArray(o)) return o.forEach(ldWalk);
+    const types = [].concat(o['@type'] || []).map(String);
+    if (types.some(t => /^(Product|Vehicle|Car|Service|Trip|TouristTrip|ProductGroup)$/i.test(t))){
+      const offers = [].concat(o.offers || []);
+      offers.forEach(of => { if (!of) return; const p = of.price != null ? of.price : of.lowPrice; add(o.name || of.name, p, of.highPrice && of.lowPrice ? null : null, o.category, of.priceCurrency); });
+    } else if (types.some(t => /^(Offer|AggregateOffer)$/i.test(t)) && (o.name || (o.itemOffered && o.itemOffered.name))){
+      add(o.name || o.itemOffered.name, o.price != null ? o.price : o.lowPrice, null, null, o.priceCurrency);
+    }
+    Object.keys(o).forEach(k => { if (k !== 'offers') ldWalk(o[k]); });
+  };
+  const re = /<script[^>]*type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi; let m;
+  while ((m = re.exec(String(html)))){ try { ldWalk(JSON.parse(m[1].trim())); } catch (e){} }
+  if (!out.length){
+    const re2 = /<script[^>]*(?:id=["']__NEXT_DATA__["']|type=["']application\/json["'])[^>]*>([\s\S]*?)<\/script>/gi; let n = 0;
+    const deep = o => {
+      if (!o || typeof o !== 'object' || n > 20000) return; n++;
+      if (Array.isArray(o)) return o.forEach(deep);
+      const name = o.name || o.title || o.displayName || o.modelName; const price = o.salePrice || o.price || o.startingPrice || o.lowPrice || o.msrp;
+      if (typeof name === 'string' && (typeof price === 'number' || typeof price === 'string') && num(price)) add(name, price, o.listPrice || o.originalPrice || o.strikethroughPrice || o.wasPrice || o.compareAtPrice, o.category || o.categoryName, o.currency || o.priceCurrency);
+      Object.keys(o).forEach(k => deep(o[k]));
+    };
+    while ((m = re2.exec(String(html)))){ try { deep(JSON.parse(m[1].trim())); } catch (e){} }
+  }
+  return { rows: out, nonUsdSkipped: nonUsd };
+}
+function priceSourcesFor(accountId, competitorName){
+  const key = ciKey(competitorName); let row = null;
+  try { row = db.prepare('SELECT * FROM competitor_price_sources WHERE accountId = ? AND competitorKey = ?').get(accountId, key); } catch (e){}
+  let urls = []; let adapter = '';
+  if (row){ try { urls = JSON.parse(aliasVal(row, 'urlsJson') || '[]').filter(u => /^https?:\/\//i.test(u)); } catch (e){} adapter = String(aliasVal(row, 'adapter') || ''); }
+  const built = priceSourceFor(competitorName);
+  if (urls.length){ const a = adapter && PRICE_SOURCES[adapter] ? adapter : (built ? built.key : 'generic'); return { origin: 'team', adapter: a, urls, built: PRICE_SOURCES[a] || built || null }; }
+  if (built) return { origin: 'built-in', adapter: built.key, urls: [built.url], built };
+  let site = ''; try { const p = db.prepare('SELECT websiteUrl FROM competitor_profiles WHERE accountId = ? AND competitorKey = ?').get(accountId, key); site = p ? String(aliasVal(p, 'websiteUrl') || '') : ''; } catch (e){}
+  if (/^https?:\/\//i.test(site)) return { origin: 'website', adapter: 'generic', urls: [site], built: null };
+  return null;
+}
 function priceRegionFrom(text){
   const t = String(text || '').toLowerCase();
   if (/gal[aá]pagos/.test(t)) return 'Galápagos';
@@ -35222,24 +35314,35 @@ function priceCheckMessage(r, conf){
   return `Automated from the website on ${when}. Please check it against the page and enter the value you see.`;
 }
 async function capturePricesFor(accountId, competitorName){
-  const src = priceSourceFor(competitorName); const key = ciKey(competitorName); const now = new Date().toISOString(); const runId = generateId('PRN');
-  if (!src){ db.prepare('INSERT INTO competitor_price_runs (id, accountId, competitorKey, competitorName, ranAt, status, rows, note) VALUES (?,?,?,?,?,?,?,?)').run(runId, accountId, key, competitorName, now, 'not_supported', 0, 'No automated price capture yet for this competitor; enter prices by hand.'); return { competitor: competitorName, status: 'not_supported', rows: 0 }; }
-  let rows = [];
-  try {
-    const resp = await fetchWithTimeoutRaw(src.url, { headers: { 'User-Agent': 'Mozilla/5.0 (compatible; VerilumeBot/1.0; +https://verilume.ai)', 'Accept': 'text/html,application/xhtml+xml' } }, 45000);
-    if (!resp.ok) throw new Error(`site answered HTTP ${resp.status}`);
-    const html = await resp.text();
-    rows = src.parser === 'hx' ? parseHxPrices(html, Date.now()) : parseQuarkPrices(html);
-  } catch (e){
-    db.prepare('INSERT INTO competitor_price_runs (id, accountId, competitorKey, competitorName, ranAt, status, rows, note) VALUES (?,?,?,?,?,?,?,?)').run(runId, accountId, key, competitorName, now, 'failed', 0, String(e.message).slice(0, 300));
-    return { competitor: competitorName, status: 'failed', rows: 0, error: e.message };
+  const key = ciKey(competitorName); const now = new Date().toISOString(); const runId = generateId('PRN');
+  const profile = priceIndustryFor(accountId); const plan = priceSourcesFor(accountId, competitorName);
+  const logRun = (status, n, note) => db.prepare('INSERT INTO competitor_price_runs (id, accountId, competitorKey, competitorName, ranAt, status, rows, note) VALUES (?,?,?,?,?,?,?,?)').run(runId, accountId, key, competitorName, now, status, n, String(note || '').slice(0, 300));
+  if (!plan){ logRun('needs_manual', 0, 'No website or price page is on file for this competitor. Add its address in Price sources, or enter prices by hand.'); return { competitor: competitorName, status: 'needs_manual', rows: 0, error: 'No price page on file for this competitor.' }; }
+  let rows = []; const notes = []; const used = [];
+  for (const url of plan.urls.slice(0, 5)){
+    try {
+      const resp = await fetchWithTimeoutRaw(url, { headers: { 'User-Agent': 'Mozilla/5.0 (compatible; VerilumeBot/1.0; +https://verilume.ai)', 'Accept': 'text/html,application/xhtml+xml' } }, 45000);
+      if (!resp.ok) throw new Error(`site answered HTTP ${resp.status}`);
+      const html = await resp.text(); let got = [];
+      if (plan.adapter === 'hx') got = parseHxPrices(html, Date.now());
+      else if (plan.adapter === 'quark') got = parseQuarkPrices(html);
+      else { const g = extractPricesGeneric(html, profile); got = g.rows; if (g.nonUsdSkipped) notes.push(g.nonUsdSkipped + ' non-USD prices skipped'); if (!got.length) throw new Error('no prices stated in the page data (the page may build its prices with scripts, or show them only after a date or option is chosen)'); }
+      got.forEach(r => { r._url = url; }); rows = rows.concat(got); used.push(url);
+    } catch (e){ notes.push(String(url).replace(/^https?:\/\//, '').slice(0, 60) + ': ' + String(e.message).slice(0, 140)); }
   }
+  if (!rows.length){ logRun('needs_manual', 0, notes.join(' | ')); return { competitor: competitorName, status: 'needs_manual', rows: 0, error: notes.join(' | ') || 'No prices found.' }; }
+  // Layout guard: if a source that gave many prices before now gives under a third of that, keep the earlier prices and flag it instead of replacing them.
+  try {
+    const prev = db.prepare("SELECT rows FROM competitor_price_runs WHERE accountId = ? AND competitorKey = ? AND status = 'ok' ORDER BY ranAt DESC LIMIT 1").get(accountId, key); const pn = prev ? Number(aliasVal(prev, 'rows')) || 0 : 0;
+    if (pn >= 20 && rows.length < pn / 3){ logRun('degraded', rows.length, `Only ${rows.length} prices found against ${pn} last time. The page layout may have changed; the earlier prices were kept. ` + notes.join(' | ')); return { competitor: competitorName, status: 'degraded', rows: rows.length, error: `Only ${rows.length} prices found against ${pn} last time; earlier prices kept.` }; }
+  } catch (e){}
   // Keep any person's work: verified rows and manual entries survive; only automated, unverified rows are replaced by the new capture.
   db.prepare("DELETE FROM competitor_price_points WHERE accountId = ? AND competitorKey = ? AND origin = 'auto' AND COALESCE(verified, 'N') <> 'Y' AND capturedAt < ?").run(accountId, key, now);
+  const basis = (plan.built && plan.built.basis) || profile.basis; const level = (plan.built && plan.built.priceLevel) || 'itinerary';
   const ins = db.prepare('INSERT INTO competitor_price_points (id, accountId, competitorKey, competitorName, captureId, capturedAt, origin, sourceUrl, region, itinerary, departureDate, departureMonth, lengthDays, pricePerPerson, listPrice, cabinBasis, promoFlag, promoText, promoCodes, scarcity, priceLevel, autoPrice, verified, updatedAt) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)');
-  rows.forEach(r => ins.run(generateId('PPT'), accountId, key, competitorName, runId, now, 'auto', src.url, r.region, r.itinerary, r.departureDate, r.departureDate ? r.departureDate.slice(0, 7) : null, r.lengthDays, r.pricePerPerson, r.listPrice, src.basis, r.promoFlag, r.promoText, r.promoCodes, r.scarcity, src.priceLevel, r.pricePerPerson, 'N', now));
-  db.prepare('INSERT INTO competitor_price_runs (id, accountId, competitorKey, competitorName, ranAt, status, rows, note) VALUES (?,?,?,?,?,?,?,?)').run(runId, accountId, key, competitorName, now, 'ok', rows.length, '');
-  return { competitor: competitorName, status: 'ok', rows: rows.length };
+  rows.forEach(r => ins.run(generateId('PPT'), accountId, key, competitorName, runId, now, 'auto', r._url || used[0], r.region, r.itinerary, r.departureDate, r.departureDate ? r.departureDate.slice(0, 7) : null, r.lengthDays, r.pricePerPerson, r.listPrice, basis, r.promoFlag, r.promoText, r.promoCodes, r.scarcity, level, r.pricePerPerson, 'N', now));
+  logRun('ok', rows.length, notes.join(' | '));
+  return { competitor: competitorName, status: 'ok', rows: rows.length, source: plan.origin, industry: profile.key, note: notes.join(' | ') };
 }
 function pricePointOut(r){
   const g = k => aliasVal(r, k);
@@ -35336,7 +35439,7 @@ function startPriceQuarterly(){
         if (!db.prepare('SELECT 1 AS x FROM competitor_price_runs WHERE accountId = ? LIMIT 1').get(accountId) ) continue; // the first capture is started by the account owner; quarterly runs follow
         ran++;
         const names = db.prepare('SELECT competitorName FROM competitor_profiles WHERE accountId = ?').all(accountId).map(r => aliasVal(r, 'competitorName'));
-        for (const n of names){ if (priceSourceFor(n)) { try { await capturePricesFor(accountId, n); } catch (e){ console.warn('[price-quarterly]', e.message); } } }
+        for (const n of names){ if (priceSourcesFor(accountId, n)) { try { await capturePricesFor(accountId, n); } catch (e){ console.warn('[price-quarterly]', e.message); } } }
       }
     } catch (e){ console.error('[price-quarterly]', e && e.message); }
   };
@@ -37630,7 +37733,7 @@ async function handleRequestInner(req, res) {
         dbReachable, dbMs, ...(dbError ? { dbError } : {}),
         queues: { claude: aiQueues.anthropic.snapshot(), openai: aiQueues.openai.snapshot(), xai: aiQueues.xai.snapshot(), gemini: aiQueues.gemini.snapshot(), voice: voiceQueue.snapshot() },
         dbHost: (() => { try { return process.env.DATABASE_URL ? new URL(process.env.DATABASE_URL).hostname : null; } catch (e){ return 'unparseable DATABASE_URL'; } })(),
-        buildStamp: '2026-12-10-one-engine', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
+        buildStamp: '2026-12-13-partners-persist', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
         interviewWeeklyCap: INTERVIEW_WEEKLY_CAP,
         xaiPrModel: (process.env.XAI_PR_MODEL || '').trim() || null,
         // 2026-09-27 — which vendor integrations this running instance has
@@ -42152,10 +42255,14 @@ async function handleRequestInner(req, res) {
         // 2026-09-15 — Corporate Goals, same merge-update convention as
         // productsServices above: free text, only overwritten when this
         // call actually sent a value.
-        corporateGoals: body.corporateGoals !== undefined ? body.corporateGoals : existing.corporateGoals
+        corporateGoals: body.corporateGoals !== undefined ? body.corporateGoals : existing.corporateGoals,
+        partners: Array.isArray(body.partners) ? JSON.stringify(body.partners.filter(x => typeof x === 'string' && x.trim()).map(x => x.trim().slice(0, 80)).slice(0, 300)) : existing.partners,
+        partnerChannelsJson: (body.partnerChannels && typeof body.partnerChannels === 'object' && !Array.isArray(body.partnerChannels))
+          ? JSON.stringify(Object.fromEntries(Object.entries(body.partnerChannels).filter(([k, v]) => typeof k === 'string' && Array.isArray(v)).slice(0, 300).map(([k, v]) => [k.slice(0, 80), v.filter(c => typeof c === 'string').map(c => c.slice(0, 80)).slice(0, 40)])))
+          : existing.partnerChannelsJson
       };
-      db.prepare('UPDATE accounts SET company = ?, industry = ?, footprint = ?, productsServices = ?, audience = ?, wealth = ?, wealthIndexTargetIncome = ?, activeChannels = ?, partnerCode = ?, corporateGoals = ?, billingJson = ? WHERE accountId = ?')
-        .run(merged.company, merged.industry, merged.footprint, merged.productsServices, merged.audience, merged.wealth, merged.wealthIndexTargetIncome, merged.activeChannels, merged.partnerCode, merged.corporateGoals, merged.billingJson || null, accountId);
+      db.prepare('UPDATE accounts SET company = ?, industry = ?, footprint = ?, productsServices = ?, audience = ?, wealth = ?, wealthIndexTargetIncome = ?, activeChannels = ?, partnerCode = ?, corporateGoals = ?, billingJson = ?, partners = ?, partnerChannelsJson = ? WHERE accountId = ?')
+        .run(merged.company, merged.industry, merged.footprint, merged.productsServices, merged.audience, merged.wealth, merged.wealthIndexTargetIncome, merged.activeChannels, merged.partnerCode, merged.corporateGoals, merged.billingJson || null, merged.partners || null, merged.partnerChannelsJson || null, accountId);
       return sendJson(res, 200, { updatedAt: new Date().toISOString(), company: merged.company });
     }
 
@@ -56396,7 +56503,7 @@ Write 1-3 concrete, specific observations as a single short paragraph (this is a
       return sendJson(res, 404, { error: 'not found' });
     }
     // GET  /api/accounts/:id/price-spread            — every captured price point with per-day price, confidence and a check message, plus the spread (low / median / high per competitor, region, departure month)
-    // POST /api/accounts/:id/price-spread/capture    — { competitors?: [name] } captures HX and Quark now (the same job runs every quarter)
+    // POST /api/accounts/:id/price-spread/capture    — { competitors?: [name] } captures every named competitor now (built-in HX and Quark readers, team-set pages, or the generic reader) (the same job runs every quarter)
     // POST /api/accounts/:id/price-points            — a person adds a price by hand
     // PATCH /api/accounts/:id/price-points/:pid      — { verified: 'Y'|'N', manualPrice?, manualNote?, verifiedBy? } verify, correct, or fill in
     if (parts[0] === 'api' && parts[1] === 'accounts' && (parts[3] === 'price-spread' || parts[3] === 'price-points')){
@@ -56428,6 +56535,25 @@ Write 1-3 concrete, specific observations as a single short paragraph (this is a
         const pts = db.prepare('SELECT * FROM competitor_price_points WHERE accountId = ? ORDER BY competitorName, region, departureDate').all(accountId).map(pricePointOut);
         const runs = db.prepare('SELECT competitorName, ranAt, status, rows, note FROM competitor_price_runs WHERE accountId = ? ORDER BY ranAt DESC LIMIT 20').all(accountId).map(r => ({ competitor: aliasVal(r, 'competitorName'), ranAt: aliasVal(r, 'ranAt'), status: aliasVal(r, 'status'), rows: Number(aliasVal(r, 'rows')) || 0, note: aliasVal(r, 'note') }));
         return sendJson(res, 200, { accountId, basis: 'Advertised price per person; the client side is price paid from the transaction file.', points: pts, spread: priceSpread(pts), atlas: atlasPriceSide(accountId), synopsis: (() => { const o = {}; Array.from(new Set(pts.map(p => p.competitorKey))).forEach(k => { const nm = (pts.find(p => p.competitorKey === k) || {}).competitor; try { o[k] = priceSynopsis(accountId, nm); } catch (e){} }); return o; })(), runs });
+      }
+      // GET /api/accounts/:id/price-sources — the industry profile and, for each named competitor, where its prices come from and how the last capture went
+      if (req.method === 'GET' && parts[3] === 'price-spread' && parts[4] === 'sources'){
+        const profile = priceIndustryFor(accountId);
+        const names = db.prepare('SELECT competitorName FROM competitor_profiles WHERE accountId = ?').all(accountId).map(r => aliasVal(r, 'competitorName'));
+        const competitors = names.map(n => { const plan = priceSourcesFor(accountId, n); const last = db.prepare('SELECT ranAt, status, rows, note FROM competitor_price_runs WHERE accountId = ? AND competitorKey = ? ORDER BY ranAt DESC LIMIT 1').get(accountId, ciKey(n));
+          return { competitor: n, sourceOrigin: plan ? plan.origin : 'none', reader: plan ? (plan.adapter === 'generic' ? 'Generic page reader' : plan.adapter.toUpperCase() + ' reader') : 'none', urls: plan ? plan.urls : [],
+            lastRun: last ? { ranAt: aliasVal(last, 'ranAt'), status: aliasVal(last, 'status'), rows: Number(aliasVal(last, 'rows')) || 0, note: aliasVal(last, 'note') } : null }; });
+        return sendJson(res, 200, { accountId, industry: { key: profile.key, label: profile.label, industryText: profile.industryText, unit: profile.unit, segment: profile.segment, basis: profile.basis, clientSide: profile.clientSide, needs: profile.needs }, competitors });
+      }
+      // POST /api/accounts/:id/price-spread/sources — { competitor, urls: [..up to 5 price pages], adapter?: 'hx'|'quark'|'generic' }
+      if (req.method === 'POST' && parts[3] === 'price-spread' && parts[4] === 'sources'){
+        const b = await readBody(req); const name = String(b.competitor || '').trim();
+        const urls = (Array.isArray(b.urls) ? b.urls : [b.url]).map(u => String(u || '').trim()).filter(u => /^https?:\/\/[^\s]+$/i.test(u)).slice(0, 5);
+        if (!name) return sendJson(res, 400, { error: 'competitor is required' });
+        const adapter = ['hx', 'quark', 'generic'].includes(b.adapter) ? b.adapter : '';
+        db.prepare('DELETE FROM competitor_price_sources WHERE accountId = ? AND competitorKey = ?').run(accountId, ciKey(name));
+        if (urls.length) db.prepare('INSERT INTO competitor_price_sources (accountId, competitorKey, competitorName, urlsJson, adapter, notes, updatedAt, updatedBy) VALUES (?,?,?,?,?,?,?,?)').run(accountId, ciKey(name), name, JSON.stringify(urls), adapter, String(b.notes || '').slice(0, 300), new Date().toISOString(), String(b.by || '').slice(0, 80));
+        return sendJson(res, 200, { ok: true, competitor: name, urls });
       }
       if (req.method === 'POST' && parts[3] === 'price-spread' && parts[4] === 'capture'){
         const body = await readBody(req);
