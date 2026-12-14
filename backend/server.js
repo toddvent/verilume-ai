@@ -11775,18 +11775,32 @@ async function scanFileForThreats(buffer){
     }
   }
   if (process.env.CLOUDMERSIVE_API_KEY){
-    try {
-      const resp = await fetch('https://api.cloudmersive.com/virus/scan/file', {
-        method: 'POST',
-        headers: { 'Apikey': process.env.CLOUDMERSIVE_API_KEY, 'Content-Type': 'application/octet-stream' },
-        body: buffer
-      });
-      if (!resp.ok) return { status: 'error', provider: 'cloudmersive', detail: `HTTP ${resp.status}` };
-      const data = await resp.json();
-      return { status: data.CleanResult ? 'clean' : 'infected', provider: 'cloudmersive', detail: JSON.stringify(data.FoundViruses || []) };
-    } catch (e){
-      return { status: 'error', provider: 'cloudmersive', detail: e.message };
+    const mb = (buffer.length/1048576).toFixed(1);
+    let lastDetail = '';
+    for (let attempt = 0; attempt < 2; attempt++){
+      try {
+        const fd = new FormData();
+        fd.append('inputFile', new Blob([buffer]), 'upload.bin');
+        const ctl = new AbortController();
+        const timer = setTimeout(() => ctl.abort(), 100000);
+        let resp;
+        try {
+          resp = await fetch('https://api.cloudmersive.com/virus/scan/file', { method: 'POST', headers: { 'Apikey': process.env.CLOUDMERSIVE_API_KEY }, body: fd, signal: ctl.signal });
+        } finally { clearTimeout(timer); }
+        if (!resp.ok){
+          let body = '';
+          try { body = (await resp.text()).slice(0, 200); } catch (_) {}
+          lastDetail = `The virus scanner answered HTTP ${resp.status} for a ${mb} MB file${body ? ' (' + body.replace(/\s+/g,' ') + ')' : ''}.` + (resp.status === 401 || resp.status === 403 ? ' Check the Cloudmersive API key.' : resp.status === 429 ? ' The Cloudmersive quota is used up.' : (resp.status === 400 || resp.status === 413) ? ' The file may be over the Cloudmersive plan size limit.' : '');
+          if (resp.status >= 500) continue;
+          return { status: 'error', provider: 'cloudmersive', detail: lastDetail };
+        }
+        const data = await resp.json();
+        return { status: data.CleanResult ? 'clean' : 'infected', provider: 'cloudmersive', detail: JSON.stringify(data.FoundViruses || []) };
+      } catch (e){
+        lastDetail = e && e.name === 'AbortError' ? `The virus scanner took too long on a ${mb} MB file.` : `The virus scanner could not be reached: ${e.message}`;
+      }
     }
+    return { status: 'error', provider: 'cloudmersive', detail: lastDetail };
   }
   return { status: 'not_configured', provider: null, detail: 'No local clamscan binary and no CLOUDMERSIVE_API_KEY configured in this environment.' };
 }
@@ -37805,7 +37819,7 @@ async function handleRequestInner(req, res) {
         dbReachable, dbMs, ...(dbError ? { dbError } : {}),
         queues: { claude: aiQueues.anthropic.snapshot(), openai: aiQueues.openai.snapshot(), xai: aiQueues.xai.snapshot(), gemini: aiQueues.gemini.snapshot(), voice: voiceQueue.snapshot() },
         dbHost: (() => { try { return process.env.DATABASE_URL ? new URL(process.env.DATABASE_URL).hostname : null; } catch (e){ return 'unparseable DATABASE_URL'; } })(),
-        buildStamp: '2026-12-20-multiselect-tags', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
+        buildStamp: '2026-12-21-scan-detail', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
         interviewWeeklyCap: INTERVIEW_WEEKLY_CAP,
         xaiPrModel: (process.env.XAI_PR_MODEL || '').trim() || null,
         // 2026-09-27 — which vendor integrations this running instance has
@@ -52060,7 +52074,7 @@ Submit the rewritten copy with the submit_copy tool.`;
         db.prepare(`INSERT INTO uploaded_files (id, accountId, purpose, originalFilename, mimeType, sizeBytes, sha256, dataUrl, status, piiScanFindings, virusScanStatus, virusScanProvider, virusScanDetail, uploadedBy, createdAt)
           VALUES (?,?,?,?,?,?,?,NULL,?,?,?,?,?,?,?)`)
           .run(id, accountId, purpose, body.filename || null, mimeType, sizeBytes, sha256, status, JSON.stringify([]), effectiveScan.status, effectiveScan.provider, effectiveScan.detail, uploadedBy, now);
-        return sendJson(res, 422, { id, status, virusScan: effectiveScan });
+        return sendJson(res, 422, { id, status, virusScan: effectiveScan, error: status === 'rejected_scan_unavailable' ? (effectiveScan.detail || 'The virus scan could not run.') : undefined });
       }
 
       db.prepare(`INSERT INTO uploaded_files (id, accountId, purpose, originalFilename, mimeType, sizeBytes, sha256, dataUrl, status, piiScanFindings, virusScanStatus, virusScanProvider, virusScanDetail, uploadedBy, createdAt)
