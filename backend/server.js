@@ -1015,6 +1015,10 @@ ensureColumn('accounts', 'voiceApprovedAt', 'TEXT');
 // own addressable thing, not fragments of one blob. See
 // runBrandVoiceContest() below for how these get filled in.
 ensureColumn('accounts', 'visionStatement', 'TEXT');
+ensureColumn('accounts', 'brandVoiceDraft', 'TEXT');
+ensureColumn('accounts', 'brandVoiceText', 'TEXT');
+ensureColumn('accounts', 'brandVoiceApprovedAt', 'TEXT');
+ensureColumn('accounts', 'brandVoiceBuiltCount', 'INTEGER');
 ensureColumn('uploaded_files', 'fileRemovedAt', 'TEXT');
 ensureColumn('accounts', 'longformVoiceExample', 'TEXT');
 // 2026-09-14 — Brand Video Script Strategy, the 3rd contest type (per direct
@@ -5951,7 +5955,7 @@ async function generateBrandVoiceCandidate(angle, account, extra){
     // 2026-09-13 fix, per direct instruction — video belongs to Campaign
     // Copy's sample context, not Overall Voice/Brand Voice generation.
     const sampleContext = await brandWritingSampleContext(account.accountId, { includeVideo: false });
-    const voiceGuideText = (account.voiceGuideText || '').slice(0, 1200).trim();
+    const voiceGuideText = voiceGuideFor(account);
     // 2026-09-12, per direct instruction ("Agentic Optimization... we don't
     // want to waste clients time asking for sample writings and other work
     // if it adds no incremental value downstream") — the account's own real
@@ -6751,7 +6755,7 @@ function redactBrandVoiceCandidatesForClient(candidates){
 // Todd's own answer ("User should select after rating all results").
 function buildVideoStrategyPrompt(account){
   const context = brandVoiceCriticalMessagesContext(account, {});
-  const voiceGuideText = (account.voiceGuideText || '').slice(0, 1200).trim();
+  const voiceGuideText = voiceGuideFor(account);
   return `You are a brand video strategist proposing ONE video design strategy for this brand's entire collection of destination/Creative-Focus-Group videos, as part of a panel where several different strategies are being compared side by side.
 
 COMPANY: ${account.company || '(name not set)'} — Industry: ${account.industry || '(not set)'}
@@ -7005,7 +7009,7 @@ const VIDEO_SCRIPT_BEAT_SCHEMA = {
 // generator at all, regardless of tagging).
 function videoScriptPromptContext(account, creativeMarket){
   const context = brandVoiceCriticalMessagesContext(account, {});
-  const voiceGuideText = (account.voiceGuideText || '').slice(0, 1200).trim();
+  const voiceGuideText = voiceGuideFor(account);
   const visionStatement = (account.visionStatement || '').trim();
   return { context, voiceGuideText, visionStatement };
 }
@@ -29361,6 +29365,59 @@ Write 1-3 concrete, specific observations as a single short paragraph (this is a
   return { contributionId, summary };
 }
 
+
+// Brand voice built from the weighted sample set (2026-12-25). Samples are weighted by SAMPLE_CATEGORY_WEIGHT; PR / internal comms
+// (weight 0) and video (campaign-side only) are left out; the result is a DRAFT the client reviews and edits before it is approved.
+async function voiceSampleList(accountId){
+  const rows = db.prepare(`SELECT * FROM brand_writing_samples WHERE accountId = ? AND (excluded IS NULL OR excluded = 0) AND (uploadedFileId IS NOT NULL OR sourceType = 'url_fetch')`).all(accountId);
+  const patterns = {};
+  try { getBrandWritingSampleStyleContributions(accountId).filter(c => c.status !== 'removed').forEach(c => { let o = null; try { o = JSON.parse(c.contentJson); } catch (e){} if (o && o.summary && !patterns[c.sampleId]) patterns[c.sampleId] = String(o.summary); }); } catch (e){}
+  const out = [];
+  for (const sm of rows){
+    if (sm.sourceType === 'video_analysis' || VIDEO_SAMPLE_CATEGORIES.has(sm.category)) continue;
+    const weight = sampleWeight(sm);
+    if (!(weight > 0)) continue;
+    let text = '';
+    try {
+      if (sm.sourceType === 'url_fetch') text = sm.extractedText || '';
+      else { const file = db.prepare('SELECT * FROM uploaded_files WHERE id = ?').get(sm.uploadedFileId); text = await extractSampleText(file) || ''; }
+    } catch (e){}
+    text = String(text).replace(/\s+/g, ' ').trim();
+    if (text.length < 80) continue;
+    out.push({ id: sm.id, title: sm.title, category: sm.category, categoryLabel: categoryLabel(sm.category), docDate: sm.docDate, outcome: sm.outcome || null, weight, text, pattern: patterns[sm.id] || '' });
+  }
+  out.sort((a, b) => b.weight - a.weight || String(b.docDate).localeCompare(String(a.docDate)));
+  return out;
+}
+async function buildBrandVoiceDraft(accountId){
+  const list = await voiceSampleList(accountId);
+  if (list.length < 2) { const e = new Error('Add at least two readable sample writings first (' + list.length + ' usable now). A voice needs more than one sample to show a pattern.'); e.statusCode = 400; throw e; }
+  const use = list.slice(0, 12);
+  const blocks = use.map((x, i) => `SAMPLE ${i + 1}: "${x.title}" (${x.categoryLabel}, ${x.docDate}, weight ${x.weight}${x.outcome === 'rejected' ? ', CLIENT-REJECTED: an example of what NOT to do' : x.outcome === 'approved' ? ', client-approved' : ''})\n${x.pattern ? 'Observed style: ' + x.pattern.slice(0, 500) + '\n' : ''}Excerpt: ${x.text.slice(0, 1200)}`);
+  const out = await callClaudeForJSON({ model: ANTHROPIC_STANDARD_MODEL, maxTokens: 1100, timeoutMs: 70000, toolName: 'submit_brand_voice', toolDescription: 'Submit the brand voice drawn from the weighted samples.',
+    schema: { type: 'object', properties: {
+      overall: { type: 'string', description: 'Three to five sentences describing the brand voice shared across the samples.' },
+      consistent: { type: 'array', items: { type: 'string' }, description: '4 to 7 traits that hold across several of the heavier-weighted samples: tone, vocabulary, sentence rhythm, structure.' },
+      byPurpose: { type: 'array', items: { type: 'object', properties: { purpose: { type: 'string' }, note: { type: 'string' } }, required: ['purpose', 'note'] }, description: 'How the voice shifts by writing purpose, only where the samples show a real difference.' },
+      avoid: { type: 'array', items: { type: 'string' }, description: 'What the samples never do, or what rejected samples show to avoid.' }
+    }, required: ['overall', 'consistent', 'byPurpose', 'avoid'] },
+    content: `Draw one brand voice from these real writing samples. Each has a WEIGHT showing how much it should count: a trait shared across heavier-weighted samples (brochures, campaign work, approved copy) outweighs a trait seen only in a lighter one (an email, a template). A quirk of a single sample is not a brand rule, so leave it out. Treat anything marked rejected as what to avoid.\n\nRules:\n- Describe voice and style only: tone, vocabulary, sentence rhythm, structure, register.\n- Do not repeat prices, dates, offers, promotions, statistics or product facts from the samples.\n- Use only what the samples show. Do not invent.\n\n${blocks.join('\n\n')}\n\nSubmit via the submit_brand_voice tool.` });
+  const list2 = (a) => (Array.isArray(a) ? a : []).map(x => String(x || '').trim().replace(/[.;]+$/, '')).filter(Boolean);
+  const text = [
+    String(out.overall || '').trim(),
+    list2(out.consistent).length ? 'Consistent across your samples: ' + list2(out.consistent).join('; ') + '.' : '',
+    (Array.isArray(out.byPurpose) ? out.byPurpose : []).filter(p => p && p.purpose && p.note).length ? 'By writing purpose:\n' + out.byPurpose.filter(p => p && p.purpose && p.note).map(p => `- ${String(p.purpose).trim()}: ${String(p.note).trim()}`).join('\n') : '',
+    list2(out.avoid).length ? 'Avoid: ' + list2(out.avoid).join('; ') + '.' : ''
+  ].filter(Boolean).join('\n\n');
+  return { text, used: use.map(x => ({ title: x.title, category: x.categoryLabel, weight: x.weight, docDate: x.docDate })), considered: list.length };
+}
+// Positioning statement plus the approved brand voice, for every prompt that reads the account's voice.
+function voiceGuideFor(account){
+  const pos = String(aliasVal(account, 'voiceGuideText') || '').trim();
+  const bv = String(aliasVal(account, 'brandVoiceText') || '').trim();
+  return [pos, bv && ('BRAND VOICE (drawn from the client\'s weighted sample writings and approved by the client):\n' + bv)].filter(Boolean).join('\n\n').slice(0, 2200);
+}
+
 async function extractSampleText(uploadedFile){
   if (!uploadedFile) return null;
   // Text read once at upload and stored on the sample: no re-parse, and the
@@ -34705,7 +34762,7 @@ async function generateVendorBrandVoiceCopy(vendorKey, account, extra, timeoutMs
     // 2026-09-13 fix, per direct instruction — video belongs to Campaign
     // Copy's sample context, not Overall Voice/Brand Voice generation.
     const sampleContext = await brandWritingSampleContext(account.accountId, { includeVideo: false });
-    const voiceGuideText = (account.voiceGuideText || '').slice(0, 1200).trim();
+    const voiceGuideText = voiceGuideFor(account);
     // 2026-09-12, per direct instruction ("Agentic Optimization... we don't
     // want to waste clients time asking for sample writings and other work
     // if it adds no incremental value downstream") — the account's own real
@@ -37865,7 +37922,7 @@ async function handleRequestInner(req, res) {
         dbReachable, dbMs, ...(dbError ? { dbError } : {}),
         queues: { claude: aiQueues.anthropic.snapshot(), openai: aiQueues.openai.snapshot(), xai: aiQueues.xai.snapshot(), gemini: aiQueues.gemini.snapshot(), voice: voiceQueue.snapshot() },
         dbHost: (() => { try { return process.env.DATABASE_URL ? new URL(process.env.DATABASE_URL).hostname : null; } catch (e){ return 'unparseable DATABASE_URL'; } })(),
-        buildStamp: '2026-12-25-sample-text-once', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
+        buildStamp: '2026-12-26-brand-voice', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
         interviewWeeklyCap: INTERVIEW_WEEKLY_CAP,
         xaiPrModel: (process.env.XAI_PR_MODEL || '').trim() || null,
         // 2026-09-27 — which vendor integrations this running instance has
@@ -40657,6 +40714,7 @@ async function handleRequestInner(req, res) {
       const add = (label, text, max) => { const t = String(text || '').trim(); if (t){ used.push(label); blocks.push(`${label.toUpperCase()}:\n${t.slice(0, max || 1200)}`); } };
       const prods = productsPromptBlock(accountId); if (prods) add('Products', prods, 2200); else add('Products', g('productsServices'), 800);
       add('Brand positioning statement (the client\'s own words. Keep its facts and brand pillars)', g('voiceGuideText'), 2200);
+      add('Brand voice (drawn from the weighted samples and approved by the client)', g('brandVoiceText'), 2400);
       add('Style guide', g('styleNotes'), 1600);
       add('Voice contest winner (the voice the client chose)', [g('visionStatement') && ('Vision statement: ' + g('visionStatement')), g('longformVoiceExample') && ('Longform example: ' + g('longformVoiceExample'))].filter(Boolean).join('\n'), 2400);
       add('Sample writings', smp.blocks.join('\n\n'), 4800);
@@ -52296,6 +52354,38 @@ Submit the rewritten copy with the submit_copy tool.`;
         cleared++; freed += String(du).length;
       }
       return sendJson(res, 200, { cleared, keptBecauseTextUnreadable: kept, freedMB: Math.round(freed / 1048576 * 10) / 10 });
+    }
+
+    // GET/POST /api/accounts/:id/brand-voice, POST .../brand-voice/draft — the voice drawn from the weighted samples. A draft is stored but never used until the client approves it.
+    if (parts.length >= 4 && parts[0] === 'api' && parts[1] === 'accounts' && parts[3] === 'brand-voice' && (parts.length === 4 || (parts.length === 5 && parts[4] === 'draft'))){
+      const accountId = decodeURIComponent(parts[2]);
+      if (!requireAccount(req, res, accountId)) return;
+      const a = db.prepare('SELECT * FROM accounts WHERE accountId = ?').get(accountId);
+      if (!a) return sendJson(res, 404, { error: 'account not found' });
+      const g = (k) => { const v = aliasVal(a, k); return v == null ? '' : String(v); };
+      if (req.method === 'GET' && parts.length === 4){
+        const list = await voiceSampleList(accountId);
+        const built = Number(aliasVal(a, 'brandVoiceBuiltCount')) || 0;
+        const added = Math.max(0, list.length - built);
+        const refreshSuggested = !!g('brandVoiceText') && built > 0 && added >= Math.max(3, Math.ceil(built * 0.5));
+        return sendJson(res, 200, { text: g('brandVoiceText'), draft: g('brandVoiceDraft'), approvedAt: g('brandVoiceApprovedAt') || null, samples: list.map(x => ({ title: x.title, category: x.categoryLabel, weight: x.weight, docDate: x.docDate })), addedSinceApproval: built ? added : 0, refreshSuggested });
+      }
+      if (req.method === 'POST' && parts.length === 5){
+        try {
+          const r = await buildBrandVoiceDraft(accountId);
+          db.prepare('UPDATE accounts SET brandVoiceDraft = ? WHERE accountId = ?').run(r.text, accountId);
+          return sendJson(res, 200, { draft: r.text, used: r.used, considered: r.considered });
+        } catch (e){ return sendJson(res, e.statusCode || 502, { error: e.message }); }
+      }
+      if (req.method === 'POST' && parts.length === 4){
+        const body = await readBody(req).catch(() => ({})) || {};
+        const text = String(body.text || '').trim().slice(0, 6000);
+        if (!text) return sendJson(res, 400, { error: 'Add the brand voice text before saving.' });
+        const list = await voiceSampleList(accountId);
+        const now = new Date().toISOString();
+        db.prepare('UPDATE accounts SET brandVoiceText = ?, brandVoiceDraft = NULL, brandVoiceApprovedAt = ?, brandVoiceBuiltCount = ? WHERE accountId = ?').run(text, now, list.length, accountId);
+        return sendJson(res, 200, { saved: true, approvedAt: now });
+      }
     }
 
     // POST /api/accounts/:id/brand-writing-samples/fetch-url (round
