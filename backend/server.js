@@ -28628,7 +28628,8 @@ function sendJson(res, status, obj){
   res.end(body);
 }
 
-function readBody(req){
+function readBody(req, maxBytes){
+  const cap = maxBytes || 40_000_000;
   return new Promise((resolve, reject) => {
     let data = '';
     // Raised from 2MB (round 132bp) — the shared uploads pipeline now also
@@ -28639,7 +28640,7 @@ function readBody(req){
     // needed headroom above the prior 20MB ceiling or every video at or
     // near that cap would hit this connection-reset path before
     // analyzeVideoSample's own, cleaner error response ever ran.
-    req.on('data', chunk => { data += chunk; if (data.length > 40_000_000) req.destroy(); });
+    req.on('data', chunk => { data += chunk; if (data.length > cap) req.destroy(); });
     req.on('end', () => {
       if (!data) return resolve({});
       try { resolve(JSON.parse(data)); }
@@ -37830,7 +37831,7 @@ async function handleRequestInner(req, res) {
         dbReachable, dbMs, ...(dbError ? { dbError } : {}),
         queues: { claude: aiQueues.anthropic.snapshot(), openai: aiQueues.openai.snapshot(), xai: aiQueues.xai.snapshot(), gemini: aiQueues.gemini.snapshot(), voice: voiceQueue.snapshot() },
         dbHost: (() => { try { return process.env.DATABASE_URL ? new URL(process.env.DATABASE_URL).hostname : null; } catch (e){ return 'unparseable DATABASE_URL'; } })(),
-        buildStamp: '2026-12-24-brand-prompt-inputs', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
+        buildStamp: '2026-12-24-large-uploads', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
         interviewWeeklyCap: INTERVIEW_WEEKLY_CAP,
         xaiPrModel: (process.env.XAI_PR_MODEL || '').trim() || null,
         // 2026-09-27 — which vendor integrations this running instance has
@@ -52053,7 +52054,7 @@ Submit the rewritten copy with the submit_copy tool.`;
     if (req.method === 'POST' && parts.length === 4 && parts[0] === 'api' && parts[1] === 'accounts' && parts[3] === 'uploads'){
       const accountId = decodeURIComponent(parts[2]);
       if (!requireAccount(req, res, accountId)) return;
-      const body = await readBody(req);
+      const body = await readBody(req, 110_000_000);
       if (!body.dataUrl || typeof body.dataUrl !== 'string') return sendJson(res, 400, { error: 'dataUrl (base64 data URI) is required' });
       const match = body.dataUrl.match(/^data:([^;]+);base64,(.+)$/);
       if (!match) return sendJson(res, 400, { error: 'dataUrl must be a base64 data URI, e.g. "data:text/csv;base64,..."' });
@@ -52129,7 +52130,7 @@ Submit the rewritten copy with the submit_copy tool.`;
     if (req.method === 'POST' && parts.length === 4 && parts[0] === 'api' && parts[1] === 'accounts' && parts[3] === 'brand-writing-samples'){
       const accountId = decodeURIComponent(parts[2]);
       if (!requireAccount(req, res, accountId)) return;
-      const body = await readBody(req);
+      const body = await readBody(req, 110_000_000);
       const category = (body.category || '').trim();
       const validCategory = BRAND_WRITING_SAMPLE_CATEGORIES.find(c => c.id === category);
       if (!validCategory) return sendJson(res, 400, { error: `category must be one of: ${BRAND_WRITING_SAMPLE_CATEGORIES.map(c => c.id).join(', ')}` });
