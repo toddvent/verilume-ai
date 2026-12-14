@@ -29415,7 +29415,12 @@ async function buildBrandVoiceDraft(accountId){
 function voiceGuideFor(account){
   const pos = String(aliasVal(account, 'voiceGuideText') || '').trim();
   const bv = String(aliasVal(account, 'brandVoiceText') || '').trim();
-  return [pos, bv && ('BRAND VOICE (drawn from the client\'s weighted sample writings and approved by the client):\n' + bv)].filter(Boolean).join('\n\n').slice(0, 2200);
+  const approvedDesc = aliasVal(account, 'brandDescriptionApproved') == 1 ? String(aliasVal(account, 'assessmentDescription') || '').trim() : '';
+  return [
+    pos && ('BRAND POSITIONING STATEMENT (the client\'s own wording):\n' + pos),
+    approvedDesc && ('BRAND DESCRIPTION PROMPT (approved by the client; it already combines their positioning, products, style guide, weighted sample writings and website):\n' + approvedDesc),
+    bv && ('BRAND VOICE (drawn from the client\'s weighted sample writings and approved by the client):\n' + bv)
+  ].filter(Boolean).join('\n\n').slice(0, 3200);
 }
 
 async function extractSampleText(uploadedFile){
@@ -37922,7 +37927,7 @@ async function handleRequestInner(req, res) {
         dbReachable, dbMs, ...(dbError ? { dbError } : {}),
         queues: { claude: aiQueues.anthropic.snapshot(), openai: aiQueues.openai.snapshot(), xai: aiQueues.xai.snapshot(), gemini: aiQueues.gemini.snapshot(), voice: voiceQueue.snapshot() },
         dbHost: (() => { try { return process.env.DATABASE_URL ? new URL(process.env.DATABASE_URL).hostname : null; } catch (e){ return 'unparseable DATABASE_URL'; } })(),
-        buildStamp: '2026-12-26-brand-voice', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
+        buildStamp: '2026-12-27-prompt-carries-voice', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
         interviewWeeklyCap: INTERVIEW_WEEKLY_CAP,
         xaiPrModel: (process.env.XAI_PR_MODEL || '').trim() || null,
         // 2026-09-27 — which vendor integrations this running instance has
@@ -40717,13 +40722,10 @@ async function handleRequestInner(req, res) {
       add('Brand voice (drawn from the weighted samples and approved by the client)', g('brandVoiceText'), 2400);
       add('Style guide', g('styleNotes'), 1600);
       add('Voice contest winner (the voice the client chose)', [g('visionStatement') && ('Vision statement: ' + g('visionStatement')), g('longformVoiceExample') && ('Longform example: ' + g('longformVoiceExample'))].filter(Boolean).join('\n'), 2400);
-      add('Sample writings', smp.blocks.join('\n\n'), 4800);
-      try {
-        const byPurpose = {};
-        getBrandWritingSampleStyleContributions(accountId).filter(c => c.status === 'applied').forEach(c => { let o = null; try { o = JSON.parse(c.contentJson); } catch (e){} if (o && o.summary){ const k = c.writingPurpose || 'general'; (byPurpose[k] = byPurpose[k] || []).push(String(o.summary).slice(0, 500)); } });
-        const lines = Object.keys(byPurpose).map(k => `${categoryLabel(k)}: ${byPurpose[k].slice(0, 3).join(' ')}`);
-        if (lines.length) add('Style patterns learned from the samples, by writing purpose', lines.join('\n'), 2000);
-      } catch (e){}
+      let weighted = [];
+      try { weighted = (await voiceSampleList(accountId)).slice(0, 8); } catch (e){}
+      if (weighted.length >= 2) add('Sample writings, heaviest first (the weight shows how much each counts toward the voice)', weighted.map(x => `--- "${x.title}" (${x.categoryLabel}, ${x.docDate}, weight ${x.weight}${x.outcome === 'rejected' ? ', CLIENT-REJECTED: an example of what NOT to do' : ''}) ---\n${x.pattern ? 'Observed style: ' + x.pattern.slice(0, 450) + '\n' : ''}${x.text.slice(0, 800)}`).join('\n\n'), 6200);
+      else add('Sample writings', smp.blocks.join('\n\n'), 4800);
       let web = null; try { web = websiteContextRollup(accountId); } catch (e){}
       if (web) add('Website understanding', websiteSnapshotText(web), 1500);
       add('Company', [g('company'), g('industry') && ('Industry: ' + g('industry')), g('audience') && ('Audience: ' + g('audience')), g('wealth') && ('Wealth tier: ' + g('wealth'))].filter(Boolean).join('. '), 500);
@@ -40750,7 +40752,7 @@ async function handleRequestInner(req, res) {
             weAvoid: { type: 'array', items: { type: 'string' }, description: '3 to 5 words, claims or styles the brand avoids, from the style guide and what the samples never do.' },
             guardrails: { type: 'array', items: { type: 'string' }, description: '2 to 4 rules for any copy written from this prompt.' }
           }, required: ['whoWeAre', 'whoWeServe', 'whatSetsUsApart', 'howWeSound', 'weSay', 'weAvoid', 'guardrails'] },
-          content: `Write the brand description prompt for this company. It is a standing brief that sits at the top of every AI copywriting request for the brand (ads, email, PR, contest entries), so it must still be true a year from now.\n\nRules:\n- Describe identity, audience, what is distinctive and how the brand sounds. Match the voice shown in the sample writings and, when supplied, the voice contest winner.\n- When a brand positioning statement is supplied, it is the client\'s own wording: keep its facts, its brand pillars and its phrasing wherever they are timeless, and build the rest around it rather than rewriting it.\n- Leave out anything that goes out of date or is internal: news, releases, dates, record results, prices, discounts, promotions, award counts, itinerary counts, ratings, scores, strengths and weaknesses of the team, and market commentary.\n- Never address the reader, ask for corrections, or describe the material as a first read. This is an instruction to a copywriter, not a report to the client.\n- Use only the material below. Do not invent facts.\n\n${blocks.join('\n\n')}${compBlock}\n\nSubmit via the brand_description_prompt tool.` });
+          content: `Write the brand description prompt for this company. It is a standing brief that sits at the top of every AI copywriting request for the brand (ads, email, PR, contest entries), so it must still be true a year from now.\n\nRules:\n- Describe identity, audience, what is distinctive and how the brand sounds. Match the voice shown in the sample writings and, when supplied, the voice contest winner. The samples are weighted: a trait shared across the heavier-weighted samples is a brand rule, while a quirk of one lighter sample is not. Anything marked rejected shows what to avoid.\n- When a brand positioning statement is supplied, it is the client\'s own wording: keep its facts, its brand pillars and its phrasing wherever they are timeless, and build the rest around it rather than rewriting it.\n- Leave out anything that goes out of date or is internal: news, releases, dates, record results, prices, discounts, promotions, award counts, itinerary counts, ratings, scores, strengths and weaknesses of the team, and market commentary.\n- Never address the reader, ask for corrections, or describe the material as a first read. This is an instruction to a copywriter, not a report to the client.\n- Use only the material below. Do not invent facts.\n\n${blocks.join('\n\n')}${compBlock}\n\nSubmit via the brand_description_prompt tool.` });
         const list = (arr) => (Array.isArray(arr) ? arr : []).map(x => String(x || '').trim().replace(/[.;]+$/, '')).filter(Boolean);
         const rules = list(out.guardrails); if (!rules.some(r => /price|promotion|date/i.test(r))) rules.push('State no prices, dates, promotions, awards or statistics unless they are supplied with the request');
         const text = [
