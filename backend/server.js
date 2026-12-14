@@ -18853,6 +18853,7 @@ function createSession(accountId, memberId){
   const expiresAt = new Date(now.getTime() + SESSION_LIFETIME_MS).toISOString();
   db.prepare('INSERT INTO sessions (token, accountId, memberId, createdAt, expiresAt) VALUES (?,?,?,?,?)')
     .run(token, accountId, memberId || null, now.toISOString(), expiresAt);
+  if (memberId){ try { db.prepare('UPDATE team_members SET lastloginat = ? WHERE id = ?').run(now.toISOString(), memberId); } catch (e){} }
   return { token, expiresAt };
 }
 
@@ -26905,6 +26906,8 @@ ensureColumn('team_members', 'invitesentat', 'TEXT');
 ensureColumn('team_members', 'invitestatus', 'TEXT');
 ensureColumn('team_members', 'inviteerror', 'TEXT');
 ensureColumn('team_members', 'invitevia', 'TEXT');
+ensureColumn('team_members', 'inviteacceptedat', 'TEXT');
+ensureColumn('team_members', 'lastloginat', 'TEXT');
 async function sendMemberInvite(memberId, { accountId, name, email, invitedByName, phone, via }){
   via = (via === 'text' || via === 'both') ? via : 'email';
   const now = new Date();
@@ -26940,7 +26943,7 @@ async function sendMemberInvite(memberId, { accountId, name, email, invitedByNam
   const sentVia = [emailStatus === 'sent' ? 'email' : '', smsStatus === 'sent' ? 'text' : ''].filter(Boolean);
   const errs = [emailError ? 'Email: ' + emailError : '', smsError ? 'Text: ' + smsError : ''].filter(Boolean).join('. ');
   try {
-    db.prepare('UPDATE team_members SET invitesentat = ?, invitestatus = ?, inviteerror = ?, invitevia = ? WHERE id = ?')
+    db.prepare('UPDATE team_members SET inviteacceptedat = NULL, invitesentat = ?, invitestatus = ?, inviteerror = ?, invitevia = ? WHERE id = ?')
       .run(new Date().toISOString(), sentVia.length ? 'sent' : 'failed', errs ? errs.slice(0, 200) : null, sentVia.join('+') || null, memberId);
   } catch (e){ console.warn('could not record invite status:', e.message); }
   return { link, expiresAt, emailStatus, smsStatus, sentVia, anySent: sentVia.length > 0 };
@@ -37798,7 +37801,7 @@ async function handleRequestInner(req, res) {
         dbReachable, dbMs, ...(dbError ? { dbError } : {}),
         queues: { claude: aiQueues.anthropic.snapshot(), openai: aiQueues.openai.snapshot(), xai: aiQueues.xai.snapshot(), gemini: aiQueues.gemini.snapshot(), voice: voiceQueue.snapshot() },
         dbHost: (() => { try { return process.env.DATABASE_URL ? new URL(process.env.DATABASE_URL).hostname : null; } catch (e){ return 'unparseable DATABASE_URL'; } })(),
-        buildStamp: '2026-12-16-simple-kpi', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
+        buildStamp: '2026-12-17-invite-status', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
         interviewWeeklyCap: INTERVIEW_WEEKLY_CAP,
         xaiPrModel: (process.env.XAI_PR_MODEL || '').trim() || null,
         // 2026-09-27 — which vendor integrations this running instance has
@@ -39379,6 +39382,7 @@ async function handleRequestInner(req, res) {
       syncSiblingPasswords(member.id, hash, salt);
       db.prepare('UPDATE password_resets SET usedAt = ? WHERE token = ?').run(new Date().toISOString(), body.resetToken);
       db.prepare('DELETE FROM sessions WHERE memberId = ?').run(member.id);
+      try { db.prepare("UPDATE team_members SET inviteacceptedat = ? WHERE id = ? AND invitestatus = 'sent' AND inviteacceptedat IS NULL").run(new Date().toISOString(), member.id); } catch (e){}
       const session = createSession(member.accountId, member.id);
       return sendJson(res, 200, { ok: true, accountId: member.accountId, memberId: member.id, token: session.token, expiresAt: session.expiresAt });
     }
@@ -58057,13 +58061,13 @@ Write 1-3 concrete, specific observations as a single short paragraph (this is a
       // Explicit column list (not SELECT *) as of 2026-08-18 — team_members
       // now carries passwordHash/passwordSalt (registration rebuild) and
       // those must never leave the server, hashed or not.
-      const team = db.prepare(`SELECT id, accountId, name, functionGroup, level, reportsToId, createdAt, email, isAdmin, status, phone, phoneVerifiedAt, mustChangePassword, memberkind, handle, rolelabel, categories, accessexpiresat, phoneext, accesslevel, exportfeeds, spendauthority, spendunlimited, mfasms, invitesentat, invitestatus, inviteerror, invitevia, startpage FROM team_members WHERE accountId = ? ORDER BY createdAt ASC`).all(accountId);
+      const team = db.prepare(`SELECT id, accountId, name, functionGroup, level, reportsToId, createdAt, email, isAdmin, status, phone, phoneVerifiedAt, mustChangePassword, memberkind, handle, rolelabel, categories, accessexpiresat, phoneext, accesslevel, exportfeeds, spendauthority, spendunlimited, mfasms, invitesentat, invitestatus, inviteerror, invitevia, inviteacceptedat, lastloginat, startpage FROM team_members WHERE accountId = ? ORDER BY createdAt ASC`).all(accountId);
       team.forEach(m => {
         m.startPage = m.startpage || null; delete m.startpage;
         if (!m.handle){ m.handle = generateHandle(accountId, m.name, m.id); try { db.prepare('UPDATE team_members SET handle = ? WHERE id = ?').run(m.handle, m.id); } catch (e){} }
         m.accessExpiresAt = m.accessexpiresat || null; delete m.accessexpiresat; m.memberKind = m.memberkind || 'internal'; m.roleLabel = m.rolelabel || ''; m.phoneExt = m.phoneext || ''; delete m.phoneext; m.accessLevel = m.accesslevel || ((m.memberKind === 'viewer' || m.memberKind === 'leader' || m.memberKind === 'recipient') ? 'view' : 'edit'); delete m.accesslevel; try { m.exportFeeds = JSON.parse(m.exportfeeds || '[]'); } catch (e){ m.exportFeeds = []; } delete m.exportfeeds; let c = []; try { c = JSON.parse(m.categories || '[]'); } catch (e){} m.categories = c;
         delete m.memberkind; delete m.rolelabel;
-        m.spendAuthority = (m.spendauthority === null || m.spendauthority === undefined) ? null : Number(m.spendauthority); m.spendUnlimited = Number(m.spendunlimited) === 1; delete m.spendauthority; delete m.spendunlimited; m.mfaSms = Number(m.mfasms) === 1; delete m.mfasms; m.inviteSentAt = m.invitesentat || null; m.inviteStatus = m.invitestatus || null; m.inviteError = m.inviteerror || null; m.inviteVia = m.invitevia || null; delete m.invitevia; delete m.invitesentat; delete m.invitestatus; delete m.inviteerror;
+        m.spendAuthority = (m.spendauthority === null || m.spendauthority === undefined) ? null : Number(m.spendauthority); m.spendUnlimited = Number(m.spendunlimited) === 1; delete m.spendauthority; delete m.spendunlimited; m.mfaSms = Number(m.mfasms) === 1; delete m.mfasms; m.inviteSentAt = m.invitesentat || null; m.inviteStatus = m.invitestatus || null; m.inviteError = m.inviteerror || null; m.inviteVia = m.invitevia || null; delete m.invitevia; m.inviteAcceptedAt = m.inviteacceptedat || null; m.lastLoginAt = m.lastloginat || null; delete m.inviteacceptedat; delete m.lastloginat; delete m.invitesentat; delete m.invitestatus; delete m.inviteerror;
       });
       return sendJson(res, 200, { team });
     }
