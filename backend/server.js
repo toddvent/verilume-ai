@@ -11760,19 +11760,30 @@ async function scanFileForThreats(buffer){
     return { status: 'infected', provider: 'eicar-signature', detail: 'Matched the EICAR standard antivirus test signature.' };
   }
   if (checkClamscanAvailable()){
-    try {
-      const { spawnSync } = require('child_process');
+    const clam = await new Promise((resolve) => {
+      const { spawn } = require('child_process');
       const tmpPath = `/tmp/upload-scan-${crypto_uploads.randomBytes(8).toString('hex')}`;
-      fs.writeFileSync(tmpPath, buffer);
-      const res = spawnSync('clamscan', ['--no-summary', tmpPath], { timeout: 20000 });
-      fs.unlinkSync(tmpPath);
-      const out = (res.stdout || '').toString();
-      if (/FOUND$/m.test(out)) return { status: 'infected', provider: 'clamscan', detail: out.trim() };
-      if (res.status === 0) return { status: 'clean', provider: 'clamscan', detail: out.trim() };
-      return { status: 'error', provider: 'clamscan', detail: `clamscan exited ${res.status}: ${(res.stderr || '').toString().trim()}` };
-    } catch (e){
-      return { status: 'error', provider: 'clamscan', detail: e.message };
-    }
+      const cleanup = () => { try { fs.unlinkSync(tmpPath); } catch (_) {} };
+      try { fs.writeFileSync(tmpPath, buffer); } catch (e){ return resolve({ status: 'error', provider: 'clamscan', detail: `Could not stage the file for scanning: ${e.message}` }); }
+      const args = ['--no-summary', '--max-filesize=200M', '--max-scansize=400M'];
+      if (fs.existsSync('/var/lib/clamav')) args.push('--database=/var/lib/clamav');
+      args.push(tmpPath);
+      let out = '', err = '', done = false;
+      const child = spawn('clamscan', args);
+      const timer = setTimeout(() => { if (done) return; done = true; try { child.kill('SIGKILL'); } catch (_) {} cleanup(); resolve({ status: 'error', provider: 'clamscan', detail: 'The on-server virus scan took too long.' }); }, 170000);
+      child.stdout.on('data', d => { out += d; });
+      child.stderr.on('data', d => { err += d; });
+      child.on('error', e => { if (done) return; done = true; clearTimeout(timer); cleanup(); resolve({ status: 'error', provider: 'clamscan', detail: e.message }); });
+      child.on('close', code => {
+        if (done) return; done = true; clearTimeout(timer); cleanup();
+        if (/FOUND$/m.test(out)) return resolve({ status: 'infected', provider: 'clamscan', detail: out.trim() });
+        if (code === 0) return resolve({ status: 'clean', provider: 'clamscan', detail: out.trim() });
+        resolve({ status: 'error', provider: 'clamscan', detail: `The on-server virus scan could not finish (exit ${code}): ${(err || out).trim().slice(0, 200)}` });
+      });
+    });
+    if (clam.status === 'clean' || clam.status === 'infected') return clam;
+    if (!process.env.CLOUDMERSIVE_API_KEY || buffer.length > 3 * 1048576) return clam;
+    // otherwise fall through to the cloud scanner for small files
   }
   if (process.env.CLOUDMERSIVE_API_KEY){
     const mb = (buffer.length/1048576).toFixed(1);
@@ -37819,7 +37830,7 @@ async function handleRequestInner(req, res) {
         dbReachable, dbMs, ...(dbError ? { dbError } : {}),
         queues: { claude: aiQueues.anthropic.snapshot(), openai: aiQueues.openai.snapshot(), xai: aiQueues.xai.snapshot(), gemini: aiQueues.gemini.snapshot(), voice: voiceQueue.snapshot() },
         dbHost: (() => { try { return process.env.DATABASE_URL ? new URL(process.env.DATABASE_URL).hostname : null; } catch (e){ return 'unparseable DATABASE_URL'; } })(),
-        buildStamp: '2026-12-21-scan-detail', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
+        buildStamp: '2026-12-23-clamav', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
         interviewWeeklyCap: INTERVIEW_WEEKLY_CAP,
         xaiPrModel: (process.env.XAI_PR_MODEL || '').trim() || null,
         // 2026-09-27 — which vendor integrations this running instance has
@@ -37838,7 +37849,7 @@ async function handleRequestInner(req, res) {
           postmark: !!(process.env.POSTMARK_SERVER_TOKEN && process.env.POSTMARK_FROM_EMAIL), // email codes (not implemented for the site yet)
           hubspot: !!process.env.HUBSPOT_ACCESS_TOKEN,           // CRM sync
           census: !!process.env.CENSUS_API_KEY,                  // demographics
-          cloudmersive: !!process.env.CLOUDMERSIVE_API_KEY,      // upload virus/PII scan
+          cloudmersive: !!process.env.CLOUDMERSIVE_API_KEY, clamav: (()=>{ try { return checkClamscanAvailable(); } catch(e){ return false; } })(),      // upload virus/PII scan
           ga4: !!process.env.GA4_SERVICE_ACCOUNT_KEY_JSON,       // Google Analytics inbound
           snowflake: !!(process.env.SNOWFLAKE_ACCOUNT_IDENTIFIER && process.env.SNOWFLAKE_USERNAME && process.env.SNOWFLAKE_PRIVATE_KEY),
           adminApiToken: !!process.env.ADMIN_API_TOKEN,          // ops endpoints
