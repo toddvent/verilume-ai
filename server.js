@@ -98,7 +98,7 @@ const path = require('path');
 // any DATABASE_URL question. If a request's logs don't show this exact
 // line, the crash-fix deploy hasn't actually taken effect yet, no matter
 // what the deploy dashboard says.
-console.log('[server.js] BUILD MARKER: 2026-12-09-brand-prompt (also check GET /api/health -> buildStamp)');
+console.log('[server.js] BUILD MARKER: 2026-12-10-one-engine (also check GET /api/health -> buildStamp)');
 const crypto = require('crypto');
 const fs = require('fs');
 const { spawn } = require('child_process');
@@ -747,6 +747,9 @@ ensureColumn('campaigns', 'status', "TEXT DEFAULT 'Objective & Details'");
 ensureColumn('campaigns', 'actualSpend', 'REAL');
 ensureColumn('campaigns', 'actualImpressions', 'INTEGER');
 ensureColumn('campaigns', 'actualConversions', 'INTEGER');
+ensureColumn('campaigns', 'actualWebsiteVisits', 'INTEGER');
+ensureColumn('campaigns', 'actualEngagedVisits', 'INTEGER');
+ensureColumn('campaigns', 'actualLeads', 'INTEGER');
 ensureColumn('campaigns', 'analysisNotes', 'TEXT');
 // Round 89 — actualReach joins actualSpend/actualImpressions per direct
 // instruction to align campaign creation with the MMM taxonomy: campaigns
@@ -1660,7 +1663,7 @@ function bestPracticeStageMixLines(industry, allowedChannels){
   const table = BEST_PRACTICE_STAGE_CHANNEL_WEIGHTS[industry] || BEST_PRACTICE_STAGE_CHANNEL_WEIGHTS.generic;
   const allow = allowedChannels && allowedChannels.size ? allowedChannels : null;
   return Object.keys(BEST_PRACTICE_STAGE_BUDGET_WEIGHTS).map(st => {
-    const row = Object.entries(table[st] || {}).filter(([ch]) => !allow || allow.has(ch));
+    const row = Object.entries(table[st] || {}).filter(([ch]) => ch !== 'Internal Email' && (!allow || allow.has(ch))); // owned, $0 media: never in the paid mix
     const sum = row.reduce((t, [, w]) => t + w, 0); if (!sum) return null;
     return `- ${st} (${Math.round(BEST_PRACTICE_STAGE_BUDGET_WEIGHTS[st] * 100)}% of a full-funnel budget): ` + row.sort((a, b) => b[1] - a[1]).map(([ch, w]) => `${ch} ${Math.round(w / sum * 100)}%`).join(', ');
   }).filter(Boolean).join('\n');
@@ -1939,6 +1942,12 @@ ensureColumn('accounts', 'competitorsJson', 'TEXT');
 // buildCampaignIntakePrompt() below as the account-wide grounding context
 // for the Campaign Creation AI Brain conversation's KPI recommendations.
 ensureColumn('accounts', 'corporateGoals', 'TEXT');
+// 2026-12-13: the creative partners list (Train the Brain, Your agencies & vendors) was never saved by the
+// backend, so it only lived in the browser. partners = JSON array of names; partnerChannelsJson = { name: [channels] }
+// for partners tied to specific channels (a partner with no entry is offered on every channel).
+ensureColumn('accounts', 'partners', 'TEXT');
+ensureColumn('accounts', 'partnerChannelsJson', 'TEXT');
+ensureColumn('accounts', 'partnerTypesJson', 'TEXT');
 ensureColumn('accounts', 'billingJson', 'TEXT'); // Company Profile > Billing & invoicing (one JSON object; see BILLING_FIELDS)
 
 // Added 2026-07-23 (round 32) — Search Everywhere (SEO/AEO/GEO) keyword
@@ -8376,6 +8385,7 @@ createTableIfNeeded(`
     PRIMARY KEY (accountId, channel)
   );
 `);
+try { ensureColumn('account_learned_cpm', 'isoverride', 'INTEGER DEFAULT 0'); } catch (e){ console.warn('isoverride column:', e.message); }
 // ============================================================
 // 2026-10-09 — Spend Authority, budget approvals and the financial audit trail.
 // Built for clients whose auditors ask about separation of duties (SOX-style review).
@@ -8460,6 +8470,18 @@ function campaignPlanAmount(campaignId, campaign){
   if (sum > 0) return Math.round(sum * 100) / 100;
   return Math.round((Number(campaign && campaign.budget) || 0) * 100) / 100;
 }
+// 2026-12-09 — a campaign that runs two or more channels is a multi-channel plan and is approved by the CMO whatever the amount.
+// A campaign with a single channel (the stand-alone path) follows each approver's Spend Authority limit.
+function campaignNeedsCmo(campaignId){
+  try {
+    const set = new Set();
+    db.prepare('SELECT channel, status FROM channel_planning_details WHERE campaignId = ?').all(campaignId).forEach(r => {
+      const st = String(r.status || '').toLowerCase(); if (st === 'cancelled' || st === 'rejected') return;
+      if (r.channel) set.add(String(r.channel).trim().toLowerCase());
+    });
+    return set.size >= 2;
+  } catch (e){ return false; }
+}
 function spendTeam(accountId){
   try { return db.prepare("SELECT id, name, email, level, reportsToId, status, spendauthority, spendunlimited FROM team_members WHERE accountId = ?").all(accountId).filter(m => !m.status || m.status === 'active'); } catch (e){ return []; }
 }
@@ -8485,6 +8507,23 @@ function spendStatusFor(campaign){
   const accountId = campaign.accountId;
   const amount = campaignPlanAmount(campaign.id, campaign);
   if (!spendControlsOn(accountId)) return { required: false, status: 'not_required', amount };
+  const cmoOnly = campaignNeedsCmo(campaign.id);
+  const base = cmoOnly ? { requiresCmo: true, rule: 'Multi-channel campaigns are approved by the CMO.' } : { requiresCmo: false };
+  const r0 = spendStatusCore(campaign, accountId, amount);
+  // an approval given before the campaign became multi-channel only stands if a CMO gave it
+  if (cmoOnly && r0.status === 'approved'){
+    let byCmo = false;
+    try {
+      const rid = aliasVal(campaign, 'spendapprovalid');
+      const rr = rid ? db.prepare('SELECT decidedbyid FROM budget_approval_requests WHERE id = ?').get(rid) : null;
+      const m = rr && rr.decidedbyid ? spendTeam(accountId).find(x => x.id === rr.decidedbyid) : null;
+      byCmo = !!(m && String(m.level || '') === 'CMO');
+    } catch (e){}
+    if (!byCmo) return Object.assign({ required: true, status: 'stale', amount, approvedAmount: r0.approvedAmount }, base);
+  }
+  return Object.assign(r0, base);
+}
+function spendStatusCore(campaign, accountId, amount){
   const approvedAt = aliasVal(campaign, 'spendapprovedat'); const approvedAmt = Number(aliasVal(campaign, 'spendapprovedamount')) || 0;
   const last = spendLatestRequest(campaign.id);
   const sameAmt = last && Math.abs(Number(last.amount) - amount) < 0.005;
@@ -8558,7 +8597,10 @@ function spendRequestOut(r){
 
 function learnedCpmsFor(accountId){
   const out = {};
-  try { db.prepare('SELECT channel, cpm, samples, "updatedAt" FROM account_learned_cpm WHERE accountId = ?').all(accountId).forEach(r => { out[r.channel] = { cpm: Number(r.cpm), samples: Number(r.samples) || 1, updatedAt: r.updatedAt || r.updatedat || null }; }); } catch (e){}
+  let rows = [];
+  try { rows = db.prepare('SELECT channel, cpm, samples, "updatedAt", isoverride FROM account_learned_cpm WHERE accountId = ?').all(accountId); }
+  catch (e){ try { rows = db.prepare('SELECT channel, cpm, samples, "updatedAt" FROM account_learned_cpm WHERE accountId = ?').all(accountId); } catch (e2){ rows = []; } }
+  rows.forEach(r => { out[r.channel] = { cpm: Number(r.cpm), samples: Number(r.samples) || 1, override: Number(r.isoverride) === 1, updatedAt: r.updatedAt || r.updatedat || null }; });
   return out;
 }
 // 2026-10-17 — trailing-12-month CPM from this account's own digital performance (spend ÷ impressions × 1000).
@@ -8571,19 +8613,188 @@ function measuredCpmFor(accountId, channel){
   } catch (e){}
   return null;
 }
+// 2026-12-09 — one place that says which CPM a channel is priced at, and why. Order: a CPM the client set and approved on this
+// account > the account's own measured trailing CPM > a taught CPM (3+ samples) > the built-in illustrative table > the $18 blend.
+// skipOverride gives the "starting number" the line was first sized with, so a change can be reconciled against it.
+function resolveChannelCpm(accountId, channel, skipOverride){
+  const l = accountId ? learnedCpmsFor(accountId)[channel] : null;
+  if (!skipOverride && l && l.override && l.cpm > 0) return { cpm: l.cpm, source: 'account', label: 'Your approved CPM' };
+  const m = accountId ? measuredCpmFor(accountId, channel) : null;
+  if (m) return { cpm: Math.round(m * 100) / 100, source: 'measured', label: 'Your last 12 months of spend' };
+  if (l && l.cpm > 0 && l.samples >= 3) return { cpm: l.cpm, source: 'taught', label: 'Taught from ' + l.samples + ' approved campaigns' };
+  if (SERVER_CHANNEL_CPM[channel]) return { cpm: SERVER_CHANNEL_CPM[channel], source: 'table', label: 'Starting estimate (no history yet)' };
+  return { cpm: SERVER_DEFAULT_BLENDED_CPM, source: 'default', label: 'Starting estimate (blended default)' };
+}
 function estimateImpressionsFromBudget(channel, budget, accountId){
   // Field / ABM is priced per contact, not per ad; every other line gets an estimate. Direct Mail counts pieces
   // delivered (budget ÷ cost per thousand pieces) so the row is never blank.
   if (channel === 'Field / ABM') return null;
   const amt = Number(budget) || 0;
   if (amt <= 0) return null;
-  let cpm = null;
-  if (accountId){
-    cpm = measuredCpmFor(accountId, channel);
-    if (!cpm){ const l = learnedCpmsFor(accountId)[channel]; if (l && l.cpm > 0 && l.samples >= 3) cpm = l.cpm; }
-  }
-  cpm = cpm || SERVER_CHANNEL_CPM[channel] || SERVER_DEFAULT_BLENDED_CPM;
+  const cpm = resolveChannelCpm(accountId, channel).cpm;
   return Math.round((amt / cpm) * 1000);
+}
+
+// 2026-12-09 — per-line CPM, where it came from, why the channel is in the mix, and the budget needed to deliver the planned
+// impressions at the CPM now in force. Starting CPM (no override) is the basis the line was first sized with.
+function mixPricingFor(campaign){
+  const rows = db.prepare('SELECT id, channel, stage, budget, impressions, status, detailsJson FROM channel_planning_details WHERE campaignId = ?').all(campaign.id);
+  const lines = []; let planTotal = 0, neededTotal = 0, changed = false;
+  rows.forEach(r => {
+    const st = String(r.status || '').toLowerCase(); if (st === 'cancelled' || st === 'rejected') return;
+    const b = Number(r.budget) || 0; let d = {}; try { d = r.detailsJson ? (typeof r.detailsJson === 'string' ? JSON.parse(r.detailsJson) : r.detailsJson) : {}; } catch (e){}
+    if (SERVER_NON_IMPRESSION_CHANNELS.has(r.channel) || r.channel === 'Field / ABM' || b <= 0){ planTotal += b; neededTotal += b; return; }
+    const eff = resolveChannelCpm(campaign.accountId, r.channel), base = resolveChannelCpm(campaign.accountId, r.channel, true);
+    const imps = Number(r.impressions) > 0 ? Number(r.impressions) : Math.round(b / base.cpm * 1000);
+    const need = Math.round(imps * eff.cpm / 1000);
+    const why = d.why || (d.exactFromConversation ? 'You gave this amount in the Objectives conversation.' : ('Serves ' + (r.stage || 'the campaign') + (d.assumptionNote ? '. ' + d.assumptionNote : ' as part of the recommended mix.')));
+    if (Math.abs(need - b) > Math.max(5, b * 0.01)) changed = true;
+    planTotal += b; neededTotal += need;
+    lines.push({ id: r.id, channel: r.channel, stage: r.stage || null, budget: b, impressions: imps, cpm: eff.cpm, source: eff.source, sourceLabel: eff.label, startCpm: base.cpm, why, neededBudget: need });
+  });
+  const campaignBudget = Number(campaign.budget) || 0;
+  return { lines, planTotal: Math.round(planTotal), neededTotal: Math.round(neededTotal), campaignBudget, suggestedBudget: Math.round(campaignBudget + (neededTotal - planTotal)), needsUpdate: changed && Math.abs(neededTotal - planTotal) >= Math.max(10, planTotal * 0.01) };
+}
+
+// 2026-12-09 — the AI Brain recommendation must always produce a plan. Every run is logged with an outcome so the success rate is
+// measurable, and when the AI step fails or yields nothing usable the plan is built here from the account's own history instead.
+createTableIfNeeded(`
+  CREATE TABLE IF NOT EXISTS reco_generation_log (
+    id TEXT PRIMARY KEY,
+    accountId TEXT,
+    campaignId TEXT,
+    outcome TEXT,
+    reason TEXT,
+    attempts INTEGER,
+    ms INTEGER,
+    savedCount INTEGER,
+    "createdAt" TEXT
+  );
+`);
+function logRecoGeneration(campaign, o){
+  try { db.prepare('INSERT INTO reco_generation_log (id, accountId, campaignId, outcome, reason, attempts, ms, savedCount, "createdAt") VALUES (?,?,?,?,?,?,?,?,?)').run(generateId('RGL'), campaign.accountId, campaign.id, o.outcome, String(o.reason || '').slice(0, 300), o.attempts || 1, o.ms || 0, o.savedCount == null ? null : o.savedCount, new Date().toISOString()); } catch (e){ console.warn('reco log skipped:', e.message); }
+}
+// ---- ONE RECOMMENDATION ENGINE (2026-12-10, per Todd) ----
+// Inputs: marketing loop stage, audiences selected, primary KPI, budget and dates, and the account's AVAILABLE DATABASE COUNTS
+// (Train the Brain marketable sizes). Nothing a human selected or saved before the review is used. Direct mail is a physical
+// list: it can only run to the audiences selected, and only up to list size x drops x cost per piece.
+const RECO_DM_AUDIENCE_KEYS = {
+  'Direct Mail — Prospects': { label: 'Prospects', keys: ['prospects'], segs: ['Prospects'] },
+  'Direct Mail — Inquiries': { label: 'Hand-Raisers / inquiries', keys: ['handRaisers'], segs: ['Hand-Raisers'] },
+  'Direct Mail — Past Guests': { label: 'Past and Future Customers', keys: ['pastCustomers', 'futureCustomers'], segs: ['Past Customers', 'Future Customers'] }
+};
+function recoSelectedSegments(campaign){
+  return String(campaign.segment || '').split(',').map(x => x.trim()).filter(Boolean);
+}
+function recoMaxDrops(campaign){
+  const a = Date.parse(campaign.startDate), b = Date.parse(campaign.endDate);
+  const days = (isFinite(a) && isFinite(b) && b > a) ? (b - a) / 86400000 : 0;
+  return days >= 84 ? 3 : 2; // default planning rule: two drops inside a ~10 week window, three on a longer one
+}
+function recoDmCapacity(campaign){
+  const out = {}; const segs = recoSelectedSegments(campaign); const drops = recoMaxDrops(campaign);
+  let sizes = {}; let anySize = false;
+  try { db.prepare('SELECT generationKey, dmMarketable FROM account_marketable_sizes WHERE accountId = ?').all(campaign.accountId).forEach(r => { const k = aliasVal(r, 'generationKey'); const v = Number(aliasVal(r, 'dmMarketable')); if (k && isFinite(v) && v > 0){ sizes[k] = v; anySize = true; } }); } catch (e){}
+  let cpp = {};
+  try { db.prepare('SELECT channel, costPerPiece FROM account_dm_cost_per_piece WHERE accountId = ?').all(campaign.accountId).forEach(r => { const v = Number(aliasVal(r, 'costPerPiece')); if (v > 0) cpp[r.channel] = v; }); } catch (e){}
+  Object.keys(RECO_DM_AUDIENCE_KEYS).forEach(ch => {
+    const m = RECO_DM_AUDIENCE_KEYS[ch];
+    const selected = !segs.length || m.segs.some(sg => segs.includes(sg));
+    const list = m.keys.reduce((t, k) => t + (sizes[k] || 0), 0);
+    const cost = cpp[ch] || (resolveChannelCpm(campaign.accountId, ch).cpm / 1000);
+    const known = anySize; // when no list counts exist at all, quantity cannot be checked (flagged, not blocked)
+    const eligible = selected && (!known || list > 0);
+    out[ch] = { channel: ch, audience: m.label, selected, list, known, drops, costPerPiece: cost, costSource: cpp[ch] ? 'account cost per piece' : 'platform default cost per piece',
+      maxSpend: (known && list > 0) ? Math.round(list * drops * cost) : null, eligible,
+      reason: !selected ? 'the ' + m.label + ' audience is not selected for this campaign' : (known && list <= 0 ? 'no marketable ' + m.label + ' direct mail count is on file in Train the Brain' : '') };
+  });
+  return out;
+}
+function recoCapacityPromptBlock(campaign){
+  const cap = recoDmCapacity(campaign); const segs = recoSelectedSegments(campaign);
+  const L = ['ENGINE INPUTS AND HARD LIMITS (the plan is rejected and corrected in code if it breaks these):',
+    '- Marketing loop stage: ' + (campaign.stage || '(not set; choose per line)') + '. Audiences selected: ' + (segs.join(', ') || '(none set; choose from the conversation)') + '. Primary KPI: ' + (campaign.primaryKpi || '(not set)') + '. Budget $' + (Number(campaign.budget) || 0).toLocaleString('en-US') + '.',
+    '- DIRECT MAIL runs only to a real list. ' + Object.values(cap).map(c => c.channel + ': ' + (c.eligible ? (c.known && c.list > 0 ? c.list.toLocaleString('en-US') + ' marketable ' + c.audience + ' contacts, ' + c.drops + ' drops at most, $' + c.costPerPiece.toFixed(2) + ' per piece (' + c.costSource + '), so no more than $' + (c.maxSpend || 0).toLocaleString('en-US') + ' and ' + (c.list * c.drops).toLocaleString('en-US') + ' pieces' : 'list size not on file, quantity unverified') : 'NOT ALLOWED, ' + c.reason)).join(' | ') + '.',
+    '- Mailing the same names more often than the drops above, or mailing an audience that is not selected, is never allowed. If a mail line would exceed its limit, put the rest of the dollars into other channels.',
+    '- Every line needs a "why" that ties the channel to the loop stage, the audience it reaches, and the primary KPI. When a line is direct mail and the KPI is a digital KPI such as website visits, the why must say what makes mail the better buy than targeted CTV/video or display for that KPI using this account\'s own history; if the history cannot support that, choose digital instead.'];
+  return L.join('\n');
+}
+// Enforce the limits in code, whatever the model returned, then fit the plan to the budget.
+function recoEnforceEngine(campaign, channels, totalBudget){
+  const cap = recoDmCapacity(campaign); const notes = [];
+  let list = channels.filter(c => c && c.channel).map(c => Object.assign({}, c));
+  list = list.filter(c => { const k = cap[c.channel]; if (k && !k.eligible){ notes.push(c.channel + ' removed: ' + k.reason + '.'); return false; } return true; });
+  const fixedCap = {};
+  list.forEach(c => { const k = cap[c.channel]; if (k && k.maxSpend != null){ fixedCap[c.channel] = k.maxSpend; if ((Number(c.budget) || 0) > k.maxSpend){ notes.push(c.channel + ' reduced from $' + Math.round(Number(c.budget) || 0).toLocaleString('en-US') + ' to $' + k.maxSpend.toLocaleString('en-US') + ' (' + k.list.toLocaleString('en-US') + ' marketable contacts x ' + k.drops + ' drops x $' + k.costPerPiece.toFixed(2) + ' per piece).'); c.budget = k.maxSpend; } } });
+  if (totalBudget > 0 && list.length){
+    for (let guard = 0; guard < 6; guard++){
+      const sum = list.reduce((t, c) => t + (Number(c.budget) || 0), 0); const diff = totalBudget - sum;
+      if (Math.abs(diff) < 1) break;
+      const flex = list.filter(c => diff < 0 ? (Number(c.budget) || 0) > 0 : (fixedCap[c.channel] == null || (Number(c.budget) || 0) < fixedCap[c.channel]));
+      if (!flex.length) break;
+      const base = flex.reduce((t, c) => t + (Number(c.budget) || 0), 0) || flex.length;
+      flex.forEach(c => { const share = ((Number(c.budget) || 0) || 1) / base; let nb = Math.max(0, (Number(c.budget) || 0) + diff * share); if (fixedCap[c.channel] != null) nb = Math.min(nb, fixedCap[c.channel]); c.budget = nb; });
+    }
+    list.forEach(c => { c.budget = Math.round(Number(c.budget) || 0); });
+    const rem = totalBudget - list.reduce((t, c) => t + c.budget, 0);
+    if (rem !== 0){ const f = list.filter(c => fixedCap[c.channel] == null || c.budget + rem <= fixedCap[c.channel]).sort((a, b) => b.budget - a.budget)[0]; if (f) f.budget += rem; }
+  }
+  list.forEach(c => {
+    const k = cap[c.channel];
+    if (k && c.budget > 0){
+      const pieces = Math.round(c.budget / k.costPerPiece); c.impressions = pieces;
+      const lim = k.known && k.list > 0 ? pieces.toLocaleString('en-US') + ' pieces to a ' + k.list.toLocaleString('en-US') + ' marketable ' + k.audience + ' list (' + (pieces / k.list).toFixed(1) + ' mailings of the whole list, limit ' + k.drops + ') at $' + k.costPerPiece.toFixed(2) + ' per piece (' + k.costSource + ').' : pieces.toLocaleString('en-US') + ' pieces at $' + k.costPerPiece.toFixed(2) + ' per piece; no list count is on file, so the quantity is unverified.';
+      c.assumptionNote = lim;
+    }
+    if (!c.why) c.why = 'Part of the recommended mix for a ' + (campaign.stage || 'campaign') + ' campaign aimed at ' + (recoSelectedSegments(campaign).join(', ') || 'the selected audience') + ' with ' + (campaign.primaryKpi || 'the primary KPI') + ' as the goal.';
+  });
+  return { channels: list, notes };
+}
+
+// Channels and rough shares from this account's own trailing-12-month paid spend, blended with the stage's best-practice weights,
+// kept to lines big enough to fund at the campaign budget. Never empty: with no history it is best practice alone.
+function deterministicRecoChannels(campaign, allowed){
+  const budget = Number(campaign.budget) || 0;
+  const stage = ['Awareness', 'Consideration', 'Purchase', 'Loyalty', 'Advocacy'].includes(campaign.stage) ? campaign.stage : 'Awareness';
+  const NAME = { 'Paid Search (total)': 'Non-Brand Search', 'Paid Search': 'Non-Brand Search', 'Search': 'Non-Brand Search' };
+  const dmCap = recoDmCapacity(campaign);
+  const ok = new Set(Array.from(allowed).filter(ch => !(dmCap[ch] && !dmCap[ch].eligible)));
+  const hist = {}; let hTotal = 0;
+  try {
+    db.prepare("SELECT channel, SUM(spend) AS sp FROM account_digital_performance WHERE accountId = ? AND grain = 'overview' GROUP BY channel").all(campaign.accountId).forEach(r => {
+      const ch = NAME[r.channel] || r.channel; const sp = Number(r.sp) || 0;
+      if (ok.has(ch) && sp > 0){ hist[ch] = (hist[ch] || 0) + sp; hTotal += sp; }
+    });
+  } catch (e){}
+  const table = (BEST_PRACTICE_STAGE_CHANNEL_WEIGHTS.generic || {})[stage] || {};
+  const bp = {}; let bTotal = 0;
+  Object.keys(table).forEach(ch => { if (ok.has(ch)){ bp[ch] = table[ch]; bTotal += table[ch]; } });
+  const w = {}; const names = new Set([...Object.keys(hist), ...Object.keys(bp)]);
+  names.forEach(ch => { w[ch] = (hTotal ? 0.6 * ((hist[ch] || 0) / hTotal) : 0) + (bTotal ? (hTotal ? 0.4 : 1) * ((bp[ch] || 0) / bTotal) : 0); });
+  // KPI fit: a digital KPI (website visits, clicks) is bought mainly by measurable digital channels, so offline and mail lines carry half weight unless the account's own history says otherwise.
+  if (/visit|click|traffic/i.test(String(campaign.primaryKpi || ''))){ const OFFLINE = new Set(['Linear TV', 'Magazines', 'Newspapers', 'Radio', 'Out-of-Home', 'Direct Mail \u2014 Prospects', 'Direct Mail \u2014 Inquiries', 'Direct Mail \u2014 Past Guests']); names.forEach(ch => { if (OFFLINE.has(ch) && !(hist[ch] > 0)) w[ch] *= 0.5; }); }
+  let list = Object.keys(w).sort((a, b) => w[b] - w[a]).slice(0, 5);
+  // smallest line each channel can sensibly run at (same spirit as the rate-card minimums); the weakest line is dropped until all fit
+  const MIN_LINE = { 'Linear TV': 25000, 'OTV': 10000, 'CTV': 10000, 'Magazines': 5000, 'Newspapers': 5000, 'Radio': 5000, 'Out-of-Home': 5000, 'Direct Mail — Prospects': 5000, 'Direct Mail — Past Guests': 3000, 'Direct Mail — Inquiries': 3000, 'Field / ABM': 5000 };
+  let kept = list.slice();
+  if (budget > 0){
+    for (let guard = 0; guard < 10 && kept.length > 1; guard++){
+      const tot = kept.reduce((t, c) => t + w[c], 0) || 1;
+      const bad = kept.filter(ch => w[ch] / tot * budget < Math.max(1000, MIN_LINE[ch] || 0));
+      if (!bad.length) break;
+      bad.sort((a, b) => w[a] - w[b]); kept = kept.filter(ch => ch !== bad[0]);
+    }
+  }
+  if (!kept.length) kept = list.slice(0, 1);
+  const sum = kept.reduce((t, c) => t + w[c], 0) || 1;
+  const out = kept.map(ch => {
+    const share = w[ch] / sum;
+    const histPct = hTotal && hist[ch] ? Math.round(hist[ch] / hTotal * 100) : 0;
+    return { channel: ch, stage: null, budget: Math.round(budget * share), impressions: null,
+      why: histPct ? 'About ' + histPct + '% of this account\'s paid spend over the last 12 months has gone here, and it fits a ' + stage + ' campaign.' : 'Best-practice channel for a ' + stage + ' campaign; this account has no spend history on it yet.',
+      assumptionNote: histPct ? 'Weighted from account history and ' + stage + ' best practice.' : 'Best-practice weight for ' + stage + ' (no account history on this channel).', audiencePastCustomers: false };
+  });
+  return out;
 }
 
 // 2026-10-18 — Remarketing ceilings, per Todd: Remarketing is bounded two ways. (1) It is no more than 12% of the
@@ -15703,8 +15914,29 @@ ${mediaMixLines}
 THIS ACCOUNT'S HISTORICAL CAMPAIGN PERFORMANCE (real actuals from past campaigns, best conversions/$1k first):
 ${performanceLines}
 
-${buildMixMemoryBlock(accountId, campaign)}${buildChannelScorecardBlock(accountId)}${buildGa4SourceBlock(accountId)}`;
+${buildMixMemoryBlock(accountId, campaign)}${buildChannelScorecardBlock(accountId)}${buildWebsiteVisitsBlock(accountId)}${buildGa4SourceBlock(accountId)}${buildTrainTheBrainDataBlock(accountId)}`;
   return { promptBlock, hasAccountBudget, hasPerformanceData, hasMediaPlanMix };
+}
+
+// 2026-12-09, per Todd: "The purpose of TTB is to actually train the AI Brain."
+// The campaign AI Brain prompts only read budget, channel scorecard, website
+// visits and GA4 sources. Everything else uploaded in Train the Brain was
+// reaching Ask/voice only. This folds the SAME existing blocks Ask uses into
+// the campaign prompts: the uploaded data sets inventory (website users,
+// engagement, leads, digital performance, annual plan, budget, GA4), the
+// customer transaction file, Search Console, and the forecast model (which is
+// built from warehouse leads/bookings/calls, year results, demand fulfilment,
+// marketable sizes, DM and magazine costs, MMM inputs). No new engine.
+function buildTrainTheBrainDataBlock(accountId){
+  const cap = (t, n) => { t = String(t || ''); return t.length > n ? t.slice(0, n) + ' ...(trimmed)' : t; };
+  const parts = [];
+  const add = (label, fn, n) => { try { const t = fn(); if (t) parts.push(cap(t, n)); } catch (e){ console.warn('[ttb-context] ' + label + ' failed:', e.message); } };
+  add('data sets', () => dqSetsContextBlock(accountId, null), 6000);
+  add('transactions', () => dqContextBlock(accountId, null), 4000);
+  add('search console', () => gscContextBlock(accountId, null), 2500);
+  add('forecast model', () => forecastContextBlock(accountId), 3500);
+  if (!parts.length) return '';
+  return '\n\nTRAIN THE BRAIN UPLOADS (the client\'s own uploaded data. This is real account history: use it, together with the budget and channel history above, when recommending channels and budgets, and never tell the client data is missing when a block below lists it):\n' + parts.join('\n\n');
 }
 
 // 2026-09-20, per Todd's direct question after watching the AI Brain reply
@@ -18621,6 +18853,7 @@ function createSession(accountId, memberId){
   const expiresAt = new Date(now.getTime() + SESSION_LIFETIME_MS).toISOString();
   db.prepare('INSERT INTO sessions (token, accountId, memberId, createdAt, expiresAt) VALUES (?,?,?,?,?)')
     .run(token, accountId, memberId || null, now.toISOString(), expiresAt);
+  if (memberId){ try { db.prepare('UPDATE team_members SET lastloginat = ? WHERE id = ?').run(now.toISOString(), memberId); } catch (e){} }
   return { token, expiresAt };
 }
 
@@ -24159,6 +24392,21 @@ function buildGa4Scorecard(accountId){
   return { available: src.length > 0 || srch.length > 0, meta, sources, keyEventNames, evBySrc, searchKinds, campaigns, keywords,
     totals: { sessions: Math.round(sources.reduce((t, o) => t + o.sessions, 0)), keyEvents: Math.round(sources.reduce((t, o) => t + o.keyEvents, 0)) } };
 }
+// 2026-12-09 — the uploaded monthly website visit totals and the cost per visit they give. The AI Brain context only listed campaign-level
+// actuals and GA4 source data, so it told clients there were no website visits on file when the account had uploaded them.
+function buildWebsiteVisitsBlock(accountId){
+  try {
+    const m = sotWebUsersMonthly(accountId);
+    const keys = Object.keys(m).filter(k => m[k] > 0).sort();
+    if (!keys.length) return '\nWEBSITE VISITS: no monthly website visit totals are uploaded for this account yet.\n';
+    const last = keys.slice(-12); const total = last.reduce((t, k) => t + m[k], 0);
+    let cpv = null, window = null;
+    try { const b = buildBudgetBenchmarks(accountId, {}); if (b && b.available && b.costPerVisit > 0){ cpv = b.costPerVisit; window = b.window; } } catch (e){}
+    return '\nWEBSITE VISITS (real, uploaded for this account): ' + last.length + ' months on file, ' + last[0] + ' to ' + last[last.length - 1] + ', ' + Math.round(total).toLocaleString('en-US') + ' total, about ' + Math.round(total / last.length).toLocaleString('en-US') + ' a month.'
+      + (cpv ? ' Trailing-12-month paid cost per website visit is $' + cpv.toFixed(2) + (window ? ' (' + window.from + ' to ' + window.to + ')' : '') + '.' : '')
+      + ' Account-level website visit history IS on file: never say the account has no website visit data. Only source-by-source GA4 detail may be missing, and only mention that if it matters.\n';
+  } catch (e){ return ''; }
+}
 function buildGa4SourceBlock(accountId){
   try {
     const g = buildGa4Scorecard(accountId); if (!g.available) return '\nGA4 SOURCE AND KEY-EVENT DATA: no GA4 source / medium or Google Ads search upload on file, so source-level engagement and key events are not available. Say so instead of guessing.';
@@ -24764,7 +25012,7 @@ function brainLessonActor(req, accountId){
 }
 const BRAIN_LEDGER_LABELS = { voice_guide: ['Brand voice guide', 'Customer Experiences'], website_scan: ['Website scan', 'Train the Brain'], website_profile: ['Website profile', 'Train the Brain'], competitive_positioning: ['Competitive positioning', 'Strategy'], brand_writing_sample_style: ['Writing samples', 'Customer Experiences'], training_digest: ['Training digest', 'Train the Brain'], model_readout_finding: ['Analysis readout', 'Media Science'], video_analysis: ['Video analysis', 'Customer Experiences'], forecast_calibration: ['Forecast calibration', 'Strategy'] };
 // Tables that hold an accountId but are not data sets the Brain consumes (settings, sessions, logs, decisions, caches).
-const CATALOG_EXEMPT = new Set(['account_market_facts', 'member_session_tasks', 'account_card_pins', 'account_charts', 'account_notifications', 'account_chart_requests', 'account_pr_profile', 'account_ga4_meta', 'account_plan_scenarios', 'plan_scenario_events', 'mix_benchmark_cpm', 'account_lead_source_channel', 'plan_baseline_drafts', 'plan_scenario_lines', 'scenario_plan_lines', 'account_rate_card_minimums', 'marketing_projects', 'marketing_project_tasks', 'account_learned_cpm', 'account_channel_product_inputs', 'onboarding_assignments', 'media_tests', 'export_fetch_log', 'creative_handoffs', 'creative_guest_campaigns', 'creative_job_notes', 'gsc_uploads', 'search_brand_terms', 'search_priorities', 'search_group_matches', 'search_reads', 'brain_facts', 'search_questions', 'search_brand_checks', 'search_brand_words', 'brain_fact_changes', 'account_guest_bookings_staging', 'brain_dump_welcome', 'short_links', 'user_preferences', 'creative_brief_requests', 'accounts', 'sessions', 'team_members', 'legal_acceptances', 'trusted_devices', 'voice_tokens', 'password_resets', 'phone_verifications', 'score_history', 'content_score_history', 'self_ratings', 'invoices', 'account_data_access_log', 'ai_brain_contributions', 'ai_brain_contribution_log', 'brain_lessons', 'ai_brain_transparency_items', 'ai_brain_context_cache', 'assessment_ai_calls', 'brain_dump_weeks', 'brain_dump_comments', 'creative_job_decisions', 'pr_corp_comm_decisions', 'mmm_adstock_lag_decisions', 'mmm_adstock_lag_decision_log', 'campaign_recommendation_comments', 'campaign_allocation_draws', 'campaign_mbu_draws', 'account_voice_interviews', 'campaign_copy_interviews', 'pr_copy_interviews', 'creative_job_interviews', 'contest_rankings', 'uploaded_files', 'account_transaction_settings', 'account_lead_form_settings', 'account_taxonomies', 'account_taxonomy_mappings', 'account_category_mapping_memory', 'account_channel_timing_overrides', 'account_active_channels', 'account_priority_models', 'print_specs_custom', 'partner_capability_requests', 'channel_planning_upload_batches', 'account_store_sets', 'market_customer_rows', 'marketing_budget_uploads', 'marketing_budget_category_overrides', 'marketing_budget_category_splits', 'mmm_category_mappings', 'search_optimizations', 'website_audits', 'news_feed_hidden', 'reputation_mentions', 'reputation_sweeps', 'financial_audit_log', 'budget_approval_requests', 'search_guide_ratings', 'search_guide_history', 'coach_needs', 'coach_career', 'coach_plan_items', 'coach_tasks', 'coach_dumps', 'coach_sessions', 'coach_sharing']);
+const CATALOG_EXEMPT = new Set(['account_market_facts', 'member_session_tasks', 'account_card_pins', 'account_charts', 'account_notifications', 'account_chart_requests', 'account_pr_profile', 'account_ga4_meta', 'account_plan_scenarios', 'plan_scenario_events', 'mix_benchmark_cpm', 'account_lead_source_channel', 'plan_baseline_drafts', 'plan_scenario_lines', 'scenario_plan_lines', 'account_rate_card_minimums', 'marketing_projects', 'marketing_project_tasks', 'account_learned_cpm', 'reco_generation_log', 'account_channel_product_inputs', 'onboarding_assignments', 'media_tests', 'export_fetch_log', 'creative_handoffs', 'creative_guest_campaigns', 'creative_job_notes', 'gsc_uploads', 'search_brand_terms', 'search_priorities', 'search_group_matches', 'search_reads', 'brain_facts', 'search_questions', 'search_brand_checks', 'search_brand_words', 'brain_fact_changes', 'account_guest_bookings_staging', 'brain_dump_welcome', 'short_links', 'user_preferences', 'creative_brief_requests', 'accounts', 'sessions', 'team_members', 'legal_acceptances', 'trusted_devices', 'voice_tokens', 'password_resets', 'phone_verifications', 'score_history', 'content_score_history', 'self_ratings', 'invoices', 'account_data_access_log', 'ai_brain_contributions', 'ai_brain_contribution_log', 'brain_lessons', 'ai_brain_transparency_items', 'ai_brain_context_cache', 'assessment_ai_calls', 'brain_dump_weeks', 'brain_dump_comments', 'creative_job_decisions', 'pr_corp_comm_decisions', 'mmm_adstock_lag_decisions', 'mmm_adstock_lag_decision_log', 'campaign_recommendation_comments', 'campaign_allocation_draws', 'campaign_mbu_draws', 'account_voice_interviews', 'campaign_copy_interviews', 'pr_copy_interviews', 'creative_job_interviews', 'contest_rankings', 'uploaded_files', 'account_transaction_settings', 'account_lead_form_settings', 'account_taxonomies', 'account_taxonomy_mappings', 'account_category_mapping_memory', 'account_channel_timing_overrides', 'account_active_channels', 'account_priority_models', 'print_specs_custom', 'partner_capability_requests', 'channel_planning_upload_batches', 'account_store_sets', 'market_customer_rows', 'marketing_budget_uploads', 'marketing_budget_category_overrides', 'marketing_budget_category_splits', 'mmm_category_mappings', 'search_optimizations', 'website_audits', 'news_feed_hidden', 'reputation_mentions', 'reputation_sweeps', 'financial_audit_log', 'budget_approval_requests', 'search_guide_ratings', 'search_guide_history', 'coach_needs', 'coach_career', 'coach_plan_items', 'coach_tasks', 'coach_dumps', 'coach_sessions', 'coach_sharing']);
 // Lists every table that carries an accountId and is neither in the catalog nor exempt, so a new data set cannot go unnoticed.
 function catalogCoverage(){
   let tables = [];
@@ -24841,6 +25089,7 @@ function buildTrainTheBrain(accountId){
       { label: 'Prior-year results', done: rowsOf('account_year_results') > 0, rows: rowsOf('account_year_results'), gain: 'Last year\'s spend and results the plan is compared with.', step: 'yearResults' },
       { label: 'Active channels', done: (() => { try { const a = db.prepare('SELECT activeChannels FROM accounts WHERE accountId = ?').get(accountId); return !!(a && a.activeChannels && String(a.activeChannels).trim()); } catch (e) { return false; } })(), gain: 'Switch on the channels, and the ad products inside them, that you actually buy. Only those are offered on Campaign Creation and recommended on the Media Plan.', step: 'activeChannels' },
       { label: 'Non-working media', done: (() => { try { return db.prepare('SELECT nonWorkingMediaJson FROM media_plans WHERE accountId = ?').all(accountId).some(r => { try { const j = JSON.parse(r.nonWorkingMediaJson || '[]'); return Array.isArray(j) && j.length > 0; } catch (e) { return false; } }); } catch (e) { return false; } })(), gain: 'Agency, analytics, production and licence spend, kept apart from channel media.', step: 'nonWorkingMedia' },
+      { label: 'Agencies and vendors', done: (() => { try { const a = db.prepare('SELECT partners FROM accounts WHERE accountId = ?').get(accountId); const j = a && a.partners ? JSON.parse(a.partners) : []; return Array.isArray(j) && j.length > 0; } catch (e) { return false; } })(), gain: 'The agencies, printers, publishers and other vendors you work with, each tied to the channels it runs. They fill the Partner choice on placements and creative.', step: 'partnersVendors' },
       { label: 'Demand fulfillment assumptions', done: rowsOf('account_demand_fulfillment') > 0, rows: rowsOf('account_demand_fulfillment'), gain: 'How demand grows with website traffic.', step: 'demandFulfillment' },
       { label: 'Marketable audience sizes', done: rowsOf('account_marketable_sizes') > 0, rows: rowsOf('account_marketable_sizes'), gain: 'Direct mail and email list counts by audience.', step: 'marketableSizes' },
       { label: 'Direct mail cost per piece', done: rowsOf('account_dm_cost_per_piece') + rowsOf('account_dm_format_cost') > 0, rows: rowsOf('account_dm_cost_per_piece') + rowsOf('account_dm_format_cost'), gain: 'Turns audience size into a direct mail budget.', step: 'dmCost' },
@@ -24983,7 +25232,7 @@ function forecastContextBlock(accountId){
     L.push('  By month: ' + f.months.map(m => `${m.month} ${r(m.impressions)} imp -> ${r(m.leads[1])} leads, ${r(m.bookings[1])} bookings`).join('; ') + '.');
   } else L.push('- No planned impressions or spend for upcoming months are on file, so there is no plan forecast yet.');
   if (cal.notes.length) L.push('- Data caveats: ' + cal.notes.join(' '));
-  L.push('FORECAST RULES: always give the expected number with its range, name which stages come from this account\'s own history and which are benchmarks, and say the numbers are a planning estimate, not a guarantee. Revenue is lead-sourced bookings at the account\'s average order value.');
+  L.push('FORECAST RULES: always give the expected number with its range, name which stages come from this account\'s own history and which are benchmarks, and say the numbers are a planning estimate, not a guarantee. Revenue is lead-sourced bookings at the account\'s average order value. Always show the chain impressions, website visits, website engagement, leads by lead type, transactions with and without revenue, and name any stage that cannot be estimated.');
   return L.join('\n');
 }
 const FORECAST_INTENT_RE = /forecast|project(ed|ion)?|predict|expect|estimate|what[ -]?if|scenario|how many (leads|visits|bookings|transactions)|(leads|visits|bookings|revenue|roas)\b.*\b(from|for|if|with)\b.*\b(impressions|spend|budget)|\b(impressions|spend|budget)\b.*\b(lead|visit|booking|revenue|roas)|roas|return on|cac\b|cost per (lead|booking|visit)/i;
@@ -26657,6 +26906,8 @@ ensureColumn('team_members', 'invitesentat', 'TEXT');
 ensureColumn('team_members', 'invitestatus', 'TEXT');
 ensureColumn('team_members', 'inviteerror', 'TEXT');
 ensureColumn('team_members', 'invitevia', 'TEXT');
+ensureColumn('team_members', 'inviteacceptedat', 'TEXT');
+ensureColumn('team_members', 'lastloginat', 'TEXT');
 async function sendMemberInvite(memberId, { accountId, name, email, invitedByName, phone, via }){
   via = (via === 'text' || via === 'both') ? via : 'email';
   const now = new Date();
@@ -26692,7 +26943,7 @@ async function sendMemberInvite(memberId, { accountId, name, email, invitedByNam
   const sentVia = [emailStatus === 'sent' ? 'email' : '', smsStatus === 'sent' ? 'text' : ''].filter(Boolean);
   const errs = [emailError ? 'Email: ' + emailError : '', smsError ? 'Text: ' + smsError : ''].filter(Boolean).join('. ');
   try {
-    db.prepare('UPDATE team_members SET invitesentat = ?, invitestatus = ?, inviteerror = ?, invitevia = ? WHERE id = ?')
+    db.prepare('UPDATE team_members SET inviteacceptedat = NULL, invitesentat = ?, invitestatus = ?, inviteerror = ?, invitevia = ? WHERE id = ?')
       .run(new Date().toISOString(), sentVia.length ? 'sent' : 'failed', errs ? errs.slice(0, 200) : null, sentVia.join('+') || null, memberId);
   } catch (e){ console.warn('could not record invite status:', e.message); }
   return { link, expiresAt, emailStatus, smsStatus, sentVia, anySent: sentVia.length > 0 };
@@ -28560,7 +28811,7 @@ async function scoreContentRelevance(page, campaign){
 // score always exists once a page has been read and copy has been written.
 function campaignApprovedCopyText(campaign){
   let assets = []; try { assets = JSON.parse(aliasVal(campaign, 'approvedCreativeAssetsJson') || '[]'); } catch (e){}
-  if (!Array.isArray(assets)) return { text: '', fields: [] };
+  if (!Array.isArray(assets)) assets = [];
   const parts = [];
   assets.forEach(a => {
     const versions = (a && a.copyVersions && typeof a.copyVersions === 'object') ? a.copyVersions : {};
@@ -28569,6 +28820,13 @@ function campaignApprovedCopyText(campaign){
       ['headline', 'subhead', 'body', 'offer', 'cta', 'description', 'primaryText'].forEach(f => { const t = v.fields[f]; if (typeof t === 'string' && t.trim()) parts.push(t.trim()); });
     });
   });
+  // No channel-level copy approved yet: fall back to the campaign's own Long Form Copy and key message so the page can still be read against what the campaign says.
+  if (!parts.length){
+    const lf = String(aliasVal(campaign, 'longformCopy') || '').trim();
+    const km = String(aliasVal(campaign, 'keyMessage') || '').trim();
+    if (km) parts.push(km);
+    lf.split(/\n\s*\n/).map(x => x.trim()).filter(Boolean).slice(0, 6).forEach(x => parts.push(x.slice(0, 400)));
+  }
   const uniq = [...new Set(parts)].slice(0, 40);
   return { text: uniq.join('\n').slice(0, 2500), fields: uniq };
 }
@@ -34220,6 +34478,55 @@ function campaignCreativeMarketScope(campaign){
 // own approach back (see INTERVIEW_COPY_SCHEMA); also added Channels to
 // CAMPAIGN CONTEXT (never referenced here before, despite being one of the
 // 5 named inputs requested) and an optional long-form expansion mode.
+// 2026-12-14 — Stand Alone placement copy: when the portal sends a `placement` (channel, creative type, spec, best-practice field limits), the contest and first draft write for that ONE channel only, within those limits, instead of generic long-form campaign copy.
+const PLACEMENT_BY_INTERVIEW = new Map();
+// When the campaign's Key Message is "use exactly as written", a placement's headline is that text word for word. The prompt asks for it; this makes it certain.
+function enforcePlacementHeadline(copy, campaign){
+  try {
+    const pl = campaign && campaign.__placement;
+    const km = campaign && campaign.keyMessage ? String(campaign.keyMessage).trim() : '';
+    if (!pl || !copy || !km || campaign.keyMessageMode === 'descriptive' || typeof copy !== 'string') return copy;
+    const lines = copy.split(/\r?\n/);
+    if (pl.shape === 'stacked'){
+      const idx = lines.findIndex(l => /^\s*HEADLINE\s*:/i.test(l));
+      if (idx >= 0) lines[idx] = 'HEADLINE: ' + km; else lines.unshift('HEADLINE: ' + km);
+      return lines.join('\n');
+    }
+    if (pl.shape === 'single'){
+      const first = pl.fields && pl.fields[0];
+      if (first && first.max && km.length > first.max) return copy;
+      if (copy.toLowerCase().includes(km.toLowerCase())) return copy;
+      const idx = lines.findIndex(l => /^\s*headline(\s*1)?\s*:/i.test(l));
+      if (idx >= 0) lines[idx] = lines[idx].replace(/:.*/, ': ' + km); else lines.unshift('Headline: ' + km);
+      return lines.join('\n');
+    }
+  } catch (e){ /* leave the copy as the model wrote it */ }
+  return copy;
+}
+function sanitizePlacement(p){
+  if (!p || typeof p !== 'object' || typeof p.channel !== 'string' || !p.channel.trim()) return null;
+  const str = (v, n) => (typeof v === 'string' ? v.replace(/\s+/g, ' ').trim().slice(0, n) : '');
+  const fields = (Array.isArray(p.fields) ? p.fields : []).slice(0, 8).map(f => ({
+    label: str(f && f.label, 60),
+    max: Number.isFinite(Number(f && f.max)) ? Math.max(0, Math.min(2000, Math.round(Number(f.max)))) : 0,
+    multi: !!(f && f.multi), min: Number.isFinite(Number(f && f.min)) ? Math.round(Number(f.min)) : 0,
+    limit: Number.isFinite(Number(f && f.limit)) ? Math.round(Number(f.limit)) : 0,
+    optional: !!(f && f.optional)
+  })).filter(f => f.label);
+  const shape = ['frames', 'stacked', 'single'].includes(p.shape) ? p.shape : 'single';
+  return { channel: str(p.channel, 80), creativeType: str(p.creativeType, 80), spec: str(p.spec, 120), partner: str(p.partner, 80), shape, frames: Math.max(0, Math.min(12, Math.round(Number(p.frames) || 0))), note: str(p.note, 900), fields };
+}
+function placementPromptBlock(pl){
+  const lines = pl.fields.map(f => {
+    const count = f.multi ? (f.limit && f.min && f.limit === f.min ? `${f.limit} of them` : `${f.min || 1} to ${f.limit || 'several'} of them`) : 'one';
+    return `- ${f.label}: ${count}${f.max ? `, ${f.multi ? 'each ' : ''}no longer than ${f.max} characters` : ''}${f.optional ? ' (optional)' : ''}`;
+  }).join('\n');
+  let format;
+  if (pl.shape === 'stacked') format = 'Put your answer in the "copy" field as exactly these labeled lines, in this order: "HEADLINE: ...", "BODY: ...", "CTA: ...". Use only the labeled lines, nothing else. The editor has just those three boxes, so fit the spec\'s fields into them: the headline field goes in HEADLINE; subhead, primary text, body, supporting line and description go in BODY (put each on its own line inside BODY, each within its own limit); the button or call to action goes in CTA.';
+  else if (pl.shape === 'frames') format = `Put your answer in the "copy" field as exactly ${pl.frames || 'the required number of'} labeled lines, "FRAME 1: ...", "FRAME 2: ...", and so on, then a final line "CTA: ...". Nothing else.`;
+  else format = 'Put your answer in the "copy" field as plain labeled lines, one piece of copy per line (for example "Headline 1: ...", "Description 1: ..."), exactly as the limits below allow. Nothing else.';
+  return `\nPLACEMENT SPEC (this is the ONLY thing you are writing — one ${pl.channel} placement${pl.creativeType ? `, creative type "${pl.creativeType}"` : ''}${pl.spec ? `, size/format "${pl.spec}"` : ''}${pl.partner ? `, running with ${pl.partner}` : ''}):\n${pl.note ? `Best practice: ${pl.note}\n` : ''}${lines ? `Fields and hard limits:\n${lines}\n` : ''}Do not write long-form campaign copy, and do not write for any other channel. Use only offers, prices, dates and facts that appear in the brief above; never invent credits, discounts, perks or numbers, and state a deadline once at most. Count characters before you answer and stay inside every limit. If the brief above carries a HEADLINE REQUIREMENT (exact wording), that wording is the headline word for word and wins over the headline limit. ${format}\n`;
+}
 function buildInterviewPrompt(campaign, account, sampleContext, audienceLabel, opts){
   opts = opts || {};
   const stageJob = MEDIA_LOOP_STAGE_JOB[campaign.stage] || 'No Loop Stage set on this campaign yet.';
@@ -34227,8 +34534,11 @@ function buildInterviewPrompt(campaign, account, sampleContext, audienceLabel, o
   const styleNotes = (account.styleNotes || '').slice(0, 1200);
   const visionStatement = (account.visionStatement || '').trim();
   const longformVoiceExample = (account.longformVoiceExample || '').slice(0, 1000).trim();
-  const channelsText = campaignChannelsText(campaign);
-  const lengthInstruction = opts.longForm
+  const placement = campaign.__placement || null;
+  const channelsText = placement ? placement.channel : campaignChannelsText(campaign);
+  const lengthInstruction = placement
+    ? `Write real, finished, publish-ready ${placement.channel} ad copy that follows the placement spec below exactly — not long-form copy, not a summary, not a template.`
+    : opts.longForm
     ? 'Write real, finished, publish-ready LONG-FORM copy (400-600 words, 5-8 short paragraphs) — a genuine expansion, not padding. Keep the exact same strategic approach as your own prior short draft below; do not change direction.'
     : 'Write real, finished, publish-ready Long Form Copy (120-220 words, 3-5 short paragraphs) — not a summary, not a template.';
   return `You are a specialist copywriter. ${lengthInstruction} for ${industryPersonaPhrase(account)} campaign.
@@ -34251,6 +34561,7 @@ ${keyMessageHeadlineRule(campaign)}- Campaign writing style, if the account has 
 - Channels this copy will run on: ${channelsText || '(not yet set on this campaign -- write copy that reads naturally across channels)'}
 - Creative Focus / destination${campaign.creativeFocusGroups && campaign.creativeFocusGroups.includes(',') ? 's' : ''}, if set: ${campaign.creativeFocusGroups || '(none set)'}
 ${campaign.mandatoryPhrase ? `- MANDATORY PHRASE (required verbatim, word-for-word, somewhere in the copy -- this is not optional, its absence is a compliance failure): "${campaign.mandatoryPhrase}"\n` : ''}${campaignTypeBriefContext(campaign)}${businessInitiativeBriefContext(campaign)}
+${placement ? placementPromptBlock(placement) : ''}
 Submit your draft via the submit_copy tool (name: "copy"; also include a one-sentence "approach" field naming the real strategic approach you actually took). If you have no tool-calling capability, reply with exactly one JSON object of the form {"copy": "...", "approach": "..."} and nothing else.`;
 }
 // One partner's generation call (the Anthropic slot) — a lighter-weight
@@ -34278,7 +34589,7 @@ async function generateInterviewCandidateCopy(slot, campaign, account, sampleCon
       });
       const copy = typeof parsed.copy === 'string' ? parsed.copy.trim() : '';
       if (!copy) throw new Error('the model returned an empty draft');
-      return { copy, approach: typeof parsed.approach === 'string' ? parsed.approach : null, error: null };
+      return { copy: enforcePlacementHeadline(copy, campaign), approach: typeof parsed.approach === 'string' ? parsed.approach : null, error: null };
     } catch (e){ lastErr = e && e.message ? e.message : String(e); console.warn('[copy draft] attempt ' + (attempt + 1) + ' failed: ' + lastErr.slice(0, 200)); }
   }
   return { copy: null, approach: null, error: 'Generation failed: ' + lastErr };
@@ -34300,7 +34611,7 @@ async function generateVendorInterviewCopy(vendorKey, campaign, account, sampleC
       const text = await callVendorForText(vendorKey, prompt, timeoutMs);
       const parsed = parseJsonBlock(text);
       if (parsed && typeof parsed.copy === 'string' && parsed.copy.trim()){
-        return { copy: parsed.copy, approach: typeof parsed.approach === 'string' ? parsed.approach : null, error: null };
+        return { copy: enforcePlacementHeadline(parsed.copy, campaign), approach: typeof parsed.approach === 'string' ? parsed.approach : null, error: null };
       }
       lastErr = parsed ? 'Generation returned an empty draft.' : 'Generation returned no parseable JSON.';
     } catch (e){
@@ -34917,6 +35228,93 @@ const PRICE_SOURCES = {
   quark: { match: /quark/i, url: 'https://www.quarkexpeditions.com/search', parser: 'quark', priceLevel: 'itinerary', basis: 'Lowest cabin, per person' },
 };
 function priceSourceFor(name){ const n = String(name || ''); return Object.keys(PRICE_SOURCES).map(k => ({ key: k, ...PRICE_SOURCES[k] })).find(s => s.match.test(n)) || null; }
+// ---- 2026-12-11 — Price capture, phase 2. The industry the account is in decides what is captured and how it is read; the competitor brand decides which page and which reader.
+// Order of use for one competitor: (1) a source the team set for that brand, (2) a built-in brand reader (HX, Quark), (3) a generic reader on the competitor's website address.
+// The generic reader never invents a price: it takes only prices a page states (structured product data, embedded page data), and says plainly when it finds none.
+db.exec(`CREATE TABLE IF NOT EXISTS competitor_price_sources (
+    accountId TEXT NOT NULL, competitorKey TEXT NOT NULL, competitorName TEXT, urlsJson TEXT, adapter TEXT, notes TEXT, updatedAt TEXT, updatedBy TEXT,
+    PRIMARY KEY (accountId, competitorKey))`);
+const PRICE_INDUSTRY_PROFILES = {
+  travel:  { key: 'travel',  label: 'Travel, cruise and hospitality', unit: 'per person per day', segment: 'Destination', perUnitDays: true,  basis: 'Lowest published fare per person',
+             clientSide: 'Price paid per person per day from the transaction file, matched on Creative Focus region and sail month', needs: ['Transaction file with sail date and price paid', 'Creative Focus regions', 'Competitor departure or itinerary pages'] },
+  auto:    { key: 'auto',    label: 'Automotive',                     unit: 'per vehicle (advertised price)', segment: 'Model line', perUnitDays: false, basis: 'Advertised starting price (MSRP or lowest trim)',
+             clientSide: 'Average transaction price per model line from the sales transaction file', needs: ['Sales transaction file with model and sale price', 'Model lines', 'Competitor model or inventory pages'] },
+  retail:  { key: 'retail',  label: 'Retail and consumer goods',      unit: 'per item (shelf price)', segment: 'Category', perUnitDays: false, basis: 'Advertised shelf price, before shipping',
+             clientSide: 'Average selling price per product category from the transaction file', needs: ['Transaction file with product category and selling price', 'Product groups', 'Competitor product or category pages'] },
+  generic: { key: 'generic', label: 'Other industry',                 unit: 'per unit (advertised price)', segment: 'Category', perUnitDays: false, basis: 'Advertised price as shown on the page',
+             clientSide: 'Average price paid from the transaction file, by product group', needs: ['Transaction file with product and price paid', 'Product groups', 'Competitor product or pricing pages'] },
+};
+function priceIndustryKey(text){
+  const t = String(text || '').toLowerCase();
+  if (/cruise|travel|tour|hotel|resort|airline|hospitality|expedition|vacation|lodging/.test(t)) return 'travel';
+  if (/auto|vehicle|car\b|cars\b|dealer|motor|truck/.test(t)) return 'auto';
+  if (/retail|e-?commerce|apparel|fashion|store|consumer|grocery|goods|merchandis/.test(t)) return 'retail';
+  return 'generic';
+}
+function priceIndustryFor(accountId){
+  let a = null; try { a = db.prepare('SELECT industry FROM accounts WHERE accountId = ?').get(accountId); } catch (e){}
+  const industry = a ? String(aliasVal(a, 'industry') || '') : '';
+  return Object.assign({ industryText: industry }, PRICE_INDUSTRY_PROFILES[priceIndustryKey(industry)]);
+}
+function priceSegmentFor(profile, name, category){
+  if (profile.key === 'travel') return priceRegionFrom(name);
+  if (category && String(category).trim()) return String(category).trim().slice(0, 60);
+  if (profile.key === 'auto') return String(name || '').trim().split(/\s+/).slice(0, 2).join(' ').slice(0, 60) || 'Other';
+  return 'General';
+}
+const PRICE_SKIP_NAME = /^(cart|checkout|subscribe|sign ?up|newsletter|shipping|gift ?card)\b/i;
+function extractPricesGeneric(html, profile){
+  const out = []; const seen = new Set(); let nonUsd = 0;
+  const num = v => { if (v == null || v === '') return null; const n = Number(String(v).replace(/[^0-9.]/g, '')); return n > 0 ? n : null; };
+  const add = (name, price, list, cat, cur) => {
+    name = String(name || '').replace(/\s+/g, ' ').trim(); price = num(price); list = num(list);
+    if (!name || name.length < 3 || PRICE_SKIP_NAME.test(name) || !price || price < 1 || price > 5000000) return;
+    if (cur && !/^usd$/i.test(String(cur)) && String(cur) !== '$'){ nonUsd++; return; }
+    const k = name.toLowerCase() + '|' + price; if (seen.has(k) || out.length >= 400) return; seen.add(k);
+    const days = profile.perUnitDays ? (Number((name.match(/(\d+)\s*-?\s*(?:day|night)/i) || [])[1]) || null) : 1;
+    const was = list && list > price ? list : null;
+    out.push({ region: priceSegmentFor(profile, name, cat), itinerary: name.slice(0, 160), departureDate: null, lengthDays: days, pricePerPerson: price, listPrice: was,
+      promoFlag: was ? 'yes' : 'unknown', promoText: was ? `Advertised savings of ${Math.round(100 * (1 - price / was))}% against the list price` : '', promoCodes: '', scarcity: '' });
+  };
+  const ldWalk = o => {
+    if (!o || typeof o !== 'object') return;
+    if (Array.isArray(o)) return o.forEach(ldWalk);
+    const types = [].concat(o['@type'] || []).map(String);
+    if (types.some(t => /^(Product|Vehicle|Car|Service|Trip|TouristTrip|ProductGroup)$/i.test(t))){
+      const offers = [].concat(o.offers || []);
+      offers.forEach(of => { if (!of) return; const p = of.price != null ? of.price : of.lowPrice; add(o.name || of.name, p, of.highPrice && of.lowPrice ? null : null, o.category, of.priceCurrency); });
+    } else if (types.some(t => /^(Offer|AggregateOffer)$/i.test(t)) && (o.name || (o.itemOffered && o.itemOffered.name))){
+      add(o.name || o.itemOffered.name, o.price != null ? o.price : o.lowPrice, null, null, o.priceCurrency);
+    }
+    Object.keys(o).forEach(k => { if (k !== 'offers') ldWalk(o[k]); });
+  };
+  const re = /<script[^>]*type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi; let m;
+  while ((m = re.exec(String(html)))){ try { ldWalk(JSON.parse(m[1].trim())); } catch (e){} }
+  if (!out.length){
+    const re2 = /<script[^>]*(?:id=["']__NEXT_DATA__["']|type=["']application\/json["'])[^>]*>([\s\S]*?)<\/script>/gi; let n = 0;
+    const deep = o => {
+      if (!o || typeof o !== 'object' || n > 20000) return; n++;
+      if (Array.isArray(o)) return o.forEach(deep);
+      const name = o.name || o.title || o.displayName || o.modelName; const price = o.salePrice || o.price || o.startingPrice || o.lowPrice || o.msrp;
+      if (typeof name === 'string' && (typeof price === 'number' || typeof price === 'string') && num(price)) add(name, price, o.listPrice || o.originalPrice || o.strikethroughPrice || o.wasPrice || o.compareAtPrice, o.category || o.categoryName, o.currency || o.priceCurrency);
+      Object.keys(o).forEach(k => deep(o[k]));
+    };
+    while ((m = re2.exec(String(html)))){ try { deep(JSON.parse(m[1].trim())); } catch (e){} }
+  }
+  return { rows: out, nonUsdSkipped: nonUsd };
+}
+function priceSourcesFor(accountId, competitorName){
+  const key = ciKey(competitorName); let row = null;
+  try { row = db.prepare('SELECT * FROM competitor_price_sources WHERE accountId = ? AND competitorKey = ?').get(accountId, key); } catch (e){}
+  let urls = []; let adapter = '';
+  if (row){ try { urls = JSON.parse(aliasVal(row, 'urlsJson') || '[]').filter(u => /^https?:\/\//i.test(u)); } catch (e){} adapter = String(aliasVal(row, 'adapter') || ''); }
+  const built = priceSourceFor(competitorName);
+  if (urls.length){ const a = adapter && PRICE_SOURCES[adapter] ? adapter : (built ? built.key : 'generic'); return { origin: 'team', adapter: a, urls, built: PRICE_SOURCES[a] || built || null }; }
+  if (built) return { origin: 'built-in', adapter: built.key, urls: [built.url], built };
+  let site = ''; try { const p = db.prepare('SELECT websiteUrl FROM competitor_profiles WHERE accountId = ? AND competitorKey = ?').get(accountId, key); site = p ? String(aliasVal(p, 'websiteUrl') || '') : ''; } catch (e){}
+  if (/^https?:\/\//i.test(site)) return { origin: 'website', adapter: 'generic', urls: [site], built: null };
+  return null;
+}
 function priceRegionFrom(text){
   const t = String(text || '').toLowerCase();
   if (/gal[aá]pagos/.test(t)) return 'Galápagos';
@@ -34984,24 +35382,35 @@ function priceCheckMessage(r, conf){
   return `Automated from the website on ${when}. Please check it against the page and enter the value you see.`;
 }
 async function capturePricesFor(accountId, competitorName){
-  const src = priceSourceFor(competitorName); const key = ciKey(competitorName); const now = new Date().toISOString(); const runId = generateId('PRN');
-  if (!src){ db.prepare('INSERT INTO competitor_price_runs (id, accountId, competitorKey, competitorName, ranAt, status, rows, note) VALUES (?,?,?,?,?,?,?,?)').run(runId, accountId, key, competitorName, now, 'not_supported', 0, 'No automated price capture yet for this competitor; enter prices by hand.'); return { competitor: competitorName, status: 'not_supported', rows: 0 }; }
-  let rows = [];
-  try {
-    const resp = await fetchWithTimeoutRaw(src.url, { headers: { 'User-Agent': 'Mozilla/5.0 (compatible; VerilumeBot/1.0; +https://verilume.ai)', 'Accept': 'text/html,application/xhtml+xml' } }, 45000);
-    if (!resp.ok) throw new Error(`site answered HTTP ${resp.status}`);
-    const html = await resp.text();
-    rows = src.parser === 'hx' ? parseHxPrices(html, Date.now()) : parseQuarkPrices(html);
-  } catch (e){
-    db.prepare('INSERT INTO competitor_price_runs (id, accountId, competitorKey, competitorName, ranAt, status, rows, note) VALUES (?,?,?,?,?,?,?,?)').run(runId, accountId, key, competitorName, now, 'failed', 0, String(e.message).slice(0, 300));
-    return { competitor: competitorName, status: 'failed', rows: 0, error: e.message };
+  const key = ciKey(competitorName); const now = new Date().toISOString(); const runId = generateId('PRN');
+  const profile = priceIndustryFor(accountId); const plan = priceSourcesFor(accountId, competitorName);
+  const logRun = (status, n, note) => db.prepare('INSERT INTO competitor_price_runs (id, accountId, competitorKey, competitorName, ranAt, status, rows, note) VALUES (?,?,?,?,?,?,?,?)').run(runId, accountId, key, competitorName, now, status, n, String(note || '').slice(0, 300));
+  if (!plan){ logRun('needs_manual', 0, 'No website or price page is on file for this competitor. Add its address in Price sources, or enter prices by hand.'); return { competitor: competitorName, status: 'needs_manual', rows: 0, error: 'No price page on file for this competitor.' }; }
+  let rows = []; const notes = []; const used = [];
+  for (const url of plan.urls.slice(0, 5)){
+    try {
+      const resp = await fetchWithTimeoutRaw(url, { headers: { 'User-Agent': 'Mozilla/5.0 (compatible; VerilumeBot/1.0; +https://verilume.ai)', 'Accept': 'text/html,application/xhtml+xml' } }, 45000);
+      if (!resp.ok) throw new Error(`site answered HTTP ${resp.status}`);
+      const html = await resp.text(); let got = [];
+      if (plan.adapter === 'hx') got = parseHxPrices(html, Date.now());
+      else if (plan.adapter === 'quark') got = parseQuarkPrices(html);
+      else { const g = extractPricesGeneric(html, profile); got = g.rows; if (g.nonUsdSkipped) notes.push(g.nonUsdSkipped + ' non-USD prices skipped'); if (!got.length) throw new Error('no prices stated in the page data (the page may build its prices with scripts, or show them only after a date or option is chosen)'); }
+      got.forEach(r => { r._url = url; }); rows = rows.concat(got); used.push(url);
+    } catch (e){ notes.push(String(url).replace(/^https?:\/\//, '').slice(0, 60) + ': ' + String(e.message).slice(0, 140)); }
   }
+  if (!rows.length){ logRun('needs_manual', 0, notes.join(' | ')); return { competitor: competitorName, status: 'needs_manual', rows: 0, error: notes.join(' | ') || 'No prices found.' }; }
+  // Layout guard: if a source that gave many prices before now gives under a third of that, keep the earlier prices and flag it instead of replacing them.
+  try {
+    const prev = db.prepare("SELECT rows FROM competitor_price_runs WHERE accountId = ? AND competitorKey = ? AND status = 'ok' ORDER BY ranAt DESC LIMIT 1").get(accountId, key); const pn = prev ? Number(aliasVal(prev, 'rows')) || 0 : 0;
+    if (pn >= 20 && rows.length < pn / 3){ logRun('degraded', rows.length, `Only ${rows.length} prices found against ${pn} last time. The page layout may have changed; the earlier prices were kept. ` + notes.join(' | ')); return { competitor: competitorName, status: 'degraded', rows: rows.length, error: `Only ${rows.length} prices found against ${pn} last time; earlier prices kept.` }; }
+  } catch (e){}
   // Keep any person's work: verified rows and manual entries survive; only automated, unverified rows are replaced by the new capture.
   db.prepare("DELETE FROM competitor_price_points WHERE accountId = ? AND competitorKey = ? AND origin = 'auto' AND COALESCE(verified, 'N') <> 'Y' AND capturedAt < ?").run(accountId, key, now);
+  const basis = (plan.built && plan.built.basis) || profile.basis; const level = (plan.built && plan.built.priceLevel) || 'itinerary';
   const ins = db.prepare('INSERT INTO competitor_price_points (id, accountId, competitorKey, competitorName, captureId, capturedAt, origin, sourceUrl, region, itinerary, departureDate, departureMonth, lengthDays, pricePerPerson, listPrice, cabinBasis, promoFlag, promoText, promoCodes, scarcity, priceLevel, autoPrice, verified, updatedAt) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)');
-  rows.forEach(r => ins.run(generateId('PPT'), accountId, key, competitorName, runId, now, 'auto', src.url, r.region, r.itinerary, r.departureDate, r.departureDate ? r.departureDate.slice(0, 7) : null, r.lengthDays, r.pricePerPerson, r.listPrice, src.basis, r.promoFlag, r.promoText, r.promoCodes, r.scarcity, src.priceLevel, r.pricePerPerson, 'N', now));
-  db.prepare('INSERT INTO competitor_price_runs (id, accountId, competitorKey, competitorName, ranAt, status, rows, note) VALUES (?,?,?,?,?,?,?,?)').run(runId, accountId, key, competitorName, now, 'ok', rows.length, '');
-  return { competitor: competitorName, status: 'ok', rows: rows.length };
+  rows.forEach(r => ins.run(generateId('PPT'), accountId, key, competitorName, runId, now, 'auto', r._url || used[0], r.region, r.itinerary, r.departureDate, r.departureDate ? r.departureDate.slice(0, 7) : null, r.lengthDays, r.pricePerPerson, r.listPrice, basis, r.promoFlag, r.promoText, r.promoCodes, r.scarcity, level, r.pricePerPerson, 'N', now));
+  logRun('ok', rows.length, notes.join(' | '));
+  return { competitor: competitorName, status: 'ok', rows: rows.length, source: plan.origin, industry: profile.key, note: notes.join(' | ') };
 }
 function pricePointOut(r){
   const g = k => aliasVal(r, k);
@@ -35098,7 +35507,7 @@ function startPriceQuarterly(){
         if (!db.prepare('SELECT 1 AS x FROM competitor_price_runs WHERE accountId = ? LIMIT 1').get(accountId) ) continue; // the first capture is started by the account owner; quarterly runs follow
         ran++;
         const names = db.prepare('SELECT competitorName FROM competitor_profiles WHERE accountId = ?').all(accountId).map(r => aliasVal(r, 'competitorName'));
-        for (const n of names){ if (priceSourceFor(n)) { try { await capturePricesFor(accountId, n); } catch (e){ console.warn('[price-quarterly]', e.message); } } }
+        for (const n of names){ if (priceSourcesFor(accountId, n)) { try { await capturePricesFor(accountId, n); } catch (e){ console.warn('[price-quarterly]', e.message); } } }
       }
     } catch (e){ console.error('[price-quarterly]', e && e.message); }
   };
@@ -37392,7 +37801,7 @@ async function handleRequestInner(req, res) {
         dbReachable, dbMs, ...(dbError ? { dbError } : {}),
         queues: { claude: aiQueues.anthropic.snapshot(), openai: aiQueues.openai.snapshot(), xai: aiQueues.xai.snapshot(), gemini: aiQueues.gemini.snapshot(), voice: voiceQueue.snapshot() },
         dbHost: (() => { try { return process.env.DATABASE_URL ? new URL(process.env.DATABASE_URL).hostname : null; } catch (e){ return 'unparseable DATABASE_URL'; } })(),
-        buildStamp: '2026-12-09-brand-prompt', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
+        buildStamp: '2026-12-17-invite-status', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
         interviewWeeklyCap: INTERVIEW_WEEKLY_CAP,
         xaiPrModel: (process.env.XAI_PR_MODEL || '').trim() || null,
         // 2026-09-27 — which vendor integrations this running instance has
@@ -38973,6 +39382,7 @@ async function handleRequestInner(req, res) {
       syncSiblingPasswords(member.id, hash, salt);
       db.prepare('UPDATE password_resets SET usedAt = ? WHERE token = ?').run(new Date().toISOString(), body.resetToken);
       db.prepare('DELETE FROM sessions WHERE memberId = ?').run(member.id);
+      try { db.prepare("UPDATE team_members SET inviteacceptedat = ? WHERE id = ? AND invitestatus = 'sent' AND inviteacceptedat IS NULL").run(new Date().toISOString(), member.id); } catch (e){}
       const session = createSession(member.accountId, member.id);
       return sendJson(res, 200, { ok: true, accountId: member.accountId, memberId: member.id, token: session.token, expiresAt: session.expiresAt });
     }
@@ -41914,10 +42324,17 @@ async function handleRequestInner(req, res) {
         // 2026-09-15 — Corporate Goals, same merge-update convention as
         // productsServices above: free text, only overwritten when this
         // call actually sent a value.
-        corporateGoals: body.corporateGoals !== undefined ? body.corporateGoals : existing.corporateGoals
+        corporateGoals: body.corporateGoals !== undefined ? body.corporateGoals : existing.corporateGoals,
+        partners: Array.isArray(body.partners) ? JSON.stringify(body.partners.filter(x => typeof x === 'string' && x.trim()).map(x => x.trim().slice(0, 80)).slice(0, 300)) : existing.partners,
+        partnerChannelsJson: (body.partnerChannels && typeof body.partnerChannels === 'object' && !Array.isArray(body.partnerChannels))
+          ? JSON.stringify(Object.fromEntries(Object.entries(body.partnerChannels).filter(([k, v]) => typeof k === 'string' && Array.isArray(v)).slice(0, 300).map(([k, v]) => [k.slice(0, 80), v.filter(c => typeof c === 'string').map(c => c.slice(0, 80)).slice(0, 40)])))
+          : existing.partnerChannelsJson,
+        partnerTypesJson: (body.partnerTypes && typeof body.partnerTypes === 'object' && !Array.isArray(body.partnerTypes))
+          ? JSON.stringify(Object.fromEntries(Object.entries(body.partnerTypes).filter(([k, v]) => typeof k === 'string' && Array.isArray(v)).slice(0, 300).map(([k, v]) => [k.slice(0, 80), v.filter(c => typeof c === 'string').map(c => c.slice(0, 80)).slice(0, 60)])))
+          : existing.partnerTypesJson
       };
-      db.prepare('UPDATE accounts SET company = ?, industry = ?, footprint = ?, productsServices = ?, audience = ?, wealth = ?, wealthIndexTargetIncome = ?, activeChannels = ?, partnerCode = ?, corporateGoals = ?, billingJson = ? WHERE accountId = ?')
-        .run(merged.company, merged.industry, merged.footprint, merged.productsServices, merged.audience, merged.wealth, merged.wealthIndexTargetIncome, merged.activeChannels, merged.partnerCode, merged.corporateGoals, merged.billingJson || null, accountId);
+      db.prepare('UPDATE accounts SET company = ?, industry = ?, footprint = ?, productsServices = ?, audience = ?, wealth = ?, wealthIndexTargetIncome = ?, activeChannels = ?, partnerCode = ?, corporateGoals = ?, billingJson = ?, partners = ?, partnerChannelsJson = ?, partnerTypesJson = ? WHERE accountId = ?')
+        .run(merged.company, merged.industry, merged.footprint, merged.productsServices, merged.audience, merged.wealth, merged.wealthIndexTargetIncome, merged.activeChannels, merged.partnerCode, merged.corporateGoals, merged.billingJson || null, merged.partners || null, merged.partnerChannelsJson || null, merged.partnerTypesJson || null, accountId);
       return sendJson(res, 200, { updatedAt: new Date().toISOString(), company: merged.company });
     }
 
@@ -42905,8 +43322,11 @@ THIS CAMPAIGN'S DETAILS, ALREADY CAPTURED AT CAMPAIGN CREATION (real — never a
 - Dates: ${activeCampaign.startDate && activeCampaign.endDate ? `${activeCampaign.startDate} to ${activeCampaign.endDate}` : '(not set)'}
 `;
         const { promptBlock: acctContext } = buildAccountBudgetAndPerformanceContextForPrompt(accountId, activeCampaign);
+        let kpiMediaExtra = '';
+        try { kpiMediaExtra += '\n\n' + buildAccountMonthlyKpiContextForPromptCached(accountId).promptBlock; } catch (e){}
+        try { kpiMediaExtra += '\n\n' + buildConnectedMediaContextForPrompt(accountId).promptBlock; } catch (e){}
         acctBudgetMixContextBlock = `
-${acctContext}`;
+${acctContext}${kpiMediaExtra}`;
       }
       // 2026-09-21 fix, per direct report: a cancelled campaign was being
       // offered as a "recommended campaign to replicate" here (fell through
@@ -42931,7 +43351,7 @@ ${acctContext}`;
       const conversationText = history.map(h => `${h.role === 'assistant' ? 'AI Brain' : 'User'}: ${h.text}`).join('\n');
       const prompt = `You are the AI Brain inside a marketing platform, helping a real marketer start a new campaign by understanding what they want to accomplish — through real conversation, not a form. Ask one focused follow-up at a time; don't interrogate. Once you genuinely understand the goal well enough to be useful (usually 2-4 exchanges), say so and set readyToRecommend to true — don't drag the conversation out past that point.
 ${activeCampaign ? `
-This conversation is happening on the Campaign Objectives screen for a campaign that ALREADY EXISTS — Campaign Creation already captured real details below. NEVER ask the user for anything already listed in "THIS CAMPAIGN'S DETAILS" — that would make you look like you weren't paying attention to what they already told the platform. Instead, open by acknowledging what you already know about this specific campaign in plain language, and use it (plus the account's real budget/media mix context below) to ask about what's genuinely still unknown — audience specifics, channel preferences, timing considerations, anything not already captured.
+This conversation is happening on the Campaign Objectives screen for a campaign that ALREADY EXISTS — Campaign Creation already captured real details below. NEVER ask the user for anything already listed in "THIS CAMPAIGN'S DETAILS" — that would make you look like you weren't paying attention to what they already told the platform. This screen only confirms the objective. Channel and budget recommendations happen on the NEXT step, so do not recommend a channel mix, do not propose channel shares or amounts, and do not ask the user how they want to reach an audience or which channels they prefer or want ruled in or out. Open with one short line on what you already know, then state the objective in your own words (what success looks like, for which audience, by when), using the account's real history below only to say whether the goal looks realistic for the budget and dates on file. Ask a question only if something essential to the objective is missing and cannot be inferred (no goal, no dates, no budget), and then ask exactly one. When the creation details are enough, set readyToRecommend to true in this first reply and tell the user the next step shows the recommended channel budgets, based on the account's history, for them to review and change. FUNNEL CHAIN RULE (applies to every AI Brain conversation about a campaign, whatever its primary KPI): whenever you give a planning estimate, or the user asks for downstream results, show the whole chain in order, using this account's own history from the blocks below and labelling any stage that is only a benchmark: (1) cost per thousand impressions and the impressions the budget buys (state the CPM used and where it comes from; if no plan exists yet, say the impressions are implied by budget divided by CPM); (2) website visits from those impressions (impressions-to-visits rate); (3) website engagement on those visits (engaged sessions or engagement rate, if on file); (4) leads, split by lead type (High Value, Growth, Prospect, using the lead-type names on file) with the visit-to-lead rate and each type's own lead-to-booking rate; (5) transactions or bookings, with revenue at the account's average order value and also the count without revenue (bookings that have not yet produced revenue, or where no order value is on file). Start from the campaign's own KPI (for example website visits) but always connect it upstream to impressions and downstream to leads and transactions so the user sees how the KPI moves the rest. Give low, expected and high where history allows, say which stages are the account's own and which are benchmarks, and name any stage you cannot estimate because data is missing instead of skipping it silently. Do not present a blended lead-to-booking rate as the answer when the audience is mostly one lead type: weight it by the audience.
 ${activeCampaignContextBlock}${acctBudgetMixContextBlock}` : ''}
 THIS ACCOUNT'S CORPORATE GOALS (real, on file — weigh these whenever the conversation touches strategy or KPI choice):
 ${(account.corporateGoals || '').trim() || '(none on file for this account yet)'}
@@ -43870,27 +44290,31 @@ Submit your response via the campaign_intake_turn tool.`;
       try {
         const controller = new AbortController();
         const timer = setTimeout(() => controller.abort(), 10000);
-        const resp = await fetch(url, { redirect: 'follow', signal: controller.signal });
-        clearTimeout(timer);
-        if (!resp.ok){ fetchError = `Page returned HTTP ${resp.status}.`; }
-        else { pageHtml = await resp.text(); }
+        try {
+          const resp = await fetch(url, { redirect: 'follow', signal: controller.signal, headers: { 'User-Agent': 'Mozilla/5.0 (compatible; VerilumeBot/1.0; +https://www.verilume.ai)', 'Accept': 'text/html,application/xhtml+xml' } });
+          if (!resp.ok){ fetchError = `Page returned HTTP ${resp.status}.`; }
+          else { pageHtml = await resp.text(); }
+        } finally { clearTimeout(timer); }
       } catch (e){
-        fetchError = 'Could not fetch the page: ' + (e.message || 'request failed');
+        fetchError = 'Could not fetch the page: ' + (e && e.name === 'AbortError' ? 'it did not answer within 10 seconds' : (e.message || 'request failed'));
       }
       if (fetchError){
         const failed = { fetchOk: false, url, fetchError, runAt: new Date().toISOString(), explanation: { lines: ['We could not read this landing page, so it is not counted in the score yet.', fetchError, 'Check that the address is public, loads without a login, and starts with https://.', 'Once the page loads, we will read it against your ad copy.'], method: 'plain' } };
+        try { db.prepare('UPDATE campaigns SET landingPageAuditJson = ?, landingPageAuditAt = ? WHERE id = ?').run(JSON.stringify(failed), failed.runAt, campaignId); } catch (e){ /* the response below still tells the client */ }
         return sendJson(res, 200, failed);
       }
       const page = extractLandingPageContent(pageHtml, url);
+      // Every step is bounded so one slow call can never leave the request hanging until the gateway cuts it off.
+      const bounded = (p, ms, fallback) => Promise.race([Promise.resolve(p).catch(e => fallback(e)), new Promise(r => setTimeout(() => r(fallback(new Error('timed out'))), ms))]);
       const [ctaLinkCheck, contentRelevance, imageRelevance, copyMatch] = await Promise.all([
-        page.cta && page.cta.href ? checkLinkResolves(page.cta.href) : Promise.resolve(null),
-        scoreContentRelevance(page, campaign),
-        scoreImageRelevance(page.heroImageUrl, campaign),
-        scoreLandingCopyMatch(page, campaign)
+        page.cta && page.cta.href ? bounded(checkLinkResolves(page.cta.href), 20000, () => ({ ok: false, status: null, error: 'timed out' })) : Promise.resolve(null),
+        bounded(scoreContentRelevance(page, campaign), 45000, () => ({ score: null, note: 'Content scoring did not finish in time.' })),
+        bounded(scoreImageRelevance(page.heroImageUrl, campaign), 45000, () => ({ score: null, note: 'Image scoring did not finish in time.' })),
+        bounded(scoreLandingCopyMatch(page, campaign), 45000, () => ({ score: null, method: null, note: 'The copy match did not finish in time. Try again.' }))
       ]);
       const ctaPath = ctaPathCoherence(page.cta && page.cta.href, campaign.conversionType);
       const perfForExplain = { ctaFound: !!(page.cta && page.cta.href), ctaLinkResolves: ctaLinkCheck ? { ok: ctaLinkCheck.ok } : null, ctaPathCoherence: ctaPath };
-      const explanation = await explainLandingPage(campaign, url, page, contentRelevance, imageRelevance, copyMatch, perfForExplain);
+      const explanation = await bounded(explainLandingPage(campaign, url, page, contentRelevance, imageRelevance, copyMatch, perfForExplain), 30000, () => ({ lines: ['The written explanation did not finish in time. The scores above are complete.'], recommendations: [], method: 'none' }));
       const result = {
         fetchOk: true,
         url,
@@ -45484,6 +45908,9 @@ Submit your response via the campaign_intake_turn tool.`;
         actualSpend: body.actualSpend !== undefined ? body.actualSpend : existing.actualSpend,
         actualImpressions: body.actualImpressions !== undefined ? body.actualImpressions : existing.actualImpressions,
         actualConversions: body.actualConversions !== undefined ? body.actualConversions : existing.actualConversions,
+        actualWebsiteVisits: body.actualWebsiteVisits !== undefined ? body.actualWebsiteVisits : existing.actualWebsiteVisits,
+        actualEngagedVisits: body.actualEngagedVisits !== undefined ? body.actualEngagedVisits : existing.actualEngagedVisits,
+        actualLeads: body.actualLeads !== undefined ? body.actualLeads : existing.actualLeads,
         analysisNotes: body.analysisNotes !== undefined ? body.analysisNotes : existing.analysisNotes,
         // Round 31 — Campaign URL & Conversion Tracking, same merge-update
         // convention as every field above.
@@ -45735,6 +46162,9 @@ Submit your response via the campaign_intake_turn tool.`;
       addCol('actualSpend', body.actualSpend !== undefined, merged.actualSpend);
       addCol('actualImpressions', body.actualImpressions !== undefined, merged.actualImpressions);
       addCol('actualConversions', body.actualConversions !== undefined, merged.actualConversions);
+      addCol('actualWebsiteVisits', body.actualWebsiteVisits !== undefined, merged.actualWebsiteVisits);
+      addCol('actualEngagedVisits', body.actualEngagedVisits !== undefined, merged.actualEngagedVisits);
+      addCol('actualLeads', body.actualLeads !== undefined, merged.actualLeads);
       addCol('analysisNotes', body.analysisNotes !== undefined, merged.analysisNotes);
       addCol('campaignUrl', body.campaignUrl !== undefined, merged.campaignUrl);
       addCol('conversionType', body.conversionType !== undefined, merged.conversionType);
@@ -46256,7 +46686,6 @@ Submit your response via the campaign_intake_turn tool.`;
     function extractUserStatedChannelBudgets(intake){
       const CHANNEL_FAMILY_PATTERNS = [
         { test: /direct\s*mail/i, channels: ['Direct Mail — Prospects', 'Direct Mail — Past Guests', 'Direct Mail — Inquiries'] },
-        { test: /\binternal\s+email\b|\bemail\b/i, channels: ['Internal Email'] },
         { test: /paid\s*social/i, channels: ['Paid Social'] },
         { test: /non[- ]brand\s*search/i, channels: ['Non-Brand Search'] },
         { test: /brand\s*search/i, channels: ['Brand Search'] },
@@ -46364,7 +46793,13 @@ Submit your response via the campaign_intake_turn tool.`;
       if (!campaign) return sendJson(res, 404, { error: 'campaign not found' });
       if (!requireAccount(req, res, campaign.accountId)) return;
       const existingRows = db.prepare('SELECT id FROM channel_planning_details WHERE campaignId = ?').all(campaignId);
-      if (existingRows.length) return sendJson(res, 200, { generated: false, reason: 'campaign already has a channel plan' });
+      let regenBody = {}; try { regenBody = (await readBody(req)) || {}; } catch (e){}
+      if (existingRows.length){
+        const allDraft = (() => { try { return db.prepare('SELECT status, clientApprovedAt FROM channel_planning_details WHERE campaignId = ?').all(campaignId).every(r => String(r.status || '').toLowerCase() === 'draft' && !aliasVal(r, 'clientApprovedAt')); } catch (e){ return false; } })();
+        if (regenBody.regenerate && allDraft) db.prepare('DELETE FROM channel_planning_details WHERE campaignId = ?').run(campaignId);
+        else return sendJson(res, 200, { generated: false, reason: 'campaign already has a channel plan' });
+      }
+      const genStart = Date.now(); let genAttempts = 0, genFallback = null;
       let intake = [];
       try {
         // 2026-09-19 fix, per Todd's direct report ("Objective conversation
@@ -46385,8 +46820,9 @@ Submit your response via the campaign_intake_turn tool.`;
         const notes = campaign.activityNotesJson ? JSON.parse(campaign.activityNotesJson) : null;
         intake = (notes && Array.isArray(notes.objectivesIntake)) ? notes.objectivesIntake : [];
       } catch (e){ intake = []; }
-      if (!intake.length) return sendJson(res, 200, { generated: false, reason: 'no Objectives conversation saved for this campaign yet' });
-      if (!process.env.ANTHROPIC_API_KEY) return sendJson(res, 200, { generated: false, reason: 'AI Brain not configured' });
+      let skipAi = null;
+      if (!intake.length) skipAi = 'no Objectives conversation was saved for this campaign';
+      else if (!process.env.ANTHROPIC_API_KEY) skipAi = 'AI Brain is not configured';
       const transcript = intake.map(m => `${m.role === 'user' ? 'User' : 'AI Brain'}: ${m.text}`).join('\n');
       // Union of the Recommendation screen's own Add/Edit Channel dropdown
       // list (CHANNEL_OPTIONS, portal.html) plus 'Internal Email' — the
@@ -46396,7 +46832,7 @@ Submit your response via the campaign_intake_turn tool.`;
       // its own list here (not imported — this is the backend, portal.html
       // is the frontend) so it's obvious this must be kept in sync with
       // CHANNEL_MIX_GROUPS if that ever changes.
-      const RECO_GENERATION_CHANNELS = ['Linear TV', 'OTV', 'CTV', 'Newspapers', 'Magazines', 'Direct Mail — Prospects', 'Direct Mail — Past Guests', 'Direct Mail — Inquiries', 'Programmatic Display', 'Non-Brand Search', 'Paid Social', 'Partner Media', 'Podcasts', 'Retail Media', 'Radio', 'Out-of-Home', 'Field / ABM', 'Internal Email']; // 2026-10-18 — Brand Search and Remarketing are not budgeted; they live in the creative workflow
+      const RECO_GENERATION_CHANNELS = ['Linear TV', 'OTV', 'CTV', 'Newspapers', 'Magazines', 'Direct Mail — Prospects', 'Direct Mail — Past Guests', 'Direct Mail — Inquiries', 'Programmatic Display', 'Non-Brand Search', 'Paid Social', 'Partner Media', 'Podcasts', 'Retail Media', 'Radio', 'Out-of-Home', 'Field / ABM']; // 2026-12-09 — Internal Email is owned, $0 media and is not part of the paid mix. // 2026-10-18 — Brand Search and Remarketing are not budgeted; they live in the creative workflow
       // Mirrors ACCOUNT_SEGMENTS (portal.html) — same vocabulary the Loop
       // Stage & Audience row's own tile picker uses, so whatever this
       // extracts lines up exactly with what a human would pick by hand.
@@ -46430,6 +46866,7 @@ Submit your response via the campaign_intake_turn tool.`;
                 stage: { type: ['string', 'null'], enum: ['Awareness', 'Consideration', 'Purchase', 'Loyalty', 'Advocacy', null], description: 'The Lifecycle Stage THIS SPECIFIC LINE serves — e.g. a past-guest reactivation mailing is Loyalty, a new-prospect acquisition channel is Consideration or Awareness. Different lines in the same campaign can and often should have different stages — this is a whole-account media mix, not a single-stage campaign. Use null only if genuinely unclear for this line.' },
                 budget: { type: 'number', description: 'Real dollar amount for this line, in USD. 0 for an owned/no-cost channel the user described as free (e.g. their own email list). Estimate a reasonable amount from the total campaign budget and what the conversation described when no exact number was given, and say how in assumptionNote.' },
                 impressions: { type: ['number', 'null'], description: 'Estimated impressions/reach for this line if inferable (e.g. drop count × list size for direct mail), else null.' },
+                why: { type: ['string', 'null'], description: 'One plain sentence on WHY this channel is in the mix for this campaign (its job at this lifecycle stage, the audience it reaches, and what in the conversation points to it). No jargon, no dollar math.' },
                 assumptionNote: { type: ['string', 'null'], description: 'One short sentence on any estimate made for this line (e.g. "assumed $0.85/piece for direct mail"), or null if the number came straight from the conversation.' },
                 // 2026-09-20, per Todd's direct structural instruction: "All
                 // past customer audience spend should fall into the Loyalty
@@ -46467,6 +46904,8 @@ ${formatCampaignDatesForPrompt(campaign)}
 
 ${acctContextBlock}
 
+${recoCapacityPromptBlock(campaign)}
+
 FULL OBJECTIVES CONVERSATION:
 ${transcript}
 
@@ -46480,18 +46919,34 @@ ${exclusionPromptLine(campaign)}
 NEVER include Brand Search or Remarketing as channels: they are not part of the campaign budget (their ads and site links are built in the creative workflow).
 
 Submit via the recommendation_from_intake tool.`;
-      let parsed;
-      try {
-        parsed = await callClaudeForJSON({
-          model: MODEL_REASONING, maxTokens: 1200, content: prompt,
-          toolName: 'recommendation_from_intake', toolDescription: 'Submit the extracted channel/budget recommendation for this campaign.',
-          schema: RECO_GENERATION_SCHEMA, timeoutMs: 25000
-        });
-      } catch (e){
-        console.warn('[POST /api/campaigns/:id/generate-recommendation-from-intake] AI extraction failed:', e.message);
-        return sendJson(res, 200, { generated: false, reason: 'AI Brain could not extract a recommendation right now — try again' });
+      let parsed = null;
+      if (skipAi) genFallback = skipAi;
+      // Hard 58s budget for the whole AI step so the screen can never sit on "Building" while a slow model call runs
+      // past the proxy timeout: attempt 1 on the reasoning model (<=38s), attempt 2 on the faster standard model with
+      // whatever time is left, then the deterministic history-based plan.
+      const recoDeadline = Date.now() + 58000;
+      for (let attempt = 1; attempt <= 2 && !parsed && !skipAi; attempt++){
+        const left = recoDeadline - Date.now();
+        if (left < 8000) break;
+        genAttempts = attempt;
+        try {
+          parsed = await callClaudeForJSON({
+            model: attempt === 1 ? MODEL_REASONING : MODEL_STANDARD, maxTokens: 1500, content: prompt,
+            toolName: 'recommendation_from_intake', toolDescription: 'Submit the extracted channel/budget recommendation for this campaign.',
+            schema: RECO_GENERATION_SCHEMA, timeoutMs: attempt === 1 ? Math.min(38000, left) : Math.min(25000, left)
+          });
+        } catch (e){
+          console.warn('[POST /api/campaigns/:id/generate-recommendation-from-intake] AI extraction failed (attempt ' + attempt + '):', e.message);
+          genFallback = 'AI step failed: ' + String(e.message || e).slice(0, 120);
+        }
       }
+      if (!parsed || typeof parsed !== 'object') parsed = { channels: [] };
       let channels = Array.isArray(parsed.channels) ? parsed.channels.filter(c => c && RECO_GENERATION_CHANNELS.includes(c.channel)) : [];
+      if (!channels.length){
+        genFallback = genFallback || 'AI step returned no usable channels';
+        channels = deterministicRecoChannels(campaign, RECO_GENERATION_CHANNELS);
+        parsed.dataConfidenceNote = 'The AI Brain could not turn the conversation into a plan this time (' + genFallback + '), so this plan was built from your account history and best practice. Review and change anything, or regenerate.';
+      }
       // 2026-10-11 — excluded audiences, enforced in code for THIS campaign only: drop any line aimed at an excluded audience
       // (a past-customer line, or a channel that exists only for that audience), whatever the model returned.
       const exclusionRemoved = [];
@@ -46552,7 +47007,16 @@ Submit via the recommendation_from_intake tool.`;
       // about what data the model had, not whether the save succeeded. Any
       // budget corrections made just above are folded in here too, so it's
       // visible to whoever reviews this recommendation, not a silent fix.
+      // ONE ENGINE: enforce audience, list-size, drop and budget limits in code, whatever the model (or the history fallback) returned.
+      let engineNotes = [];
+      try {
+        channels = channels.filter(c => !['brand search', 'remarketing', 'internal email'].includes(String(c && c.channel || '').trim().toLowerCase()));
+        let liveNow = 0; try { db.prepare("SELECT budget, status FROM channel_planning_details WHERE campaignId = ?").all(campaignId).forEach(r => { const st = String(r.status || '').toLowerCase(); if (st !== 'cancelled' && st !== 'rejected') liveNow += Number(r.budget) || 0; }); } catch (e){}
+        const eng = recoEnforceEngine(campaign, channels, Math.max(0, (Number(campaign.budget) || 0) - liveNow));
+        channels = eng.channels; engineNotes = eng.notes;
+      } catch (e){ console.warn('[reco engine] enforcement skipped:', e && e.message); }
       const dataConfidenceParts = [];
+      if (engineNotes.length) dataConfidenceParts.push('Limits applied by the recommendation engine: ' + engineNotes.join(' '));
       if (typeof parsed.dataConfidenceNote === 'string' && parsed.dataConfidenceNote.trim()) dataConfidenceParts.push(parsed.dataConfidenceNote.trim());
       if (budgetCorrectionNotes.length) dataConfidenceParts.push(`Corrected against your own stated numbers: ${budgetCorrectionNotes.join(' ')}`);
       try {
@@ -46573,8 +47037,8 @@ Submit via the recommendation_from_intake tool.`;
       // already-present is not counted again. Previously the total across all lines could pass the budget.
       // 2026-10-18 — Brand Search and Remarketing are not part of the campaign budget: drop them from the extracted lines, and clear any
       // unapproved draft line a past run left behind so the plan total and the budget share are not carrying them.
-      channels = channels.filter(c => !['brand search', 'remarketing'].includes(String(c && c.channel || '').trim().toLowerCase()));
-      try { db.prepare("DELETE FROM channel_planning_details WHERE campaignId = ? AND LOWER(channel) IN ('brand search','remarketing') AND LOWER(COALESCE(status,'')) = 'draft'").run(campaignId); } catch (e){ console.warn('draft Brand Search / Remarketing cleanup skipped', e && e.message); }
+      channels = channels.filter(c => !['brand search', 'remarketing', 'internal email'].includes(String(c && c.channel || '').trim().toLowerCase()));
+      try { db.prepare("DELETE FROM channel_planning_details WHERE campaignId = ? AND LOWER(channel) IN ('brand search','remarketing','internal email') AND LOWER(COALESCE(status,'')) = 'draft'").run(campaignId); } catch (e){ console.warn('draft Brand Search / Remarketing cleanup skipped', e && e.message); }
       let existingLiveSum = 0; const existingKeysForClamp = new Set();
       try {
         db.prepare("SELECT channel, budget, status FROM channel_planning_details WHERE campaignId = ?").all(campaignId).forEach(r => {
@@ -46681,7 +47145,7 @@ Submit via the recommendation_from_intake tool.`;
             impressions: lineImpressions,
             status: 'draft',
             stage: lineStage, stageFromAi: true,
-            detailsJson: Object.assign({}, productTag ? { partner: productTag.partner, productGroupFamily: productTag.group, partnerProduct: productTag.product, partnerProductLabel: productTag.productLabel, resultType: productTag.resultType, resultTypeSource: productTag.resultTypeSource, economicsBasis: productTag.economicsBasis } : {}, lineStage === 'Advocacy' ? { explicitStage: 'Advocacy' } : {}, c.assumptionNote ? { assumptionNote: c.assumptionNote } : {}, c.audiencePastCustomers ? { audiencePastCustomers: true } : {}, c.exactFromConversation ? { exactFromConversation: true } : {})
+            detailsJson: Object.assign({}, productTag ? { partner: productTag.partner, productGroupFamily: productTag.group, partnerProduct: productTag.product, partnerProductLabel: productTag.productLabel, resultType: productTag.resultType, resultTypeSource: productTag.resultTypeSource, economicsBasis: productTag.economicsBasis } : {}, lineStage === 'Advocacy' ? { explicitStage: 'Advocacy' } : {}, c.assumptionNote ? { assumptionNote: c.assumptionNote } : {}, c.why ? { why: String(c.why).slice(0, 400) } : {}, c.audiencePastCustomers ? { audiencePastCustomers: true } : {}, c.exactFromConversation ? { exactFromConversation: true } : {})
           });
           savedCount++;
           if (lineStage) stageBudgets[lineStage] = (stageBudgets[lineStage] || 0) + (Number(c.budget) || 0);
@@ -46722,7 +47186,21 @@ Submit via the recommendation_from_intake tool.`;
       try { const rc = capRemarketingForCampaign(campaignId); if (rc.capped) console.log('[remarketing cap]', campaignId, JSON.stringify(rc.lines)); } catch (e){ console.warn('remarketing cap skipped', e && e.message); }
       try { applyLoopStageRules(campaign.accountId, { apply: true, campaignId }); } catch (e){ console.warn('loop-stage rules after intake failed', e && e.message); }
       syncCampaignProductCreativeGroupsFromChannelPlanning(campaignId);
-      return sendJson(res, 200, { generated: savedCount > 0, savedCount, excludedAudiencesRemoved: exclusionRemoved, skippedExistingChannels: skippedExisting, skippedInactiveProducts, stageApplied: stage, stagesUsed: Object.keys(stageBudgets), audienceApplied: audienceSegments.length ? audienceSegments : null });
+      if (savedCount === 0){
+        // the AI's lines were all filtered or skipped: build the history-based plan so the client never lands on an empty step
+        try {
+          genFallback = genFallback || 'the AI lines were all filtered out';
+          recoEnforceEngine(campaign, deterministicRecoChannels(campaign, RECO_GENERATION_CHANNELS), Number(campaign.budget) || 0).channels.forEach(c => {
+            try {
+              insertChannelPlanningRow({ campaignId, channel: c.channel, budget: c.budget, impressions: estimateImpressionsFromBudget(c.channel, c.budget, campaign.accountId), status: 'draft', stage: null, detailsJson: { why: c.why, assumptionNote: c.assumptionNote } });
+              savedCount++;
+            } catch (e){ console.warn('fallback line save failed', c.channel, e && e.message); }
+          });
+          if (savedCount > 0) db.prepare('UPDATE campaigns SET recommendationDataConfidenceNote = ? WHERE id = ?').run('The AI Brain\'s lines could not be used this time (' + genFallback + '), so this plan was built from your account history and best practice. Review and change anything.', campaignId);
+        } catch (e){ console.warn('deterministic safety net failed', e && e.message); }
+      }
+      logRecoGeneration(campaign, { outcome: savedCount > 0 ? (genFallback ? 'fallback' : 'ai') : 'empty', reason: genFallback || (savedCount > 0 ? '' : 'nothing saved after filters'), attempts: genAttempts, ms: Date.now() - genStart, savedCount });
+      return sendJson(res, 200, { generated: savedCount > 0, fallback: genFallback, savedCount, excludedAudiencesRemoved: exclusionRemoved, skippedExistingChannels: skippedExisting, skippedInactiveProducts, stageApplied: stage, stagesUsed: Object.keys(stageBudgets), audienceApplied: audienceSegments.length ? audienceSegments : null });
     }
 
     // POST /api/campaigns/:id/channel-planning/:entryId/client-approve —
@@ -46792,7 +47270,9 @@ Submit via the recommendation_from_intake tool.`;
       const requester = spendMemberFromSession(req, accountId);
       const actor = finActor(req, accountId);
       const team = spendTeam(accountId);
-      const approver = findSpendApprover(team, requester && requester.id, requester ? reportsToOf(requester) : null, amount);
+      const approver = cur.requiresCmo
+        ? (team.filter(m => String(m.level || '') === 'CMO' && m.id !== (requester && requester.id))[0] || null)
+        : findSpendApprover(team, requester && requester.id, requester ? reportsToOf(requester) : null, amount);
       const now = new Date().toISOString();
       db.prepare("UPDATE budget_approval_requests SET status = 'superseded' WHERE campaignid = ? AND status IN ('pending','needs_approver')").run(campaignId);
       const id = generateId('BAR');
@@ -46834,6 +47314,10 @@ Submit via the recommendation_from_intake tool.`;
         db.prepare("UPDATE budget_approval_requests SET status = 'superseded' WHERE id = ?").run(reqId);
         finLog(accountId, campaignId, 'spend_approval_superseded', actor, { requestId: reqId, requestedAmount: Number(reqRow.amount), currentAmount: now });
         return sendJson(res, 409, { error: 'The budget changed from $' + Number(reqRow.amount).toLocaleString('en-US') + ' to $' + now.toLocaleString('en-US') + '. Request approval again.' });
+      }
+      if (decision === 'yes' && campaignNeedsCmo(campaignId) && String(me.level || '') !== 'CMO'){
+        finLog(accountId, campaignId, 'spend_approval_denied_authority', actor, { requestId: reqId, amount: now, reason: 'multi-channel campaign needs the CMO' });
+        return sendJson(res, 403, { error: 'This campaign runs more than one channel, so the CMO has to approve it.' });
       }
       if (decision === 'yes' && memberSpendAuthority(me) < now){
         finLog(accountId, campaignId, 'spend_approval_denied_authority', actor, { requestId: reqId, amount: now, authority: memberSpendAuthority(me) });
@@ -46944,6 +47428,23 @@ Submit via the recommendation_from_intake tool.`;
       const actorName = typeof body.actorName === 'string' ? body.actorName : '';
       const now = new Date().toISOString();
       db.prepare('UPDATE campaigns SET budgetApprovedAt = ?, budgetApprovedBy = ? WHERE id = ?').run(now, actorName, campaignId);
+      // 2026-12-09 — approving the mix saves any CPM the client changed (a line's actual budget / impressions differs from the
+      // starting CPM by more than 2%) to the account, so later campaigns start from it.
+      try {
+        const agg = {};
+        db.prepare('SELECT channel, budget, impressions, status FROM channel_planning_details WHERE campaignId = ?').all(campaignId).forEach(l => {
+          const st = String(l.status || '').toLowerCase(); const b = Number(l.budget) || 0, im = Number(l.impressions) || 0;
+          if (st === 'cancelled' || st === 'rejected' || SERVER_NON_IMPRESSION_CHANNELS.has(l.channel) || b <= 0 || im <= 0) return;
+          (agg[l.channel] = agg[l.channel] || { b: 0, im: 0 }); agg[l.channel].b += b; agg[l.channel].im += im;
+        });
+        Object.keys(agg).forEach(ch => {
+          const cpm = Math.round(agg[ch].b / agg[ch].im * 1000 * 100) / 100; const start = resolveChannelCpm(campaign.accountId, ch, true).cpm;
+          if (!(cpm > 0) || Math.abs(cpm - start) / start <= 0.02) return;
+          const k = learnedCpmsFor(campaign.accountId)[ch];
+          db.prepare('DELETE FROM account_learned_cpm WHERE accountId = ? AND channel = ?').run(campaign.accountId, ch);
+          db.prepare('INSERT INTO account_learned_cpm (accountId, channel, cpm, samples, "lastCampaignId", "updatedAt", isoverride) VALUES (?,?,?,?,?,?,1)').run(campaign.accountId, ch, cpm, k ? k.samples : 1, campaignId, now);
+        });
+      } catch (e){ console.warn('approve: CPM save skipped:', e.message); }
       finLog(campaign.accountId, campaignId, 'plan_signed_off', finActor(req, campaign.accountId), { name: actorName });
       return sendJson(res, 200, { budgetApprovedAt: now, budgetApprovedBy: actorName });
     }
@@ -47042,6 +47543,60 @@ Submit via the recommendation_from_intake tool.`;
       return sendJson(res, 200, { cpms: learnedCpmsFor(accountId) });
     }
 
+    // 2026-12-09 GET /api/campaigns/:id/mix-pricing — what each line of the recommended mix is priced at, why it is in the mix,
+    // and what it would cost to deliver the planned impressions at those CPMs (so a changed CPM can be reconciled to the budget).
+    if (req.method === 'GET' && parts.length === 4 && parts[0] === 'api' && parts[1] === 'campaigns' && parts[3] === 'mix-pricing'){
+      const campaignId = decodeURIComponent(parts[2]);
+      const campaign = db.prepare('SELECT * FROM campaigns WHERE id = ?').get(campaignId);
+      if (!campaign) return sendJson(res, 404, { error: 'campaign not found' });
+      if (!requireAccount(req, res, campaign.accountId)) return;
+      return sendJson(res, 200, mixPricingFor(campaign));
+    }
+
+    // POST /api/campaigns/:id/cpm-overrides — the client edited CPMs on the recommended mix. Saved to the ACCOUNT so every
+    // later campaign starts from them. Body: { overrides: { "<channel>": cpm } }.
+    if (req.method === 'POST' && parts.length === 4 && parts[0] === 'api' && parts[1] === 'campaigns' && parts[3] === 'cpm-overrides'){
+      const campaignId = decodeURIComponent(parts[2]);
+      const campaign = db.prepare('SELECT * FROM campaigns WHERE id = ?').get(campaignId);
+      if (!campaign) return sendJson(res, 404, { error: 'campaign not found' });
+      if (!requireAccount(req, res, campaign.accountId)) return;
+      const body = (await readBody(req)) || {};
+      const ov = body.overrides && typeof body.overrides === 'object' ? body.overrides : {};
+      const now = new Date().toISOString(); const saved = [];
+      Object.keys(ov).forEach(ch => {
+        const cpm = Math.round(Number(ov[ch]) * 100) / 100;
+        if (!(cpm > 0 && cpm < 100000) || SERVER_NON_IMPRESSION_CHANNELS.has(ch)) return;
+        const k = learnedCpmsFor(campaign.accountId)[ch];
+        db.prepare('DELETE FROM account_learned_cpm WHERE accountId = ? AND channel = ?').run(campaign.accountId, ch);
+        db.prepare('INSERT INTO account_learned_cpm (accountId, channel, cpm, samples, "lastCampaignId", "updatedAt", isoverride) VALUES (?,?,?,?,?,?,1)').run(campaign.accountId, ch, cpm, k ? k.samples : 1, campaignId, now);
+        saved.push({ channel: ch, cpm });
+      });
+      if (saved.length){
+        try { brainWrite(campaign.accountId, { dashboard: 'Brain Train', action: 'Taught', subject: ('CPMs set on ' + (campaign.name || campaignId) + ': ' + saved.map(t => t.channel + ' $' + t.cpm).join(', ')).slice(0, 120), refId: campaignId, actor: brainLessonActor(req, campaign.accountId).id || null }); } catch (e){}
+      }
+      return sendJson(res, 200, { saved, pricing: mixPricingFor(campaign) });
+    }
+
+    // POST /api/campaigns/:id/apply-mix-budget — the client accepted the reconciled budget: each priced line keeps its planned
+    // impressions at the CPM now in force, and the campaign budget moves by the same amount.
+    if (req.method === 'POST' && parts.length === 4 && parts[0] === 'api' && parts[1] === 'campaigns' && parts[3] === 'apply-mix-budget'){
+      const campaignId = decodeURIComponent(parts[2]);
+      const campaign = db.prepare('SELECT * FROM campaigns WHERE id = ?').get(campaignId);
+      if (!campaign) return sendJson(res, 404, { error: 'campaign not found' });
+      if (!requireAccount(req, res, campaign.accountId)) return;
+      const mp = mixPricingFor(campaign);
+      let delta = 0;
+      mp.lines.forEach(l => {
+        if (!l.impressions || !(l.neededBudget >= 0)) return;
+        delta += l.neededBudget - l.budget;
+        db.prepare('UPDATE channel_planning_details SET budget = ? WHERE id = ?').run(l.neededBudget, l.id);
+      });
+      const before = Number(campaign.budget) || 0;
+      const after = Math.max(0, Math.round(before + delta));
+      db.prepare('UPDATE campaigns SET budget = ? WHERE id = ?').run(after, campaignId);
+      return sendJson(res, 200, { budgetBefore: before, budgetAfter: after, pricing: mixPricingFor(db.prepare('SELECT * FROM campaigns WHERE id = ?').get(campaignId)) });
+    }
+
     // POST /api/campaigns/:id/teach-cpm — after the budget is approved, a person chooses which
     // channel CPMs the Brain should learn. Numbers come from the saved plan lines, never the request.
     // Body: { channels: [names] }. Each channel's CPM is its spend-weighted CPM in this plan, then
@@ -47068,6 +47623,7 @@ Submit via the recommendation_from_intake tool.`;
         const cpm = Math.round((agg[ch].b / agg[ch].im) * 1000 * 100) / 100;
         if (!(cpm > 0 && isFinite(cpm))) return;
         const k = known[ch];
+        if (k && k.override) return; // a CPM the client set on approval is not averaged away by the Teach step
         const samples = k ? k.samples + 1 : 1;
         const blended = k ? Math.round(((k.cpm * k.samples + cpm) / samples) * 100) / 100 : cpm;
         db.prepare('DELETE FROM account_learned_cpm WHERE accountId = ? AND channel = ?').run(campaign.accountId, ch);
@@ -48260,7 +48816,7 @@ Write 2-4 sentences telling the Copywriter team the shape of this campaign — w
       } else if (preset === 'mtd') from = iso(new Date(Date.UTC(y, m, 1)));
       else if (preset === 'qtd') from = iso(new Date(Date.UTC(y, Math.floor(m / 3) * 3, 1)));
       else if (preset === 'wow') from = iso(new Date(now.getTime() - 6 * 864e5));
-      else if (preset === 'yoy') from = iso(new Date(Date.UTC(y - 1, m, now.getUTCDate() + 1)));
+      else if (preset === 'yoy' || preset === 'ttm') from = iso(new Date(Date.UTC(y - 1, m, now.getUTCDate() + 1))); // ttm = rolling last 12 months
       else from = `${y}-01-01`;
       const W = { call: 0, qr: 0.25, url: 0.05, lead: 1 }; // labeled default weights (booking-equivalents are not learned yet)
       const isDM = /^direct mail/i.test(channel);
@@ -48272,8 +48828,8 @@ Write 2-4 sentences telling the Copywriter team the shape of this campaign — w
       const results = r => (r.actualLeads || 0) * W.lead + (r.actualQrScans || 0) * W.qr + (r.actualUrlVisits || 0) * W.url + (r.actualCalls || 0) * W.call;
       const keyOf = r => { const p = (r.partner || '').trim() || '(no publication/vendor recorded)'; return isDM ? `${p}::${(r.audience || '').trim() || '(no audience)'}` : p; };
       const agg = (list) => { const g = new Map(); list.forEach(r => { const k = keyOf(r);
-        if (!g.has(k)) g.set(k, { partner: k.split('::')[0], audience: isDM ? k.split('::')[1] : null, placements: 0, spend: 0, reach: 0, results: 0, measured: 0 });
-        const a = g.get(k); a.placements++; a.spend += r.budget || 0; a.reach += r.impressions || 0; a.results += results(r); if (r.totalEngagement != null) a.measured++; });
+        if (!g.has(k)) g.set(k, { partner: k.split('::')[0], audience: isDM ? k.split('::')[1] : null, placements: 0, spend: 0, reach: 0, results: 0, measured: 0, visits: 0, qrScans: 0, calls: 0, leads: 0 });
+        const a = g.get(k); a.visits += r.actualUrlVisits || 0; a.qrScans += r.actualQrScans || 0; a.calls += r.actualCalls || 0; a.leads += r.actualLeads || 0; a.placements++; a.spend += r.budget || 0; a.reach += r.impressions || 0; a.results += results(r); if (r.totalEngagement != null) a.measured++; });
         return [...g.values()]; };
       const score = (list) => { const S = list.reduce((a, r) => a + r.spend, 0), R = list.reduce((a, r) => a + r.reach, 0), N = list.reduce((a, r) => a + r.results, 0);
         const n = list.length || 1;
@@ -49949,7 +50505,10 @@ Write 2-4 sentences telling the Copywriter team the shape of this campaign — w
       // runCandidateInterview so the DB row/insert below stay untouched by
       // this prompt-only override.
       const requestedAssetTypes = Array.isArray(body.assetTypes) ? body.assetTypes.filter(t => typeof t === 'string' && t.trim()) : [];
-      const campaignForPrompt = requestedAssetTypes.length
+      const placementReq = sanitizePlacement(body.placement);
+      const campaignForPrompt = placementReq
+        ? Object.assign({}, campaign, { channels: placementReq.channel, mediaMixJson: null, __placement: placementReq })
+        : requestedAssetTypes.length
         ? (() => {
             const scopedChannels = assetTypesToApprovedChannelsText(requestedAssetTypes, campaign);
             return scopedChannels ? Object.assign({}, campaign, { channels: scopedChannels, mediaMixJson: null }) : campaign;
@@ -49983,8 +50542,10 @@ Write 2-4 sentences telling the Copywriter team the shape of this campaign — w
       db.prepare(`INSERT INTO campaign_copy_interviews (id, campaignId, accountId, sourceKey, requestedBy, candidatesJson, createdAt, audience)
         VALUES (?,?,?,?,?,?,?,?)`)
         .run(interviewId, campaignId, campaign.accountId, body.sourceKey, requestedBy, JSON.stringify(result.candidates), now, audienceLabel);
+      if (placementReq){ PLACEMENT_BY_INTERVIEW.set(interviewId, placementReq); if (PLACEMENT_BY_INTERVIEW.size > 500) PLACEMENT_BY_INTERVIEW.delete(PLACEMENT_BY_INTERVIEW.keys().next().value); }
       logContestScore(campaign, audienceLabel, topScoredContestCandidate(result.candidates), body.mode === 'default' ? 'first_draft' : 'contest');
       return sendJson(res, 200, {
+        placement: placementReq || null,
         available: true, interviewId, recommendedKey: result.recommendedKey, candidates: redactCandidatesForClient(result.candidates), createdAt: now, audience: audienceLabel,
         mode: body.mode === 'default' ? 'default' : 'contest', allowance: allowanceForClient(campaign.accountId)
       });
@@ -50038,7 +50599,10 @@ Write 2-4 sentences telling the Copywriter team the shape of this campaign — w
       const capCheck = checkInterviewWeeklyCap(campaign.accountId);
       if (capCheck) return sendJson(res, 429, capCheck);
       const audienceLabel = interview.audience || null;
-      const all = await extendCandidateInterviewWithContest(campaign, account, audienceLabel, existing);
+      const extBody = (await readBody(req).catch(() => null)) || {};
+      const extPlacement = PLACEMENT_BY_INTERVIEW.get(interviewId) || sanitizePlacement(extBody.placement);
+      const campaignExt = extPlacement ? Object.assign({}, campaign, { channels: extPlacement.channel, mediaMixJson: null, __placement: extPlacement }) : campaign;
+      const all = await extendCandidateInterviewWithContest(campaignExt, account, audienceLabel, existing);
       db.prepare('UPDATE campaign_copy_interviews SET candidatesJson = ? WHERE id = ?').run(JSON.stringify(all), interviewId);
       logContestScore(campaign, audienceLabel, topScoredContestCandidate(all), 'contest');
       const live = all.filter(c => c.configured !== false && !c.pending);
@@ -50069,6 +50633,8 @@ Write 2-4 sentences telling the Copywriter team the shape of this campaign — w
       if (!account) return sendJson(res, 404, { error: 'account not found' });
       const interview = db.prepare('SELECT * FROM campaign_copy_interviews WHERE id = ? AND campaignId = ?').get(interviewId, campaignId);
       if (!interview) return sendJson(res, 404, { error: 'copy contest not found for this campaign' });
+      const rpPlacement = PLACEMENT_BY_INTERVIEW.get(interviewId) || null;
+      const campaignRP = rpPlacement ? Object.assign({}, campaign, { channels: rpPlacement.channel, mediaMixJson: null, __placement: rpPlacement }) : campaign;
       let candidates = [];
       try { candidates = JSON.parse(interview.candidatesJson) || []; } catch (e){ candidates = []; }
       // r39: drafts whose AI score fell back to the rules check (the scorer hiccuped) are scored again on this same click.
@@ -50101,8 +50667,8 @@ Write 2-4 sentences telling the Copywriter team the shape of this campaign — w
       await Promise.all(pendingCandidates.map(async (c) => {
         try {
           const gen = c.key === INTERVIEW_ANTHROPIC_SLOT.key
-            ? await generateInterviewCandidateCopy(INTERVIEW_ANTHROPIC_SLOT, campaign, account, sampleContext, audienceLabel, VENDOR_PASS2_TIMEOUT_MS)
-            : await generateVendorInterviewCopy(c.key, campaign, account, sampleContext, audienceLabel, VENDOR_PASS2_TIMEOUT_MS);
+            ? await generateInterviewCandidateCopy(INTERVIEW_ANTHROPIC_SLOT, campaignRP, account, sampleContext, audienceLabel, VENDOR_PASS2_TIMEOUT_MS)
+            : await generateVendorInterviewCopy(c.key, campaignRP, account, sampleContext, audienceLabel, VENDOR_PASS2_TIMEOUT_MS);
           c.copy = gen.copy;
           c.approach = gen.approach || c.approach || null;
           c.error = gen.error;
@@ -56029,7 +56595,7 @@ Write 1-3 concrete, specific observations as a single short paragraph (this is a
       return sendJson(res, 404, { error: 'not found' });
     }
     // GET  /api/accounts/:id/price-spread            — every captured price point with per-day price, confidence and a check message, plus the spread (low / median / high per competitor, region, departure month)
-    // POST /api/accounts/:id/price-spread/capture    — { competitors?: [name] } captures HX and Quark now (the same job runs every quarter)
+    // POST /api/accounts/:id/price-spread/capture    — { competitors?: [name] } captures every named competitor now (built-in HX and Quark readers, team-set pages, or the generic reader) (the same job runs every quarter)
     // POST /api/accounts/:id/price-points            — a person adds a price by hand
     // PATCH /api/accounts/:id/price-points/:pid      — { verified: 'Y'|'N', manualPrice?, manualNote?, verifiedBy? } verify, correct, or fill in
     if (parts[0] === 'api' && parts[1] === 'accounts' && (parts[3] === 'price-spread' || parts[3] === 'price-points')){
@@ -56061,6 +56627,25 @@ Write 1-3 concrete, specific observations as a single short paragraph (this is a
         const pts = db.prepare('SELECT * FROM competitor_price_points WHERE accountId = ? ORDER BY competitorName, region, departureDate').all(accountId).map(pricePointOut);
         const runs = db.prepare('SELECT competitorName, ranAt, status, rows, note FROM competitor_price_runs WHERE accountId = ? ORDER BY ranAt DESC LIMIT 20').all(accountId).map(r => ({ competitor: aliasVal(r, 'competitorName'), ranAt: aliasVal(r, 'ranAt'), status: aliasVal(r, 'status'), rows: Number(aliasVal(r, 'rows')) || 0, note: aliasVal(r, 'note') }));
         return sendJson(res, 200, { accountId, basis: 'Advertised price per person; the client side is price paid from the transaction file.', points: pts, spread: priceSpread(pts), atlas: atlasPriceSide(accountId), synopsis: (() => { const o = {}; Array.from(new Set(pts.map(p => p.competitorKey))).forEach(k => { const nm = (pts.find(p => p.competitorKey === k) || {}).competitor; try { o[k] = priceSynopsis(accountId, nm); } catch (e){} }); return o; })(), runs });
+      }
+      // GET /api/accounts/:id/price-sources — the industry profile and, for each named competitor, where its prices come from and how the last capture went
+      if (req.method === 'GET' && parts[3] === 'price-spread' && parts[4] === 'sources'){
+        const profile = priceIndustryFor(accountId);
+        const names = db.prepare('SELECT competitorName FROM competitor_profiles WHERE accountId = ?').all(accountId).map(r => aliasVal(r, 'competitorName'));
+        const competitors = names.map(n => { const plan = priceSourcesFor(accountId, n); const last = db.prepare('SELECT ranAt, status, rows, note FROM competitor_price_runs WHERE accountId = ? AND competitorKey = ? ORDER BY ranAt DESC LIMIT 1').get(accountId, ciKey(n));
+          return { competitor: n, sourceOrigin: plan ? plan.origin : 'none', reader: plan ? (plan.adapter === 'generic' ? 'Generic page reader' : plan.adapter.toUpperCase() + ' reader') : 'none', urls: plan ? plan.urls : [],
+            lastRun: last ? { ranAt: aliasVal(last, 'ranAt'), status: aliasVal(last, 'status'), rows: Number(aliasVal(last, 'rows')) || 0, note: aliasVal(last, 'note') } : null }; });
+        return sendJson(res, 200, { accountId, industry: { key: profile.key, label: profile.label, industryText: profile.industryText, unit: profile.unit, segment: profile.segment, basis: profile.basis, clientSide: profile.clientSide, needs: profile.needs }, competitors });
+      }
+      // POST /api/accounts/:id/price-spread/sources — { competitor, urls: [..up to 5 price pages], adapter?: 'hx'|'quark'|'generic' }
+      if (req.method === 'POST' && parts[3] === 'price-spread' && parts[4] === 'sources'){
+        const b = await readBody(req); const name = String(b.competitor || '').trim();
+        const urls = (Array.isArray(b.urls) ? b.urls : [b.url]).map(u => String(u || '').trim()).filter(u => /^https?:\/\/[^\s]+$/i.test(u)).slice(0, 5);
+        if (!name) return sendJson(res, 400, { error: 'competitor is required' });
+        const adapter = ['hx', 'quark', 'generic'].includes(b.adapter) ? b.adapter : '';
+        db.prepare('DELETE FROM competitor_price_sources WHERE accountId = ? AND competitorKey = ?').run(accountId, ciKey(name));
+        if (urls.length) db.prepare('INSERT INTO competitor_price_sources (accountId, competitorKey, competitorName, urlsJson, adapter, notes, updatedAt, updatedBy) VALUES (?,?,?,?,?,?,?,?)').run(accountId, ciKey(name), name, JSON.stringify(urls), adapter, String(b.notes || '').slice(0, 300), new Date().toISOString(), String(b.by || '').slice(0, 80));
+        return sendJson(res, 200, { ok: true, competitor: name, urls });
       }
       if (req.method === 'POST' && parts[3] === 'price-spread' && parts[4] === 'capture'){
         const body = await readBody(req);
@@ -57476,13 +58061,13 @@ Write 1-3 concrete, specific observations as a single short paragraph (this is a
       // Explicit column list (not SELECT *) as of 2026-08-18 — team_members
       // now carries passwordHash/passwordSalt (registration rebuild) and
       // those must never leave the server, hashed or not.
-      const team = db.prepare(`SELECT id, accountId, name, functionGroup, level, reportsToId, createdAt, email, isAdmin, status, phone, phoneVerifiedAt, mustChangePassword, memberkind, handle, rolelabel, categories, accessexpiresat, phoneext, accesslevel, exportfeeds, spendauthority, spendunlimited, mfasms, invitesentat, invitestatus, inviteerror, invitevia, startpage FROM team_members WHERE accountId = ? ORDER BY createdAt ASC`).all(accountId);
+      const team = db.prepare(`SELECT id, accountId, name, functionGroup, level, reportsToId, createdAt, email, isAdmin, status, phone, phoneVerifiedAt, mustChangePassword, memberkind, handle, rolelabel, categories, accessexpiresat, phoneext, accesslevel, exportfeeds, spendauthority, spendunlimited, mfasms, invitesentat, invitestatus, inviteerror, invitevia, inviteacceptedat, lastloginat, startpage FROM team_members WHERE accountId = ? ORDER BY createdAt ASC`).all(accountId);
       team.forEach(m => {
         m.startPage = m.startpage || null; delete m.startpage;
         if (!m.handle){ m.handle = generateHandle(accountId, m.name, m.id); try { db.prepare('UPDATE team_members SET handle = ? WHERE id = ?').run(m.handle, m.id); } catch (e){} }
         m.accessExpiresAt = m.accessexpiresat || null; delete m.accessexpiresat; m.memberKind = m.memberkind || 'internal'; m.roleLabel = m.rolelabel || ''; m.phoneExt = m.phoneext || ''; delete m.phoneext; m.accessLevel = m.accesslevel || ((m.memberKind === 'viewer' || m.memberKind === 'leader' || m.memberKind === 'recipient') ? 'view' : 'edit'); delete m.accesslevel; try { m.exportFeeds = JSON.parse(m.exportfeeds || '[]'); } catch (e){ m.exportFeeds = []; } delete m.exportfeeds; let c = []; try { c = JSON.parse(m.categories || '[]'); } catch (e){} m.categories = c;
         delete m.memberkind; delete m.rolelabel;
-        m.spendAuthority = (m.spendauthority === null || m.spendauthority === undefined) ? null : Number(m.spendauthority); m.spendUnlimited = Number(m.spendunlimited) === 1; delete m.spendauthority; delete m.spendunlimited; m.mfaSms = Number(m.mfasms) === 1; delete m.mfasms; m.inviteSentAt = m.invitesentat || null; m.inviteStatus = m.invitestatus || null; m.inviteError = m.inviteerror || null; m.inviteVia = m.invitevia || null; delete m.invitevia; delete m.invitesentat; delete m.invitestatus; delete m.inviteerror;
+        m.spendAuthority = (m.spendauthority === null || m.spendauthority === undefined) ? null : Number(m.spendauthority); m.spendUnlimited = Number(m.spendunlimited) === 1; delete m.spendauthority; delete m.spendunlimited; m.mfaSms = Number(m.mfasms) === 1; delete m.mfasms; m.inviteSentAt = m.invitesentat || null; m.inviteStatus = m.invitestatus || null; m.inviteError = m.inviteerror || null; m.inviteVia = m.invitevia || null; delete m.invitevia; m.inviteAcceptedAt = m.inviteacceptedat || null; m.lastLoginAt = m.lastloginat || null; delete m.inviteacceptedat; delete m.lastloginat; delete m.invitesentat; delete m.invitestatus; delete m.inviteerror;
       });
       return sendJson(res, 200, { team });
     }
