@@ -29603,6 +29603,10 @@ const categoryLabel = (id) => (BRAND_WRITING_SAMPLE_CATEGORIES.find(c => c.id ==
 //      only, never Brand Voice. Every other call site keeps the old
 //      default (true) and is unaffected.
 const VIDEO_SAMPLE_CATEGORIES = new Set(['marketing_campaign_video', 'video_script']);
+// 2026-12-20 — a sample can be tagged to several product groups and several destinations. They are stored in one text column joined with "|"
+// (a single value is unchanged). A caller may pass a list (array) or a string; either way they are cleaned, de-duplicated and re-joined.
+function sampleTagList(v){ const arr = Array.isArray(v) ? v : String(v || '').split('|'); const seen = new Set(); const out = []; arr.forEach(x => { const t = String(x || '').replace(/\s+/g, ' ').trim().slice(0, 120); if (t && !seen.has(t.toLowerCase())){ seen.add(t.toLowerCase()); out.push(t); } }); return out.slice(0, 20); }
+function sampleTagValue(v){ const l = sampleTagList(v); return l.length ? l.join('|') : null; }
 async function brandWritingSampleContext(accountId, opts){
   opts = opts || {};
   const includeVideo = opts.includeVideo !== false;
@@ -29638,9 +29642,8 @@ async function brandWritingSampleContext(accountId, opts){
       `SELECT * FROM brand_writing_samples WHERE accountId = ? AND (excluded IS NULL OR excluded = 0)
        AND category NOT IN ('pr', 'internal_comms')
        AND (uploadedFileId IS NOT NULL OR sourceType = 'video_analysis')
-       ${creativeMarketScope ? 'AND (creativeMarket IS NULL OR creativeMarket = ?)' : ''}
        ORDER BY docDate DESC, createdAt DESC`
-    ).all(...(creativeMarketScope ? [accountId, creativeMarketScope] : [accountId]));
+    ).all(accountId).filter(sm => !creativeMarketScope || !sampleTagList(sm.creativeMarket).length || sampleTagList(sm.creativeMarket).some(t => t.toLowerCase() === creativeMarketScope.toLowerCase()));
     const eligible = includeVideo
       ? samples
       : samples.filter(s => s.sourceType !== 'video_analysis' && !VIDEO_SAMPLE_CATEGORIES.has(s.category));
@@ -37802,7 +37805,7 @@ async function handleRequestInner(req, res) {
         dbReachable, dbMs, ...(dbError ? { dbError } : {}),
         queues: { claude: aiQueues.anthropic.snapshot(), openai: aiQueues.openai.snapshot(), xai: aiQueues.xai.snapshot(), gemini: aiQueues.gemini.snapshot(), voice: voiceQueue.snapshot() },
         dbHost: (() => { try { return process.env.DATABASE_URL ? new URL(process.env.DATABASE_URL).hostname : null; } catch (e){ return 'unparseable DATABASE_URL'; } })(),
-        buildStamp: '2026-12-19-brandguide-map', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
+        buildStamp: '2026-12-20-multiselect-tags', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
         interviewWeeklyCap: INTERVIEW_WEEKLY_CAP,
         xaiPrModel: (process.env.XAI_PR_MODEL || '').trim() || null,
         // 2026-09-27 — which vendor integrations this running instance has
@@ -52112,13 +52115,13 @@ Submit the rewritten copy with the submit_copy tool.`;
       // account's taxonomy list server-side — same permissiveness as
       // campaign.productGroups elsewhere in this file — the client sources
       // its options from GET /api/accounts/:id/taxonomies/productGroup.
-      const productGroup = (body.productGroup || '').trim() || null;
+      const productGroup = sampleTagValue(body.productGroup);
       // Round "creative-focus-tagging": destination/ship tag, independent
       // of productGroup above — see the schema comment on
       // brand_writing_samples.creativeMarket. Same permissiveness: not
       // validated server-side against the taxonomy list, client sources
       // options from GET /api/accounts/:id/taxonomies/creativeMarket.
-      const creativeMarket = (body.creativeMarket || '').trim() || null;
+      const creativeMarket = sampleTagValue(body.creativeMarket);
       // Round 142: outcome ('approved'/'rejected') is required for the
       // Approvals & Rejections category (that's the whole point of the
       // category), optional elsewhere — an account may want to tag e.g. a
@@ -52299,8 +52302,8 @@ Submit the rewritten copy with the submit_copy tool.`;
       const existing = db.prepare('SELECT * FROM brand_writing_samples WHERE id = ? AND accountId = ?').get(sampleId, accountId);
       if (!existing) return sendJson(res, 404, { error: 'brand writing sample not found' });
       const body = await readBody(req);
-      const productGroup = body.productGroup !== undefined ? ((body.productGroup || '').trim() || null) : existing.productGroup;
-      const creativeMarket = body.creativeMarket !== undefined ? ((body.creativeMarket || '').trim() || null) : existing.creativeMarket;
+      const productGroup = body.productGroup !== undefined ? sampleTagValue(body.productGroup) : existing.productGroup;
+      const creativeMarket = body.creativeMarket !== undefined ? sampleTagValue(body.creativeMarket) : existing.creativeMarket;
       db.prepare('UPDATE brand_writing_samples SET productGroup = ?, creativeMarket = ? WHERE id = ?').run(productGroup, creativeMarket, sampleId);
       return sendJson(res, 200, { id: sampleId, productGroup, creativeMarket });
     }
