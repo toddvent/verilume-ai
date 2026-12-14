@@ -1015,6 +1015,7 @@ ensureColumn('accounts', 'voiceApprovedAt', 'TEXT');
 // own addressable thing, not fragments of one blob. See
 // runBrandVoiceContest() below for how these get filled in.
 ensureColumn('accounts', 'visionStatement', 'TEXT');
+ensureColumn('uploaded_files', 'fileRemovedAt', 'TEXT');
 ensureColumn('accounts', 'longformVoiceExample', 'TEXT');
 // 2026-09-14 — Brand Video Script Strategy, the 3rd contest type (per direct
 // instruction, after Grok's 90s timeout prompted "What if we... include 2
@@ -10073,7 +10074,7 @@ function createBrandWritingSampleStyleContribution(accountId, sampleId, category
 // labels — falls back to the raw sample id if the sample was since deleted.
 function getBrandWritingSampleStyleContributions(accountId){
   const rows = db.prepare(`SELECT c.id, c.contentJson, c.status, c.reason, c.decidedBy, c.createdAt, c.decidedAt, c.qualityTag, c.scopeValue,
-      c.sourceRefId AS sampleId, s.title AS sampleTitle, s.category AS sampleCategory, s.docDate AS sampleDocDate
+      c.sourceRefId AS "sampleId", s.title AS "sampleTitle", s.category AS "sampleCategory", s.docDate AS "sampleDocDate"
     FROM ai_brain_contributions c
     LEFT JOIN brand_writing_samples s ON s.id = c.sourceRefId
     WHERE c.accountId = ? AND c.sourceType = 'brand_writing_sample_style' ORDER BY c.createdAt DESC`).all(accountId);
@@ -29337,8 +29338,41 @@ function decodeDataUrlBuffer(dataUrl){
 // corrupt file, a format edge case pdf-parse's bundled parser can't read,
 // an unexpected mimeType — returns null rather than throwing, so one bad
 // sample can never break a real copy-generation request.
+async function analyzeSampleStyleText(accountId, sample, text){
+  let parsed;
+  try {
+    parsed = await callClaudeForJSON({
+      model: ANTHROPIC_STANDARD_MODEL,
+      maxTokens: 500,
+      content: `Read this real writing sample (category: ${categoryLabel(sample.category)}, from ${sample.title}) and describe the concrete style patterns it shows — tone, vocabulary choices, sentence rhythm/length, and structural habits (how it opens, how it closes, how it uses numbers/lists/questions). Ground everything in what's actually on the page — never a generic description that could apply to any brand's writing.
+
+Sample text:
+${text.slice(0, 12000)}
+
+Write 1-3 concrete, specific observations as a single short paragraph (this is a bonus specificity layer on top of the account's Voice Guide, not a replacement for it — keep it factual, not prescriptive). Submit via the submit_style_patterns tool.`,
+      toolName: 'submit_style_patterns',
+      toolDescription: 'Submit the observed style patterns for this sample.',
+      schema: { type: 'object', properties: { summary: { type: 'string' } }, required: ['summary'] }
+    });
+  } catch (e){ const err = new Error('Style analysis failed: ' + e.message); err.statusCode = 502; throw err; }
+  const summary = (parsed.summary || '').trim();
+  if (!summary){ const err = new Error('Style analysis returned nothing usable.'); err.statusCode = 422; throw err; }
+  const contributionId = createBrandWritingSampleStyleContribution(accountId, sample.id, sample.category, { summary, analyzedAt: new Date().toISOString() });
+  return { contributionId, summary };
+}
+
 async function extractSampleText(uploadedFile){
-  if (!uploadedFile || !uploadedFile.dataUrl) return null;
+  if (!uploadedFile) return null;
+  // Text read once at upload and stored on the sample: no re-parse, and the
+  // original file can be removed without losing the sample.
+  try {
+    if (uploadedFile.id){
+      const st = db.prepare('SELECT extractedText FROM brand_writing_samples WHERE uploadedFileId = ? AND extractedText IS NOT NULL').get(uploadedFile.id);
+      const stored = st && aliasVal(st, 'extractedText');
+      if (stored && String(stored).trim()) return String(stored);
+    }
+  } catch (e){}
+  if (!uploadedFile.dataUrl) return null;
   const decoded = decodeDataUrlBuffer(uploadedFile.dataUrl);
   if (!decoded) return null;
   const mime = (uploadedFile.mimeType || decoded.mimeType || '').toLowerCase();
@@ -37831,7 +37865,7 @@ async function handleRequestInner(req, res) {
         dbReachable, dbMs, ...(dbError ? { dbError } : {}),
         queues: { claude: aiQueues.anthropic.snapshot(), openai: aiQueues.openai.snapshot(), xai: aiQueues.xai.snapshot(), gemini: aiQueues.gemini.snapshot(), voice: voiceQueue.snapshot() },
         dbHost: (() => { try { return process.env.DATABASE_URL ? new URL(process.env.DATABASE_URL).hostname : null; } catch (e){ return 'unparseable DATABASE_URL'; } })(),
-        buildStamp: '2026-12-24-large-uploads', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
+        buildStamp: '2026-12-25-sample-text-once', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
         interviewWeeklyCap: INTERVIEW_WEEKLY_CAP,
         xaiPrModel: (process.env.XAI_PR_MODEL || '').trim() || null,
         // 2026-09-27 — which vendor integrations this running instance has
@@ -40626,6 +40660,12 @@ async function handleRequestInner(req, res) {
       add('Style guide', g('styleNotes'), 1600);
       add('Voice contest winner (the voice the client chose)', [g('visionStatement') && ('Vision statement: ' + g('visionStatement')), g('longformVoiceExample') && ('Longform example: ' + g('longformVoiceExample'))].filter(Boolean).join('\n'), 2400);
       add('Sample writings', smp.blocks.join('\n\n'), 4800);
+      try {
+        const byPurpose = {};
+        getBrandWritingSampleStyleContributions(accountId).filter(c => c.status !== 'removed').forEach(c => { let o = null; try { o = JSON.parse(c.contentJson); } catch (e){} if (o && o.summary){ const k = c.writingPurpose || 'general'; (byPurpose[k] = byPurpose[k] || []).push(String(o.summary).slice(0, 500)); } });
+        const lines = Object.keys(byPurpose).map(k => `${categoryLabel(k)}: ${byPurpose[k].slice(0, 3).join(' ')}`);
+        if (lines.length) add('Style patterns learned from the samples, by writing purpose', lines.join('\n'), 2000);
+      } catch (e){}
       let web = null; try { web = websiteContextRollup(accountId); } catch (e){}
       if (web) add('Website understanding', websiteSnapshotText(web), 1500);
       add('Company', [g('company'), g('industry') && ('Industry: ' + g('industry')), g('audience') && ('Audience: ' + g('audience')), g('wealth') && ('Wealth tier: ' + g('wealth'))].filter(Boolean).join('. '), 500);
@@ -52197,7 +52237,65 @@ Submit the rewritten copy with the submit_copy tool.`;
       db.prepare(`INSERT INTO brand_writing_samples (id, accountId, uploadedFileId, sourceType, sourceUrl, title, category, docDate, notes, uploadedBy, createdAt, outcome, productGroup, extractedText, creativeMarket)
         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
         .run(id, accountId, uploadedFileId, sourceType, (sourceType === 'link' || sourceType === 'url_fetch') ? body.sourceUrl.trim() : null, body.title.trim(), category, body.docDate.trim(), (body.notes || '').trim() || null, (body.uploadedBy || '').trim() || null, now, outcome, productGroup, sourceType === 'url_fetch' ? body.extractedText.trim() : null, creativeMarket);
-      return sendJson(res, 201, { id, status: 'saved' });
+      // Read the file's text once, keep it on the sample, then (unless the
+      // client asked to keep it) drop the stored original to save database
+      // space. A file whose text cannot be read is always kept.
+      let fileRemoved = false, analyzing = false, textKept = false;
+      if (sourceType === 'file' && uploadedFileId){
+        try {
+          const ufile = db.prepare('SELECT * FROM uploaded_files WHERE id = ?').get(uploadedFileId);
+          const raw = await extractSampleText(ufile);
+          const txt = String(raw || '').replace(/\s+/g, ' ').trim().slice(0, 40000);
+          if (txt.length >= 80){
+            db.prepare('UPDATE brand_writing_samples SET extractedText = ? WHERE id = ?').run(txt, id);
+            textKept = true;
+            if (body.keepOriginal !== true){
+              db.prepare('UPDATE uploaded_files SET dataUrl = NULL, fileRemovedAt = ? WHERE id = ?').run(now, uploadedFileId);
+              fileRemoved = true;
+            }
+            if (body.analyzeStyle !== false && process.env.ANTHROPIC_API_KEY){
+              analyzing = true;
+              const sampleRow = { id, title: body.title.trim(), category };
+              analyzeSampleStyleText(accountId, sampleRow, txt).catch(e => console.warn('auto style analysis failed:', e.message));
+            }
+          }
+        } catch (e){ console.warn('sample text extraction failed:', e.message); }
+      }
+      return sendJson(res, 201, { id, status: 'saved', textKept, fileRemoved, analyzing });
+    }
+
+    // GET /api/accounts/:id/brand-writing-samples/storage — how much space stored sample files take.
+    if (req.method === 'GET' && parts.length === 5 && parts[0] === 'api' && parts[1] === 'accounts' && parts[3] === 'brand-writing-samples' && parts[4] === 'storage'){
+      const accountId = decodeURIComponent(parts[2]);
+      if (!requireAccount(req, res, accountId)) return;
+      const rows = db.prepare('SELECT f.id AS "fid", f.sizeBytes AS "sizeBytes", f.dataUrl AS "dataUrl" FROM brand_writing_samples s JOIN uploaded_files f ON f.id = s.uploadedFileId WHERE s.accountId = ?').all(accountId);
+      let stored = 0, bytes = 0;
+      rows.forEach(r => { const du = aliasVal(r, 'dataUrl'); if (du){ stored++; bytes += String(du).length; } });
+      return sendJson(res, 200, { samplesWithFiles: rows.length, storedFiles: stored, storedMB: Math.round(bytes / 1048576 * 10) / 10 });
+    }
+    // POST /api/accounts/:id/brand-writing-samples/clear-files — keeps each sample's text, metadata and style patterns; removes the stored originals.
+    if (req.method === 'POST' && parts.length === 5 && parts[0] === 'api' && parts[1] === 'accounts' && parts[3] === 'brand-writing-samples' && parts[4] === 'clear-files'){
+      const accountId = decodeURIComponent(parts[2]);
+      if (!requireAccount(req, res, accountId)) return;
+      const samples = db.prepare('SELECT * FROM brand_writing_samples WHERE accountId = ? AND uploadedFileId IS NOT NULL').all(accountId);
+      let cleared = 0, kept = 0, freed = 0;
+      const now = new Date().toISOString();
+      for (const sm of samples){
+        const fid = aliasVal(sm, 'uploadedFileId');
+        const file = db.prepare('SELECT * FROM uploaded_files WHERE id = ?').get(fid);
+        const du = file && aliasVal(file, 'dataUrl');
+        if (!du) continue;
+        let txt = String(aliasVal(sm, 'extractedText') || '').trim();
+        if (txt.length < 80){
+          const raw = await extractSampleText(file);
+          txt = String(raw || '').replace(/\s+/g, ' ').trim().slice(0, 40000);
+          if (txt.length >= 80) db.prepare('UPDATE brand_writing_samples SET extractedText = ? WHERE id = ?').run(txt, aliasVal(sm, 'id'));
+        }
+        if (txt.length < 80){ kept++; continue; }
+        db.prepare('UPDATE uploaded_files SET dataUrl = NULL, fileRemovedAt = ? WHERE id = ?').run(now, fid);
+        cleared++; freed += String(du).length;
+      }
+      return sendJson(res, 200, { cleared, keptBecauseTextUnreadable: kept, freedMB: Math.round(freed / 1048576 * 10) / 10 });
     }
 
     // POST /api/accounts/:id/brand-writing-samples/fetch-url (round
@@ -52368,25 +52466,9 @@ Submit the rewritten copy with the submit_copy tool.`;
       const text = await extractSampleText(uploadedFile);
       if (!text || !text.trim()) return sendJson(res, 422, { error: 'Could not extract readable text from this file (unsupported format, or the file is a legacy .doc/.ppt not yet supported by extraction).' });
       if (!process.env.ANTHROPIC_API_KEY) return sendJson(res, 422, { error: 'Style analysis requires ANTHROPIC_API_KEY to be configured.' });
-      let parsed;
-      try {
-        parsed = await callClaudeForJSON({
-          model: ANTHROPIC_STANDARD_MODEL,
-          maxTokens: 500,
-          content: `Read this real writing sample (category: ${categoryLabel(sample.category)}, from ${sample.title}) and describe the concrete style patterns it shows — tone, vocabulary choices, sentence rhythm/length, and structural habits (how it opens, how it closes, how it uses numbers/lists/questions). Ground everything in what's actually on the page — never a generic description that could apply to any brand's writing.
-
-Sample text:
-${text.slice(0, 12000)}
-
-Write 1-3 concrete, specific observations as a single short paragraph (this is a bonus specificity layer on top of the account's Voice Guide, not a replacement for it — keep it factual, not prescriptive). Submit via the submit_style_patterns tool.`,
-          toolName: 'submit_style_patterns',
-          toolDescription: 'Submit the observed style patterns for this sample.',
-          schema: { type: 'object', properties: { summary: { type: 'string' } }, required: ['summary'] }
-        });
-      } catch (e){ return sendJson(res, 502, { error: 'Style analysis failed: ' + e.message }); }
-      const summary = (parsed.summary || '').trim();
-      if (!summary) return sendJson(res, 422, { error: 'Style analysis returned nothing usable.' });
-      const contributionId = createBrandWritingSampleStyleContribution(accountId, sampleId, sample.category, { summary, analyzedAt: new Date().toISOString() });
+      let contributionId, summary;
+      try { ({ contributionId, summary } = await analyzeSampleStyleText(accountId, sample, text)); }
+      catch (e){ return sendJson(res, e.statusCode || 502, { error: e.message }); }
       return sendJson(res, 200, { contributionId, status: 'reference', summary });
     }
 
