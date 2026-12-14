@@ -40662,7 +40662,7 @@ async function handleRequestInner(req, res) {
       add('Sample writings', smp.blocks.join('\n\n'), 4800);
       try {
         const byPurpose = {};
-        getBrandWritingSampleStyleContributions(accountId).filter(c => c.status !== 'removed').forEach(c => { let o = null; try { o = JSON.parse(c.contentJson); } catch (e){} if (o && o.summary){ const k = c.writingPurpose || 'general'; (byPurpose[k] = byPurpose[k] || []).push(String(o.summary).slice(0, 500)); } });
+        getBrandWritingSampleStyleContributions(accountId).filter(c => c.status === 'applied').forEach(c => { let o = null; try { o = JSON.parse(c.contentJson); } catch (e){} if (o && o.summary){ const k = c.writingPurpose || 'general'; (byPurpose[k] = byPurpose[k] || []).push(String(o.summary).slice(0, 500)); } });
         const lines = Object.keys(byPurpose).map(k => `${categoryLabel(k)}: ${byPurpose[k].slice(0, 3).join(' ')}`);
         if (lines.length) add('Style patterns learned from the samples, by writing purpose', lines.join('\n'), 2000);
       } catch (e){}
