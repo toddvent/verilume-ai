@@ -747,6 +747,7 @@ ensureColumn('campaigns', 'status', "TEXT DEFAULT 'Objective & Details'");
 ensureColumn('campaigns', 'actualSpend', 'REAL');
 ensureColumn('campaigns', 'actualImpressions', 'INTEGER');
 ensureColumn('campaigns', 'actualConversions', 'INTEGER');
+ensureColumn('campaigns', 'actualWebsiteVisits', 'INTEGER');
 ensureColumn('campaigns', 'analysisNotes', 'TEXT');
 // Round 89 — actualReach joins actualSpend/actualImpressions per direct
 // instruction to align campaign creation with the MMM taxonomy: campaigns
@@ -37795,7 +37796,7 @@ async function handleRequestInner(req, res) {
         dbReachable, dbMs, ...(dbError ? { dbError } : {}),
         queues: { claude: aiQueues.anthropic.snapshot(), openai: aiQueues.openai.snapshot(), xai: aiQueues.xai.snapshot(), gemini: aiQueues.gemini.snapshot(), voice: voiceQueue.snapshot() },
         dbHost: (() => { try { return process.env.DATABASE_URL ? new URL(process.env.DATABASE_URL).hostname : null; } catch (e){ return 'unparseable DATABASE_URL'; } })(),
-        buildStamp: '2026-12-14-analysis-focus', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
+        buildStamp: '2026-12-15-actuals-ttm', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
         interviewWeeklyCap: INTERVIEW_WEEKLY_CAP,
         xaiPrModel: (process.env.XAI_PR_MODEL || '').trim() || null,
         // 2026-09-27 — which vendor integrations this running instance has
@@ -45901,6 +45902,7 @@ Submit your response via the campaign_intake_turn tool.`;
         actualSpend: body.actualSpend !== undefined ? body.actualSpend : existing.actualSpend,
         actualImpressions: body.actualImpressions !== undefined ? body.actualImpressions : existing.actualImpressions,
         actualConversions: body.actualConversions !== undefined ? body.actualConversions : existing.actualConversions,
+        actualWebsiteVisits: body.actualWebsiteVisits !== undefined ? body.actualWebsiteVisits : existing.actualWebsiteVisits,
         analysisNotes: body.analysisNotes !== undefined ? body.analysisNotes : existing.analysisNotes,
         // Round 31 — Campaign URL & Conversion Tracking, same merge-update
         // convention as every field above.
@@ -46152,6 +46154,7 @@ Submit your response via the campaign_intake_turn tool.`;
       addCol('actualSpend', body.actualSpend !== undefined, merged.actualSpend);
       addCol('actualImpressions', body.actualImpressions !== undefined, merged.actualImpressions);
       addCol('actualConversions', body.actualConversions !== undefined, merged.actualConversions);
+      addCol('actualWebsiteVisits', body.actualWebsiteVisits !== undefined, merged.actualWebsiteVisits);
       addCol('analysisNotes', body.analysisNotes !== undefined, merged.analysisNotes);
       addCol('campaignUrl', body.campaignUrl !== undefined, merged.campaignUrl);
       addCol('conversionType', body.conversionType !== undefined, merged.conversionType);
@@ -48803,7 +48806,7 @@ Write 2-4 sentences telling the Copywriter team the shape of this campaign — w
       } else if (preset === 'mtd') from = iso(new Date(Date.UTC(y, m, 1)));
       else if (preset === 'qtd') from = iso(new Date(Date.UTC(y, Math.floor(m / 3) * 3, 1)));
       else if (preset === 'wow') from = iso(new Date(now.getTime() - 6 * 864e5));
-      else if (preset === 'yoy') from = iso(new Date(Date.UTC(y - 1, m, now.getUTCDate() + 1)));
+      else if (preset === 'yoy' || preset === 'ttm') from = iso(new Date(Date.UTC(y - 1, m, now.getUTCDate() + 1))); // ttm = rolling last 12 months
       else from = `${y}-01-01`;
       const W = { call: 0, qr: 0.25, url: 0.05, lead: 1 }; // labeled default weights (booking-equivalents are not learned yet)
       const isDM = /^direct mail/i.test(channel);
@@ -48815,8 +48818,8 @@ Write 2-4 sentences telling the Copywriter team the shape of this campaign — w
       const results = r => (r.actualLeads || 0) * W.lead + (r.actualQrScans || 0) * W.qr + (r.actualUrlVisits || 0) * W.url + (r.actualCalls || 0) * W.call;
       const keyOf = r => { const p = (r.partner || '').trim() || '(no publication/vendor recorded)'; return isDM ? `${p}::${(r.audience || '').trim() || '(no audience)'}` : p; };
       const agg = (list) => { const g = new Map(); list.forEach(r => { const k = keyOf(r);
-        if (!g.has(k)) g.set(k, { partner: k.split('::')[0], audience: isDM ? k.split('::')[1] : null, placements: 0, spend: 0, reach: 0, results: 0, measured: 0 });
-        const a = g.get(k); a.placements++; a.spend += r.budget || 0; a.reach += r.impressions || 0; a.results += results(r); if (r.totalEngagement != null) a.measured++; });
+        if (!g.has(k)) g.set(k, { partner: k.split('::')[0], audience: isDM ? k.split('::')[1] : null, placements: 0, spend: 0, reach: 0, results: 0, measured: 0, visits: 0, qrScans: 0, calls: 0, leads: 0 });
+        const a = g.get(k); a.visits += r.actualUrlVisits || 0; a.qrScans += r.actualQrScans || 0; a.calls += r.actualCalls || 0; a.leads += r.actualLeads || 0; a.placements++; a.spend += r.budget || 0; a.reach += r.impressions || 0; a.results += results(r); if (r.totalEngagement != null) a.measured++; });
         return [...g.values()]; };
       const score = (list) => { const S = list.reduce((a, r) => a + r.spend, 0), R = list.reduce((a, r) => a + r.reach, 0), N = list.reduce((a, r) => a + r.results, 0);
         const n = list.length || 1;
