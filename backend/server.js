@@ -37830,7 +37830,7 @@ async function handleRequestInner(req, res) {
         dbReachable, dbMs, ...(dbError ? { dbError } : {}),
         queues: { claude: aiQueues.anthropic.snapshot(), openai: aiQueues.openai.snapshot(), xai: aiQueues.xai.snapshot(), gemini: aiQueues.gemini.snapshot(), voice: voiceQueue.snapshot() },
         dbHost: (() => { try { return process.env.DATABASE_URL ? new URL(process.env.DATABASE_URL).hostname : null; } catch (e){ return 'unparseable DATABASE_URL'; } })(),
-        buildStamp: '2026-12-23-clamav', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
+        buildStamp: '2026-12-24-brand-prompt-inputs', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
         interviewWeeklyCap: INTERVIEW_WEEKLY_CAP,
         xaiPrModel: (process.env.XAI_PR_MODEL || '').trim() || null,
         // 2026-09-27 — which vendor integrations this running instance has
@@ -40606,7 +40606,7 @@ async function handleRequestInner(req, res) {
       const smp = await brandSamplesForPrompt(accountId, 3);
       let web = false; try { web = !!websiteContextRollup(accountId); } catch (e){}
       let named = 0, briefs = 0; try { const names = db.prepare('SELECT competitorName FROM competitor_profiles WHERE accountId = ?').all(accountId).map(r => aliasVal(r, 'competitorName')).filter(Boolean); named = names.length; briefs = names.filter(n => { const r = ciReadRow(accountId, n); return r && r.battleBrief; }).length; } catch (e){}
-      return sendJson(res, 200, { products, styleGuide: !!(g('voiceGuideText') || g('styleNotes')), samples: { total: smp.total, usable: smp.usable }, website: web, competitors: { named, briefs }, ready: smp.usable >= BRAND_PROMPT_MIN_SAMPLES, minSamples: BRAND_PROMPT_MIN_SAMPLES });
+      return sendJson(res, 200, { products, styleGuide: !!(g('voiceGuideText') || g('styleNotes')), positioning: !!g('voiceGuideText'), contestWinner: !!(g('visionStatement') || g('longformVoiceExample')), samples: { total: smp.total, usable: smp.usable }, website: web, competitors: { named, briefs }, ready: smp.usable >= BRAND_PROMPT_MIN_SAMPLES, minSamples: BRAND_PROMPT_MIN_SAMPLES });
     }
     // POST /api/accounts/:id/brand-description/refresh { includeCompetitors?: boolean }: drafts the prompt (nothing is saved until the user keeps it).
     if (req.method === 'POST' && parts.length === 5 && parts[0] === 'api' && parts[1] === 'accounts' && parts[3] === 'brand-description' && parts[4] === 'refresh'){
@@ -40621,7 +40621,9 @@ async function handleRequestInner(req, res) {
       const used = [], blocks = [];
       const add = (label, text, max) => { const t = String(text || '').trim(); if (t){ used.push(label); blocks.push(`${label.toUpperCase()}:\n${t.slice(0, max || 1200)}`); } };
       const prods = productsPromptBlock(accountId); if (prods) add('Products', prods, 2200); else add('Products', g('productsServices'), 800);
-      add('Style guide', [g('voiceGuideText'), g('styleNotes')].filter(Boolean).join('\n'), 2200);
+      add('Brand positioning statement (the client\'s own words. Keep its facts and brand pillars)', g('voiceGuideText'), 2200);
+      add('Style guide', g('styleNotes'), 1600);
+      add('Voice contest winner (the voice the client chose)', [g('visionStatement') && ('Vision statement: ' + g('visionStatement')), g('longformVoiceExample') && ('Longform example: ' + g('longformVoiceExample'))].filter(Boolean).join('\n'), 2400);
       add('Sample writings', smp.blocks.join('\n\n'), 4800);
       let web = null; try { web = websiteContextRollup(accountId); } catch (e){}
       if (web) add('Website understanding', websiteSnapshotText(web), 1500);
@@ -40649,7 +40651,7 @@ async function handleRequestInner(req, res) {
             weAvoid: { type: 'array', items: { type: 'string' }, description: '3 to 5 words, claims or styles the brand avoids, from the style guide and what the samples never do.' },
             guardrails: { type: 'array', items: { type: 'string' }, description: '2 to 4 rules for any copy written from this prompt.' }
           }, required: ['whoWeAre', 'whoWeServe', 'whatSetsUsApart', 'howWeSound', 'weSay', 'weAvoid', 'guardrails'] },
-          content: `Write the brand description prompt for this company. It is a standing brief that sits at the top of every AI copywriting request for the brand (ads, email, PR, contest entries), so it must still be true a year from now.\n\nRules:\n- Describe identity, audience, what is distinctive and how the brand sounds. Match the voice shown in the sample writings.\n- Leave out anything that goes out of date or is internal: news, releases, dates, record results, prices, discounts, promotions, award counts, itinerary counts, ratings, scores, strengths and weaknesses of the team, and market commentary.\n- Never address the reader, ask for corrections, or describe the material as a first read. This is an instruction to a copywriter, not a report to the client.\n- Use only the material below. Do not invent facts.\n\n${blocks.join('\n\n')}${compBlock}\n\nSubmit via the brand_description_prompt tool.` });
+          content: `Write the brand description prompt for this company. It is a standing brief that sits at the top of every AI copywriting request for the brand (ads, email, PR, contest entries), so it must still be true a year from now.\n\nRules:\n- Describe identity, audience, what is distinctive and how the brand sounds. Match the voice shown in the sample writings and, when supplied, the voice contest winner.\n- When a brand positioning statement is supplied, it is the client\'s own wording: keep its facts, its brand pillars and its phrasing wherever they are timeless, and build the rest around it rather than rewriting it.\n- Leave out anything that goes out of date or is internal: news, releases, dates, record results, prices, discounts, promotions, award counts, itinerary counts, ratings, scores, strengths and weaknesses of the team, and market commentary.\n- Never address the reader, ask for corrections, or describe the material as a first read. This is an instruction to a copywriter, not a report to the client.\n- Use only the material below. Do not invent facts.\n\n${blocks.join('\n\n')}${compBlock}\n\nSubmit via the brand_description_prompt tool.` });
         const list = (arr) => (Array.isArray(arr) ? arr : []).map(x => String(x || '').trim().replace(/[.;]+$/, '')).filter(Boolean);
         const rules = list(out.guardrails); if (!rules.some(r => /price|promotion|date/i.test(r))) rules.push('State no prices, dates, promotions, awards or statistics unless they are supplied with the request');
         const text = [
