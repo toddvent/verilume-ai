@@ -11,6 +11,16 @@ FROM node:22-slim
 ENV NODE_ENV=production
 WORKDIR /app
 
+# ClamAV virus scanner for uploads (2026-12-23). server.js uses `clamscan`
+# when present, which has no per-file size limit. Virus definitions are
+# downloaded once at build time, so redeploy regularly to refresh them.
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends clamav clamav-freshclam ca-certificates \
+ && rm -rf /var/lib/apt/lists/* \
+ && mkdir -p /var/lib/clamav \
+ && (freshclam --no-warnings || echo "freshclam could not download definitions at build time") \
+ && chmod -R a+rX /var/lib/clamav
+
 # Install only production dependencies, with a reproducible lockfile.
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev && npm cache clean --force
