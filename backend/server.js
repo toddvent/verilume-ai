@@ -35213,6 +35213,25 @@ function productShape(r){
 function listAccountProducts(accountId){
   try { return db.prepare('SELECT * FROM account_products WHERE accountId = ? ORDER BY sortOrder, createdAt').all(accountId).map(productShape); } catch (e){ return []; }
 }
+// Product price and age from the transaction file (2026-12-28): last 12 months of data on file, by product group.
+function productTxnStats(accountId){
+  const settings = getTransactionSettings(accountId);
+  let rows = [];
+  try { rows = db.prepare('SELECT year, month, "productGroup", "bookingCode", "bookingType", "promoType", "creativeFocus", "bookingStatus", "grossRevenue", "netRevenue", age FROM account_guest_bookings WHERE accountId = ?').all(accountId); } catch (e){ rows = []; }
+  const kept = rows.filter(r0 => rowCounts(r0, settings)).map(r0 => ({ ym: Number(r0.year) * 12 + Number(r0.month) - 1, year: Number(r0.year), month: Number(r0.month), group: String(aliasVal(r0, 'productGroup') || '').trim(), code: String(aliasVal(r0, 'bookingCode') || ''), gross: Number(aliasVal(r0, 'grossRevenue')) || 0, age: Number(aliasVal(r0, 'age')) || 0 }));
+  if (!kept.length) return { hasData: false, groups: [] };
+  const last = Math.max.apply(null, kept.map(r => r.ym)), first = last - 11;
+  const win = kept.filter(r => r.ym >= first && r.ym <= last);
+  const mn = (ym) => ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'][ym % 12] + ' ' + Math.floor(ym / 12);
+  const by = {};
+  win.forEach(r => { const g = by[r.group] = by[r.group] || { group: r.group, guests: 0, gross: 0, codes: new Set(), ages: [] }; g.guests += 1; g.gross += r.gross; g.codes.add(r.code); if (r.age > 0 && r.age < 110) g.ages.push(r.age); });
+  const groups = Object.values(by).filter(g => g.group).map(g => {
+    const ages = g.ages.sort((a, b) => a - b); const n = ages.length;
+    const med = n ? (n % 2 ? ages[(n - 1) / 2] : (ages[n / 2 - 1] + ages[n / 2]) / 2) : null;
+    return { group: g.group, guests: g.guests, transactions: g.codes.size, avgPerGuest: g.guests && g.gross > 0 ? Math.round(g.gross / g.guests) : null, avgPerTransaction: g.codes.size && g.gross > 0 ? Math.round(g.gross / g.codes.size) : null, ageN: n, avgAge: n ? Math.round(ages.reduce((a, b) => a + b, 0) / n * 10) / 10 : null, medianAge: med == null ? null : Math.round(med * 10) / 10 };
+  }).sort((a, b) => b.guests - a.guests);
+  return { hasData: true, from: mn(first), to: mn(last), groups };
+}
 function productsPromptBlock(accountId){
   const list = listAccountProducts(accountId);
   if (!list.length) return '';
@@ -37927,7 +37946,7 @@ async function handleRequestInner(req, res) {
         dbReachable, dbMs, ...(dbError ? { dbError } : {}),
         queues: { claude: aiQueues.anthropic.snapshot(), openai: aiQueues.openai.snapshot(), xai: aiQueues.xai.snapshot(), gemini: aiQueues.gemini.snapshot(), voice: voiceQueue.snapshot() },
         dbHost: (() => { try { return process.env.DATABASE_URL ? new URL(process.env.DATABASE_URL).hostname : null; } catch (e){ return 'unparseable DATABASE_URL'; } })(),
-        buildStamp: '2026-12-27-prompt-carries-voice', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
+        buildStamp: '2026-12-28-product-fill', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
         interviewWeeklyCap: INTERVIEW_WEEKLY_CAP,
         xaiPrModel: (process.env.XAI_PR_MODEL || '').trim() || null,
         // 2026-09-27 — which vendor integrations this running instance has
@@ -39893,7 +39912,40 @@ async function handleRequestInner(req, res) {
       const accountId = decodeURIComponent(parts[2]);
       if (!requireAccount(req, res, accountId)) return;
       if (req.method === 'GET' && parts.length === 4) return sendJson(res, 200, { products: listAccountProducts(accountId) });
-      if (req.method === 'POST' && parts.length === 5 && parts[4] === 'extract'){
+      if (req.method === 'GET' && parts.length === 5 && parts[4] === 'txn-stats'){
+        return sendJson(res, 200, productTxnStats(accountId));
+      }
+      if (req.method === 'POST' && parts.length === 5 && parts[4] === 'describe'){
+        const b = await readBody(req);
+        const title = String(b.title || '').trim().slice(0, 120);
+        if (!title) return sendJson(res, 400, { error: 'Add the product title first, so we know which product to look for in your samples.' });
+        const stop = new Set(['the', 'and', 'for', 'with', 'from', 'your', 'tour', 'tours', 'trip', 'trips']);
+        const toks = Array.from(new Set(title.toLowerCase().split(/[^a-z0-9]+/).filter(t => t.length >= 4 && !stop.has(t))));
+        if (!toks.length) return sendJson(res, 200, { drafted: false, reason: 'The title is too short to look for in your samples.' });
+        const list = await voiceSampleList(accountId);
+        const scored = list.map(x => {
+          const low = x.text.toLowerCase();
+          const hit = toks.filter(t => low.includes(t));
+          return { x, hit, score: hit.length * 10 + Math.min(5, (low.split(toks[0]).length - 1)) };
+        }).filter(r => r.hit.length >= Math.min(toks.length, 2) || (toks.length === 1 && r.hit.length === 1)).sort((p, q) => q.score - p.score || q.x.weight - p.x.weight).slice(0, 3);
+        if (!scored.length) return sendJson(res, 200, { drafted: false, reason: 'None of your readable sample writings mention "' + title + '". Upload a brochure or page that describes it, or write the description yourself.' });
+        const blocks = scored.map((r, i) => {
+          const low = r.x.text.toLowerCase();
+          const at = low.indexOf(r.hit[0]);
+          const start = Math.max(0, at - 700);
+          return `SAMPLE ${i + 1}: "${r.x.title}" (${r.x.categoryLabel})\n${r.x.text.slice(start, start + 2200)}`;
+        }).join('\n\n');
+        let out;
+        try {
+          out = await callClaudeForJSON({ model: ANTHROPIC_STANDARD_MODEL, maxTokens: 700, timeoutMs: 60000, toolName: 'submit_product_description', toolDescription: 'Submit the product description.',
+            schema: { type: 'object', properties: { description: { type: 'string', description: 'Plain prose, 3 to 6 sentences, under 900 characters.' } }, required: ['description'] },
+            content: `Write a product description for the product "${title}" using ONLY facts stated in the client's own sample writings below. Cover what it is, what is included, and what makes it different. Do not invent prices, dates, itineraries, awards or claims that are not in the samples. If the samples say little about it, write less. Plain prose, no headings or bullets, no marketing hype.\n\n${blocks}` });
+        } catch (e){ return sendJson(res, 502, { error: 'Could not draft the description right now. Try again in a moment.' }); }
+        const text = String((out && out.description) || '').trim().slice(0, 3000);
+        if (!text) return sendJson(res, 200, { drafted: false, reason: 'The samples did not give enough to describe this product.' });
+        return sendJson(res, 200, { drafted: true, text, from: scored.map(r => r.x.title) });
+      }
+      if (req.method === 'POST' && parts.length === 6 && parts[5] === 'extract'){
         const body = await readBody(req);
         const decoded = body.dataUrl ? decodeDataUrlBuffer(body.dataUrl) : null;
         if (!decoded) return sendJson(res, 400, { error: 'dataUrl could not be decoded' });
