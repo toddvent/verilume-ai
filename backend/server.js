@@ -748,6 +748,8 @@ ensureColumn('campaigns', 'actualSpend', 'REAL');
 ensureColumn('campaigns', 'actualImpressions', 'INTEGER');
 ensureColumn('campaigns', 'actualConversions', 'INTEGER');
 ensureColumn('campaigns', 'actualWebsiteVisits', 'INTEGER');
+ensureColumn('campaigns', 'actualEngagedVisits', 'INTEGER');
+ensureColumn('campaigns', 'actualLeads', 'INTEGER');
 ensureColumn('campaigns', 'analysisNotes', 'TEXT');
 // Round 89 — actualReach joins actualSpend/actualImpressions per direct
 // instruction to align campaign creation with the MMM taxonomy: campaigns
@@ -37796,7 +37798,7 @@ async function handleRequestInner(req, res) {
         dbReachable, dbMs, ...(dbError ? { dbError } : {}),
         queues: { claude: aiQueues.anthropic.snapshot(), openai: aiQueues.openai.snapshot(), xai: aiQueues.xai.snapshot(), gemini: aiQueues.gemini.snapshot(), voice: voiceQueue.snapshot() },
         dbHost: (() => { try { return process.env.DATABASE_URL ? new URL(process.env.DATABASE_URL).hostname : null; } catch (e){ return 'unparseable DATABASE_URL'; } })(),
-        buildStamp: '2026-12-15-actuals-ttm', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
+        buildStamp: '2026-12-16-simple-kpi', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
         interviewWeeklyCap: INTERVIEW_WEEKLY_CAP,
         xaiPrModel: (process.env.XAI_PR_MODEL || '').trim() || null,
         // 2026-09-27 — which vendor integrations this running instance has
@@ -45903,6 +45905,8 @@ Submit your response via the campaign_intake_turn tool.`;
         actualImpressions: body.actualImpressions !== undefined ? body.actualImpressions : existing.actualImpressions,
         actualConversions: body.actualConversions !== undefined ? body.actualConversions : existing.actualConversions,
         actualWebsiteVisits: body.actualWebsiteVisits !== undefined ? body.actualWebsiteVisits : existing.actualWebsiteVisits,
+        actualEngagedVisits: body.actualEngagedVisits !== undefined ? body.actualEngagedVisits : existing.actualEngagedVisits,
+        actualLeads: body.actualLeads !== undefined ? body.actualLeads : existing.actualLeads,
         analysisNotes: body.analysisNotes !== undefined ? body.analysisNotes : existing.analysisNotes,
         // Round 31 — Campaign URL & Conversion Tracking, same merge-update
         // convention as every field above.
@@ -46155,6 +46159,8 @@ Submit your response via the campaign_intake_turn tool.`;
       addCol('actualImpressions', body.actualImpressions !== undefined, merged.actualImpressions);
       addCol('actualConversions', body.actualConversions !== undefined, merged.actualConversions);
       addCol('actualWebsiteVisits', body.actualWebsiteVisits !== undefined, merged.actualWebsiteVisits);
+      addCol('actualEngagedVisits', body.actualEngagedVisits !== undefined, merged.actualEngagedVisits);
+      addCol('actualLeads', body.actualLeads !== undefined, merged.actualLeads);
       addCol('analysisNotes', body.analysisNotes !== undefined, merged.analysisNotes);
       addCol('campaignUrl', body.campaignUrl !== undefined, merged.campaignUrl);
       addCol('conversionType', body.conversionType !== undefined, merged.conversionType);
