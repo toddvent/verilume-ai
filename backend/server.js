@@ -38405,7 +38405,7 @@ async function handleRequestInner(req, res) {
         dbReachable, dbMs, ...(dbError ? { dbError } : {}),
         queues: { claude: aiQueues.anthropic.snapshot(), openai: aiQueues.openai.snapshot(), xai: aiQueues.xai.snapshot(), gemini: aiQueues.gemini.snapshot(), voice: voiceQueue.snapshot() },
         dbHost: (() => { try { return process.env.DATABASE_URL ? new URL(process.env.DATABASE_URL).hostname : null; } catch (e){ return 'unparseable DATABASE_URL'; } })(),
-        buildStamp: '2026-12-31-audience-brief-1', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
+        buildStamp: '2026-12-31-optimize-budget-1', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
         interviewWeeklyCap: INTERVIEW_WEEKLY_CAP,
         xaiPrModel: (process.env.XAI_PR_MODEL || '').trim() || null,
         // 2026-09-27 — which vendor integrations this running instance has
@@ -51577,7 +51577,7 @@ Write 2-4 sentences telling the Copywriter team the shape of this campaign — w
       let improvedOnce = false, rounds = 0, changes = [], lastApproach = null, failNote = '';
       for (let round = 0; round < 3; round++){
         if (best.combinedScore >= 98) break;
-        if (Date.now() - started > 95000) break;
+        if (Date.now() - started > 60000) break; // keep the whole request well inside the ~2 minute front-door limit
         rounds = round + 1;
         const prompt = buildInterviewPrompt(campaignOpt, account, sampleContext, audienceLabel, {}).replace(/\n*Submit your draft via the submit_copy tool[\s\S]*$/, '') + `
 
@@ -51598,7 +51598,7 @@ RULES:
 
 Submit the rewritten copy with the submit_copy tool.`;
         let parsed;
-        try { parsed = await callClaudeForJSON({ model: INTERVIEW_ANTHROPIC_SLOT.model, maxTokens: 1500, content: prompt, toolName: 'submit_copy', toolDescription: 'Submit the rewritten copy and the list of changes.', schema: OPT_SCHEMA, timeoutMs: 50000 }); }
+        try { parsed = await callClaudeForJSON({ model: INTERVIEW_ANTHROPIC_SLOT.model, maxTokens: 1500, content: prompt, toolName: 'submit_copy', toolDescription: 'Submit the rewritten copy and the list of changes.', schema: OPT_SCHEMA, timeoutMs: Math.max(15000, Math.min(50000, 100000 - (Date.now() - started) - 30000)) }); }
         catch (e){ failNote = 'The rewrite could not be written right now.'; break; }
         const newCopy = enforcePlacementHeadline(typeof parsed.copy === 'string' ? parsed.copy.trim() : '', campaignOpt);
         if (!newCopy) { failNote = 'The rewrite came back empty.'; break; }
