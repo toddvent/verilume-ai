@@ -10154,6 +10154,7 @@ function prodCard(p){
    +'<div>'+fld(id,"Demographic profile",'<textarea id="prodDemo_'+id+'" rows="6" placeholder="Age, household income, where they live, how they book." oninput="prodChanged(\''+id+'\')">'+d("demographicText")+'</textarea>')+up("demo",p.demographicFile)+'</div>'
    +'<div>'+fld(id,"Persona",'<textarea id="prodPers_'+id+'" rows="4" placeholder="Who they are, what they want, what holds them back." oninput="prodChanged(\''+id+'\')">'+d("personaText")+'</textarea>')+up("pers",p.personaFile)+'</div>'
    +'</div>'
+   +'<div id="prodAud_'+id+'">'+prodAudHtml(p)+'</div>'
    +'<div style="display:flex;justify-content:space-between;align-items:center;margin-top:10px;"><span class="hint" id="prodFlag_'+id+'" style="margin:0;"></span><span><a class="flink" style="cursor:pointer;font-size:0.8125rem;margin-right:16px;" onclick="prodInfographic(\''+id+'\')">Create infographic →</a><a class="flink" style="cursor:pointer;font-size:0.8125rem;" onclick="prodRemove(\''+id+'\')">Remove this product</a></span></div></div>';
 }
 function prodSync(){P.list.forEach(function(p){if(!document.getElementById("prodTitle_"+p.id))return;var b=prodRead(p.id);p.title=b.title;p.avgPrice=b.avgPrice;p.description=b.description;p.demographicText=b.demographicText;p.personaText=b.personaText})}
@@ -10358,8 +10359,37 @@ async function igBuild(p,g,info){
     note.forEach(function(l,i){o.push('<text x="'+(pad+30)+'" y="'+(y+168+i*36)+'" font-size="24" fill="'+pal.ink+'" font-family="'+FONT+'">'+igX(l)+'</text>')});
     y+=ph+40;
   }
+  // modeled audience (approved only)
+  var am=p.audienceModel&&p.audienceModel.status==="approved"?p.audienceModel:null,amLine="";
+  if(am){
+    var ageS=(am.sections||[]).find(function(x){return x.key==="age"}),ageR=ageS?ageS.items.filter(function(i){return/55|65|70|75/.test(i.label)&&(i.model!=null||i.pastGuests!=null)}).slice(0,4):[];
+    var nwT=prodAudTop(am,"netWorth",1)[0],bc=(am.sections||[]).find(function(x){return x.key==="brandCategories"}),aff=[];
+    if(bc){aff=bc.items.filter(function(i){return i.model!=null&&i.general!=null&&/cruise|airline|ticket|hotel|travel|resort/i.test(i.label)}).sort(function(a,b){return(b.indexModel||0)-(a.indexModel||0)}).slice(0,3)}
+    var bh=70+(ageR.length?ageR.length*46+40:0)+(nwT?130:0)+(aff.length?aff.length*46+40:0);
+    o.push('<rect x="'+pad+'" y="'+y+'" width="'+(W-2*pad)+'" height="'+bh+'" rx="16" fill="'+pal.soft+'"/>');
+    var by=y+46;o.push('<text x="'+(pad+30)+'" y="'+by+'" font-size="22" font-weight="700" letter-spacing="3" fill="'+pal.accentDark+'" font-family="'+FONT+'">WHO TO REACH</text>');
+    o.push('<text x="'+(pad+330)+'" y="'+by+'" font-size="19" fill="'+pal.ink+'" opacity="0.8" font-family="'+FONT+'">Modeled audience, not guests. '+igX(am.label||"Vendor audience model")+'</text>');
+    by+=22;
+    if(ageR.length){
+      var bx=pad+250,bw=W-2*pad-250-150,mx2=Math.max.apply(null,ageR.map(function(i){return Math.max(i.model||0,i.pastGuests||0)}))||1;
+      ageR.forEach(function(i){
+        o.push('<text x="'+(pad+30)+'" y="'+(by+34)+'" font-size="24" font-weight="700" fill="'+pal.ink+'" font-family="'+FONT+'">'+igX(i.label)+'</text>');
+        if(i.pastGuests!=null)o.push('<rect x="'+bx+'" y="'+(by+8)+'" width="'+Math.max(6,bw*i.pastGuests/mx2)+'" height="14" rx="4" fill="'+pal.primary+'"/><text x="'+(bx+Math.max(6,bw*i.pastGuests/mx2)+10)+'" y="'+(by+21)+'" font-size="16" fill="'+pal.ink+'" font-family="'+FONT+'">'+i.pastGuests+'% past guests</text>');
+        if(i.model!=null)o.push('<rect x="'+bx+'" y="'+(by+26)+'" width="'+Math.max(6,bw*i.model/mx2)+'" height="14" rx="4" fill="'+pal.accent+'"/><text x="'+(bx+Math.max(6,bw*i.model/mx2)+10)+'" y="'+(by+39)+'" font-size="16" fill="'+pal.ink+'" font-family="'+FONT+'">'+i.model+'% model</text>');
+        by+=46;
+      });
+      by+=18;
+    }
+    if(nwT){o.push('<text x="'+(pad+30)+'" y="'+(by+62)+'" font-size="64" font-weight="700" fill="'+pal.primary+'" font-family="'+FONT+'">'+nwT.model+'%</text><text x="'+(pad+30+(String(nwT.model).length+1)*42+28)+'" y="'+(by+62)+'" font-size="24" fill="'+pal.ink+'" font-family="'+FONT+'">of the model have a net worth of '+igX(nwT.label)+(nwT.general!=null?" (general population: "+nwT.general+"%)":"")+'</text>');by+=130}
+    if(aff.length){
+      o.push('<text x="'+(pad+30)+'" y="'+(by+6)+'" font-size="19" font-weight="700" letter-spacing="2" fill="'+pal.accentDark+'" font-family="'+FONT+'">WHAT THEY ALREADY BUY</text>');by+=14;
+      aff.forEach(function(i){o.push('<text x="'+(pad+30)+'" y="'+(by+34)+'" font-size="24" font-weight="700" fill="'+pal.ink+'" font-family="'+FONT+'">'+igX(i.label)+'</text><text x="'+(pad+330)+'" y="'+(by+34)+'" font-size="24" fill="'+pal.primary+'" font-family="'+FONT+'" font-weight="700">'+i.model+'%</text><text x="'+(pad+420)+'" y="'+(by+34)+'" font-size="22" fill="'+pal.ink+'" font-family="'+FONT+'">of the model, '+(i.indexModel?(i.indexModel/100).toFixed(1)+"x":"")+' the general population ('+i.general+'%)</text>');by+=46});
+    }
+    y+=bh+40;
+    amLine="Modeled audience: "+(am.label||"vendor model")+(am.meta&&am.meta.reportDate?", "+am.meta.reportDate:"")+". Read from the report's charts, so figures are approximate.";
+  }
   // footer
-  var fh=96;o.push('<rect y="'+y+'" width="'+W+'" height="'+fh+'" fill="'+pal.primary+'"/><text x="'+pad+'" y="'+(y+42)+'" font-size="24" font-weight="700" fill="#FFFFFF" font-family="'+FONT+'">'+igX(brand)+'</text><text x="'+pad+'" y="'+(y+72)+'" font-size="19" fill="'+pal.accent+'" font-family="'+FONT+'">Source: your transaction file, '+igX(info.from)+' to '+igX(info.to)+'. Revenue is gross, per guest.</text>');
+  var fh=96+(amLine?30:0);o.push('<rect y="'+y+'" width="'+W+'" height="'+fh+'" fill="'+pal.primary+'"/><text x="'+pad+'" y="'+(y+42)+'" font-size="24" font-weight="700" fill="#FFFFFF" font-family="'+FONT+'">'+igX(brand)+'</text><text x="'+pad+'" y="'+(y+72)+'" font-size="19" fill="'+pal.accent+'" font-family="'+FONT+'">Source: your transaction file, '+igX(info.from)+' to '+igX(info.to)+'. Revenue is gross, per guest.</text>'+(amLine?'<text x="'+pad+'" y="'+(y+100)+'" font-size="17" fill="'+pal.accent+'" font-family="'+FONT+'">'+igX(amLine)+'</text>':''));
   var H=y+fh;
   return{svg:'<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="'+W+'" height="'+H+'" viewBox="0 0 '+W+' '+H+'"><rect width="'+W+'" height="'+H+'" fill="#FFFFFF"/>'+o.join("")+'</svg>',w:W,h:H};
 }
@@ -10389,6 +10419,41 @@ window.prodRemove=async function(id){
   var p=P.list.find(function(x){return x.id===id});
   if(p&&p.sid&&Xo==="backend"){try{await zo(api("/products/"+encodeURIComponent(p.sid)),{method:"DELETE"})}catch(e){}}
   P.list=P.list.filter(function(x){return x.id!==id});prodRender();
+};
+/* ---- Modeled audience (vendor model report) ---- */
+function prodAudTop(am,key,n){var sec=((am&&am.sections)||[]).find(function(x){return x.key===key});if(!sec)return[];return sec.items.filter(function(i){return i.model!=null}).sort(function(a,b){return b.model-a.model}).slice(0,n||1)}
+function prodAudHtml(p){
+  var am=p.audienceModel,id=p.id,B='margin-top:14px;padding:12px;border:1px solid var(--line);border-radius:10px;';
+  var head='<div style="'+B+'"><div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;align-items:baseline;"><b style="font-size:0.9rem;">Modeled audience</b><span class="hint" style="margin:0;">From a vendor model report. These are look-alikes, not your own guests.</span></div>';
+  if(!am)return head+'<div class="hint" style="margin:6px 0;">Add an audience model report (PDF), for example an Epsilon Discover Model summary. The assistant reads its charts and you check the result before it is used.</div><label class="flink" style="cursor:pointer;font-size:0.8125rem;">Add the report (PDF) →<input type="file" accept="application/pdf" style="display:none;" onchange="prodAudUpload(\''+id+'\',this)"></label> <span class="hint" id="prodAudNote_'+id+'"></span></div>';
+  var draft=am.status!=="approved",m=am.meta||{};
+  var h=head+'<div style="margin:8px 0;display:flex;gap:8px;flex-wrap:wrap;align-items:center;"><input type="text" id="prodAudLbl_'+id+'" value="'+igX(am.label||"")+'" maxlength="120" style="min-width:260px;flex:1;" aria-label="Name of this model" placeholder="Name of this model"><span class="hint" style="margin:0;">'+igX([m.vendor,m.modelId,m.reportDate].filter(Boolean).join(" · "))+'</span></div>';
+  h+='<div class="hint" style="margin:0 0 8px;'+(draft?'color:#8a5a00;':'')+'">'+(draft?"Draft. Read from the report’s charts, so values are approximate. Check them against the PDF, then approve. Nothing on the infographic or in media plans uses this until you approve.":"Approved"+(am.approvedBy?" by "+igX(am.approvedBy):"")+(am.approvedAt?" on "+igX(new Date(am.approvedAt).toLocaleDateString()):"")+". Values were read from charts and are approximate.")+'</div>';
+  var facts=[],age=prodAudTop(am,"age",1)[0],nw=prodAudTop(am,"netWorth",1)[0],inc=prodAudTop(am,"income",1)[0],reg=prodAudTop(am,"region",2),nic=prodAudTop(am,"niches",1)[0];
+  function fc(t,i){return'<div style="min-width:150px;"><div style="font-size:0.6875rem;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--muted,#5B5647);">'+t+'</div><div style="font-size:0.95rem;font-weight:700;">'+igX(i.label)+'</div><div class="hint" style="margin:0;">'+i.model+"% of the model"+(i.indexModel?" · "+(i.indexModel/100).toFixed(1)+"x the general population":"")+"</div></div>"}
+  if(age)facts.push(fc("Largest age band",age));if(nw)facts.push(fc("Net worth",nw));if(inc)facts.push(fc("Income",inc));reg.forEach(function(r,i){facts.push(fc(i?"Second region":"Top region",r))});if(nic)facts.push(fc("Top segment",nic));
+  if(facts.length)h+='<div style="display:flex;gap:16px;flex-wrap:wrap;margin-bottom:8px;">'+facts.join("")+"</div>";
+  h+='<details><summary class="flink" style="cursor:pointer;font-size:0.8125rem;">All charts read ('+am.sections.length+")</summary>"+am.sections.map(function(sec){return'<div style="margin-top:8px;"><b style="font-size:0.8125rem;">'+igX(sec.title)+'</b><div style="overflow-x:auto;"><table class="data-table" style="font-size:0.8125rem;"><thead><tr><th></th><th style="text-align:right">Past guests</th><th style="text-align:right">Model</th><th style="text-align:right">General</th><th style="text-align:right">Model index</th></tr></thead><tbody>'+sec.items.map(function(i){var f=function(v){return v==null?"–":v+"%"};return"<tr><td>"+igX(i.label)+'</td><td style="text-align:right">'+f(i.pastGuests)+'</td><td style="text-align:right">'+f(i.model)+'</td><td style="text-align:right">'+f(i.general)+'</td><td style="text-align:right'+(i.indexModel>=150?";font-weight:700":"")+'">'+(i.indexModel==null?"–":i.indexModel)+"</td></tr>"}).join("")+"</tbody></table></div></div>"}).join("")+"</details>";
+  h+='<div class="btn-row" style="gap:8px;margin-top:10px;">'+(draft?'<button type="button" class="btn-primary" onclick="prodAudAct(\''+id+'\',\'approve\',this)">Approve</button>':'<button type="button" class="btn-ghost" onclick="prodAudAct(\''+id+'\',\'label\',this)">Save name</button>')+'<button type="button" class="btn-ghost" onclick="prodAudAct(\''+id+'\',\'discard\',this)">'+(draft?"Discard":"Remove")+'</button></div><span class="hint" id="prodAudNote_'+id+'"></span></div>';
+  return h;
+}
+function prodAudRefresh(id){var p=P.list.find(function(x){return x.id===id}),el=document.getElementById("prodAud_"+id);if(p&&el)el.innerHTML=prodAudHtml(p)}
+window.prodAudUpload=function(id,input){
+  var f=input.files&&input.files[0];if(!f)return;var p=P.list.find(function(x){return x.id===id});if(!p)return;
+  var note=document.getElementById("prodAudNote_"+id);if(note)note.textContent="Reading "+f.name+". This takes up to a minute…";
+  var fr=new FileReader();fr.onload=async function(){
+    try{var r=await zo(api("/products/"+encodeURIComponent(p.sid||p.id)+"/audience-model"),{method:"POST",headers:{"Content-Type":"application/json"},timeoutMs:19e4,body:JSON.stringify({mode:"read",fileName:f.name,dataBase64:fr.result})});
+      var j=await r.json().catch(function(){return{}});if(!r.ok){if(note)note.textContent=j.error||"Could not read this file.";return}
+      p.audienceModel=j.audienceModel;prodAudRefresh(id)}catch(e){if(note)note.textContent="Could not reach the backend."}};
+  fr.readAsDataURL(f);
+};
+window.prodAudAct=async function(id,mode,btn){
+  var p=P.list.find(function(x){return x.id===id});if(!p)return;var lb=document.getElementById("prodAudLbl_"+id),note=document.getElementById("prodAudNote_"+id);
+  if(mode==="discard"&&!confirm("Remove this audience model from the product?"))return;
+  btn.disabled=true;
+  try{var r=await zo(api("/products/"+encodeURIComponent(p.sid||p.id)+"/audience-model"),{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({mode:mode,label:lb?lb.value:"",approvedBy:state.userName||""})});
+    var j=await r.json().catch(function(){return{}});if(!r.ok){if(note)note.textContent=j.error||"Could not save.";btn.disabled=false;return}
+    p.audienceModel=j.audienceModel;prodAudRefresh(id)}catch(e){if(note)note.textContent="Could not reach the backend.";btn.disabled=false}
 };
 window.prodUpload=function(id,kind,input){
   var f=input.files&&input.files[0];if(!f)return;

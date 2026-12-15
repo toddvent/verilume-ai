@@ -35227,8 +35227,28 @@ createTableIfNeeded(`
 `);
 ensureColumn('account_products', 'focusJson', 'TEXT');
 ensureColumn('account_products', 'productCode', 'TEXT');
+ensureColumn('account_products', 'audienceModelJson', 'TEXT');
+
+// 2026-12-31 — Modeled audience (vendor audience-model PDF, for example an Epsilon Discover Model summary). The report is charts only, so the assistant reads the bars; values are approximate until the vendor's data table is supplied. Index is computed here, not by the assistant. A person approves before anything shows on the product card or infographic.
+const AUD_SECTIONS = [['age', 'Age (presence in household)'], ['gender', 'Gender'], ['marital', 'Marital status'], ['income', 'Household income'], ['netWorth', 'Net worth'], ['valueScore', 'ValueScore'], ['adults', 'Adults in household'], ['children', 'Presence of children'], ['education', 'Education'], ['homeowner', 'Homeowner or renter'], ['dwelling', 'Dwelling type'], ['residence', 'Length of residence'], ['homeValue', 'Home market value'], ['channel', 'Channel preference'], ['region', 'Geography (census region)'], ['niches', 'Top niches'], ['purchaseCategories', 'Top purchase categories'], ['brandCategories', 'Top brand categories'], ['topBrands', 'Top brands']];
+async function audienceModelRead(pdfBase64, fileName){
+  if (!process.env.ANTHROPIC_API_KEY) throw new Error('Reading the report needs the assistant to be configured on the server.');
+  const keys = AUD_SECTIONS.map(x => x[0] + ' = ' + x[1]).join('; ');
+  const prompt = 'This PDF is a vendor audience-model summary made of bar charts (for example an Epsilon Transactional Audiences Discover Model Summary). Each chart compares up to three groups: "Epsilon" (the general reference population), "Profile Group" (the client\'s past customers used to build the model) and "Discover Model" (the top-scored look-alike audience). Read each chart and return, for every bar group on it, the label and the three values as percentages (0-100, one decimal) estimated from the bar heights or axis. Use null where a bar is absent or cannot be read. Never invent a bar. Sections, by key: ' + keys + '. Some charts are split across two panels (Top brands): return all brands from both panels in one list. Also return meta: vendor, modelName (the "Description" on the cover), modelId, reportDate (as written), and notes (anything a reader should know, for example that age and gender are household presence and so do not sum to 100).';
+  const itemSchema = { type: 'object', properties: { label: { type: 'string' }, general: { type: ['number', 'null'] }, pastGuests: { type: ['number', 'null'] }, model: { type: ['number', 'null'] } }, required: ['label'] };
+  const out = await callClaudeForJSON({ model: ANTHROPIC_STANDARD_MODEL, maxTokens: 9000, timeoutMs: 170000,
+    content: [{ type: 'document', source: { type: 'base64', media_type: 'application/pdf', data: pdfBase64 } }, { type: 'text', text: prompt }],
+    toolName: 'submit_audience_model', toolDescription: 'Submit every chart read from the report.',
+    schema: { type: 'object', properties: { meta: { type: 'object', properties: { vendor: { type: 'string' }, modelName: { type: 'string' }, modelId: { type: 'string' }, reportDate: { type: 'string' }, notes: { type: 'string' } } }, sections: { type: 'array', items: { type: 'object', properties: { key: { type: 'string' }, items: { type: 'array', items: itemSchema } }, required: ['key', 'items'] } } }, required: ['sections'] } });
+  const titles = {}; AUD_SECTIONS.forEach(x => { titles[x[0]] = x[1]; });
+  const pct = v => (v == null || !Number.isFinite(Number(v)) || Number(v) < 0 || Number(v) > 100) ? null : Math.round(Number(v) * 10) / 10;
+  const idx = (a, g) => (a != null && g != null && g >= 0.5) ? Math.round(a / g * 100) : null;
+  const sections = (Array.isArray(out.sections) ? out.sections : []).filter(x => titles[x.key]).map(x => ({ key: x.key, title: titles[x.key], items: (Array.isArray(x.items) ? x.items : []).slice(0, 25).map(i => { const g = pct(i.general), p = pct(i.pastGuests), m = pct(i.model); return { label: String(i.label || '').slice(0, 80), general: g, pastGuests: p, model: m, indexModel: idx(m, g), indexGuests: idx(p, g) }; }).filter(i => i.label && (i.model != null || i.pastGuests != null)) })).filter(x => x.items.length);
+  const m = out.meta || {};
+  return { status: 'draft', approximate: true, fileName: String(fileName || '').slice(0, 160), readAt: new Date().toISOString(), meta: { vendor: String(m.vendor || '').slice(0, 80), modelName: String(m.modelName || '').slice(0, 120), modelId: String(m.modelId || '').slice(0, 80), reportDate: String(m.reportDate || '').slice(0, 40), notes: String(m.notes || '').slice(0, 400) }, label: String(m.modelName || '').slice(0, 120), sections };
+}
 function productShape(r){
-  return { id: aliasVal(r, 'productId'), title: aliasVal(r, 'title'), description: aliasVal(r, 'description') || '', avgPrice: aliasVal(r, 'avgPrice') || '', demographicText: aliasVal(r, 'demographicText') || '', demographicFile: aliasVal(r, 'demographicFile') || '', personaText: aliasVal(r, 'personaText') || '', personaFile: aliasVal(r, 'personaFile') || '', productCode: aliasVal(r, 'productCode') || '', focus: (() => { try { const j = JSON.parse(aliasVal(r, 'focusJson') || '[]'); return Array.isArray(j) ? j : []; } catch (e){ return []; } })(), updatedAt: aliasVal(r, 'updatedAt') || aliasVal(r, 'createdAt') };
+  return { id: aliasVal(r, 'productId'), title: aliasVal(r, 'title'), description: aliasVal(r, 'description') || '', avgPrice: aliasVal(r, 'avgPrice') || '', demographicText: aliasVal(r, 'demographicText') || '', demographicFile: aliasVal(r, 'demographicFile') || '', personaText: aliasVal(r, 'personaText') || '', personaFile: aliasVal(r, 'personaFile') || '', productCode: aliasVal(r, 'productCode') || '', focus: (() => { try { const j = JSON.parse(aliasVal(r, 'focusJson') || '[]'); return Array.isArray(j) ? j : []; } catch (e){ return []; } })(), updatedAt: aliasVal(r, 'updatedAt') || aliasVal(r, 'createdAt'), audienceModel: (() => { try { const j = JSON.parse(aliasVal(r, 'audienceModelJson') || 'null'); return j && typeof j === 'object' ? j : null; } catch (e){ return null; } })() };
 }
 function listAccountProducts(accountId){
   try { return db.prepare('SELECT * FROM account_products WHERE accountId = ? ORDER BY sortOrder, createdAt').all(accountId).map(productShape); } catch (e){ return []; }
@@ -38272,7 +38292,7 @@ async function handleRequestInner(req, res) {
         dbReachable, dbMs, ...(dbError ? { dbError } : {}),
         queues: { claude: aiQueues.anthropic.snapshot(), openai: aiQueues.openai.snapshot(), xai: aiQueues.xai.snapshot(), gemini: aiQueues.gemini.snapshot(), voice: voiceQueue.snapshot() },
         dbHost: (() => { try { return process.env.DATABASE_URL ? new URL(process.env.DATABASE_URL).hostname : null; } catch (e){ return 'unparseable DATABASE_URL'; } })(),
-        buildStamp: '2026-12-31-price-paste-1', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
+        buildStamp: '2026-12-31-audience-model-1', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
         interviewWeeklyCap: INTERVIEW_WEEKLY_CAP,
         xaiPrModel: (process.env.XAI_PR_MODEL || '').trim() || null,
         // 2026-09-27 — which vendor integrations this running instance has
@@ -40238,6 +40258,25 @@ async function handleRequestInner(req, res) {
       const accountId = decodeURIComponent(parts[2]);
       if (!requireAccount(req, res, accountId)) return;
       if (req.method === 'GET' && parts.length === 4) return sendJson(res, 200, { products: listAccountProducts(accountId) });
+      // POST /api/accounts/:id/products/:pid/audience-model { mode: 'read'|'approve'|'discard'|'label', fileName, dataBase64, label, approvedBy }
+      if (req.method === 'POST' && parts.length === 6 && parts[5] === 'audience-model'){
+        const pid = decodeURIComponent(parts[4]); const b = await readBody(req);
+        const row = db.prepare('SELECT * FROM account_products WHERE productId = ? AND accountId = ?').get(pid, accountId);
+        if (!row) return sendJson(res, 404, { error: 'Save this product first, then add the audience model.' });
+        const cur = (() => { try { return JSON.parse(aliasVal(row, 'audienceModelJson') || 'null'); } catch (e){ return null; } })();
+        const save = obj => db.prepare('UPDATE account_products SET audienceModelJson = ?, updatedAt = ? WHERE productId = ? AND accountId = ?').run(obj ? JSON.stringify(obj) : null, new Date().toISOString(), pid, accountId);
+        if (b.mode === 'read'){
+          const data = String(b.dataBase64 || '').replace(/^data:[^,]*,/, '');
+          if (data.length < 100 || data.length > 14000000) return sendJson(res, 400, { error: 'Choose a PDF under 10 MB.' });
+          try { const am = await audienceModelRead(data, b.fileName); if (!am.sections.length) return sendJson(res, 422, { error: 'No charts could be read from this file.' }); save(am); return sendJson(res, 200, { audienceModel: am }); }
+          catch (e){ return sendJson(res, 502, { error: 'Could not read the report: ' + String(e && e.message || e).slice(0, 140) }); }
+        }
+        if (!cur) return sendJson(res, 404, { error: 'No audience model on this product.' });
+        if (b.mode === 'discard'){ save(null); return sendJson(res, 200, { audienceModel: null }); }
+        if (b.mode === 'label'){ cur.label = String(b.label || '').trim().slice(0, 120); save(cur); return sendJson(res, 200, { audienceModel: cur }); }
+        if (b.mode === 'approve'){ if (b.label != null) cur.label = String(b.label).trim().slice(0, 120); cur.status = 'approved'; cur.approvedBy = String(b.approvedBy || '').slice(0, 120); cur.approvedAt = new Date().toISOString(); save(cur); return sendJson(res, 200, { audienceModel: cur }); }
+        return sendJson(res, 400, { error: 'unknown mode' });
+      }
       if (req.method === 'GET' && parts.length === 5 && parts[4] === 'txn-stats'){
         return sendJson(res, 200, productTxnStats(accountId));
       }
