@@ -35219,18 +35219,18 @@ function listAccountProducts(accountId){
 function productTxnStats(accountId){
   const settings = getTransactionSettings(accountId);
   let rows = [];
-  try { rows = db.prepare('SELECT year, month, "productGroup", "bookingCode", "bookingType", "promoType", "creativeFocus", "bookingStatus", "grossRevenue", "netRevenue", age FROM account_guest_bookings WHERE accountId = ?').all(accountId); } catch (e){ rows = []; }
-  const kept = rows.filter(r0 => rowCounts(r0, settings)).map(r0 => ({ ym: Number(r0.year) * 12 + Number(r0.month) - 1, year: Number(r0.year), month: Number(r0.month), group: String(aliasVal(r0, 'productGroup') || '').trim(), code: String(aliasVal(r0, 'bookingCode') || ''), gross: Number(aliasVal(r0, 'grossRevenue')) || 0, age: Number(aliasVal(r0, 'age')) || 0 }));
+  try { rows = db.prepare('SELECT year, month, "productGroup", "bookingCode", "bookingType", "promoType", "creativeFocus", "bookingStatus", "grossRevenue", "netRevenue", age, "tripDays" FROM account_guest_bookings WHERE accountId = ?').all(accountId); } catch (e){ rows = []; }
+  const kept = rows.filter(r0 => rowCounts(r0, settings)).map(r0 => ({ ym: Number(r0.year) * 12 + Number(r0.month) - 1, year: Number(r0.year), month: Number(r0.month), group: String(aliasVal(r0, 'productGroup') || '').trim(), code: String(aliasVal(r0, 'bookingCode') || ''), gross: Number(aliasVal(r0, 'grossRevenue')) || 0, age: Number(aliasVal(r0, 'age')) || 0, days: Number(aliasVal(r0, 'tripDays')) || 0 }));
   if (!kept.length) return { hasData: false, groups: [] };
-  const last = Math.max.apply(null, kept.map(r => r.ym)), first = last - 11;
+  const last = Math.max.apply(null, kept.map(r => r.ym)), first = last - 23; // trailing 24 months
   const win = kept.filter(r => r.ym >= first && r.ym <= last);
   const mn = (ym) => ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'][ym % 12] + ' ' + Math.floor(ym / 12);
   const by = {};
-  win.forEach(r => { const g = by[r.group] = by[r.group] || { group: r.group, guests: 0, gross: 0, codes: new Set(), ages: [] }; g.guests += 1; g.gross += r.gross; g.codes.add(r.code); if (r.age > 0 && r.age < 110) g.ages.push(r.age); });
+  win.forEach(r => { const g = by[r.group] = by[r.group] || { group: r.group, guests: 0, gross: 0, codes: new Set(), ages: [], dGross: 0, dDays: 0, dGuests: 0 }; g.guests += 1; g.gross += r.gross; g.codes.add(r.code); if (r.days > 0 && r.gross > 0){ g.dGross += r.gross; g.dDays += r.days; g.dGuests += 1; } if (r.age > 0 && r.age < 110) g.ages.push(r.age); });
   const groups = Object.values(by).filter(g => g.group).map(g => {
     const ages = g.ages.sort((a, b) => a - b); const n = ages.length;
     const med = n ? (n % 2 ? ages[(n - 1) / 2] : (ages[n / 2 - 1] + ages[n / 2]) / 2) : null;
-    return { group: g.group, guests: g.guests, transactions: g.codes.size, avgPerGuest: g.guests && g.gross > 0 ? Math.round(g.gross / g.guests) : null, avgPerTransaction: g.codes.size && g.gross > 0 ? Math.round(g.gross / g.codes.size) : null, ageN: n, avgAge: n ? Math.round(ages.reduce((a, b) => a + b, 0) / n * 10) / 10 : null, medianAge: med == null ? null : Math.round(med * 10) / 10 };
+    return { group: g.group, guests: g.guests, transactions: g.codes.size, avgPerGuest: g.guests && g.gross > 0 ? Math.round(g.gross / g.guests) : null, avgPerGuestDay: g.dDays > 0 ? Math.round(g.dGross / g.dDays) : null, avgTripDays: g.dGuests > 0 ? Math.round(g.dDays / g.dGuests * 10) / 10 : null, avgPerTransaction: g.codes.size && g.gross > 0 ? Math.round(g.gross / g.codes.size) : null, ageN: n, avgAge: n ? Math.round(ages.reduce((a, b) => a + b, 0) / n * 10) / 10 : null, medianAge: med == null ? null : Math.round(med * 10) / 10 };
   }).sort((a, b) => b.guests - a.guests);
   return { hasData: true, from: mn(first), to: mn(last), groups };
 }
@@ -37948,7 +37948,7 @@ async function handleRequestInner(req, res) {
         dbReachable, dbMs, ...(dbError ? { dbError } : {}),
         queues: { claude: aiQueues.anthropic.snapshot(), openai: aiQueues.openai.snapshot(), xai: aiQueues.xai.snapshot(), gemini: aiQueues.gemini.snapshot(), voice: voiceQueue.snapshot() },
         dbHost: (() => { try { return process.env.DATABASE_URL ? new URL(process.env.DATABASE_URL).hostname : null; } catch (e){ return 'unparseable DATABASE_URL'; } })(),
-        buildStamp: '2026-12-29-geo-from-transactions', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
+        buildStamp: '2026-12-29-price-per-day', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
         interviewWeeklyCap: INTERVIEW_WEEKLY_CAP,
         xaiPrModel: (process.env.XAI_PR_MODEL || '').trim() || null,
         // 2026-09-27 — which vendor integrations this running instance has
