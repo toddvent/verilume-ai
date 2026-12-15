@@ -35876,19 +35876,65 @@ Rules:
 - Exactly 3 bullets per quadrant. Each bullet is at most 22 words, specific, names the competitor where one is involved, and leads with the point. No jargon, no hedging filler.
 - Put a number or a named fact in a bullet whenever the material has one. Do not invent figures or facts. If prices are unconfirmed, say so rather than asserting a gap.
 - decision: one sentence naming the choice leadership needs to make, and by when if the material implies it.
-- Plain language. No emoji.
+- Plain language. No emoji. No markdown: never use asterisks or bold markers.
 
 ${VL_VOICE()}
 
 Submit via the exec_swot tool.`;
   const q = { type: 'array', items: { type: 'string' }, minItems: 3, maxItems: 3 };
-  const out = await callClaudeForJSON({ model: ANTHROPIC_STANDARD_MODEL, maxTokens: 1500, content: prompt, toolName: 'exec_swot', toolDescription: 'Submit the executive SWOT.', timeoutMs: 120000,
+  const out0 = await callClaudeForJSON({ model: ANTHROPIC_STANDARD_MODEL, maxTokens: 1500, content: prompt, toolName: 'exec_swot', toolDescription: 'Submit the executive SWOT.', timeoutMs: 120000,
     schema: { type: 'object', properties: { headline: { type: 'string' }, strengths: q, weaknesses: q, opportunities: q, threats: q, decision: { type: 'string' } }, required: ['headline', 'strengths', 'weaknesses', 'opportunities', 'threats', 'decision'] } });
+  const clr = t => String(t || '').replace(/\*\*/g, '').trim(); const out = { headline: clr(out0.headline), decision: clr(out0.decision) }; ['strengths', 'weaknesses', 'opportunities', 'threats'].forEach(k => { out[k] = (out0[k] || []).map(clr); });
   const basis = `${briefs.length} of ${names.length} competitors with a Battle Brief` + (gaps ? '; the across-competitor read' : '') + `; ${prices.length} with price observations; ${events.length} recent events.`;
   const now = new Date().toISOString();
   db.prepare('DELETE FROM account_exec_swot WHERE accountId = ?').run(accountId);
   db.prepare('INSERT INTO account_exec_swot (accountId, swotjson, genat, basis) VALUES (?,?,?,?)').run(accountId, JSON.stringify(out), now, basis);
   return { swot: out, generatedAt: now, basis };
+}
+db.exec(`CREATE TABLE IF NOT EXISTS account_competitor_swot (accountId TEXT NOT NULL, competitorKey TEXT NOT NULL, swotjson TEXT, genat TEXT, basis TEXT, PRIMARY KEY (accountId, competitorKey))`);
+async function buildCompetitorSwot(accountId, competitorName){
+  const account = db.prepare('SELECT * FROM accounts WHERE accountId = ?').get(accountId) || {};
+  const co = String(account.company || 'the client').replace(/\s*\((?:live|test|demo|sandbox)\)/gi, '');
+  const row = ciReadRow(accountId, competitorName);
+  if (!row || !row.battleBrief) throw new Error('Write the Battle Brief for this competitor first.');
+  let price = ''; try { price = priceSynopsis(accountId, row.competitorName) || ''; } catch (e){}
+  const key = ciKey(row.competitorName);
+  const events = db.prepare('SELECT cname, evdate, headline FROM competitor_events WHERE accountId = ? AND dismissed = 0 ORDER BY COALESCE(evdate, seenat) DESC LIMIT 40').all(accountId).filter(r => ciKey(aliasVal(r, 'cname')) === key).slice(0, 8).map(r => (aliasVal(r, 'evdate') || '') + ': ' + aliasVal(r, 'headline'));
+  const prompt = `You are writing a SWOT for the C-suite of ${co} (${account.industry || 'industry not stated'}), measured ONLY against one competitor: ${row.competitorName}. It must be readable in thirty seconds. Use ONLY the material below.
+
+Strengths and weaknesses are about ${co} compared with ${row.competitorName}. Opportunities and threats are about the market and ${row.competitorName}'s moves that affect ${co}.
+
+BATTLE BRIEF:
+${JSON.stringify(row.battleBrief).slice(0, 7000)}
+
+COMPETITOR PROFILE (excerpt):
+${JSON.stringify(row.profile).slice(0, 5000)}
+
+ADVERTISED PRICE OBSERVATIONS:
+${price ? String(price).slice(0, 1200) : '(none captured)'}
+
+RECENT EVENTS:
+${events.join('\n') || '(none)'}
+
+Rules:
+- headline: one sentence, the most important thing leadership should know about ${co} against ${row.competitorName}.
+- Exactly 3 bullets per quadrant, each at most 22 words, specific, leading with the point. Use a number or named fact when the material has one. Do not invent facts. If prices are unconfirmed, say so.
+- decision: one sentence naming the choice leadership needs to make.
+- Plain language. No emoji. No markdown: never use asterisks or bold markers.
+
+${VL_VOICE()}
+
+Submit via the exec_swot tool.`;
+  const q = { type: 'array', items: { type: 'string' }, minItems: 3, maxItems: 3 };
+  const out0 = await callClaudeForJSON({ model: ANTHROPIC_STANDARD_MODEL, maxTokens: 1200, content: prompt, toolName: 'exec_swot', toolDescription: 'Submit the SWOT.', timeoutMs: 120000,
+    schema: { type: 'object', properties: { headline: { type: 'string' }, strengths: q, weaknesses: q, opportunities: q, threats: q, decision: { type: 'string' } }, required: ['headline', 'strengths', 'weaknesses', 'opportunities', 'threats', 'decision'] } });
+  const clr = t => String(t || '').replace(/\*\*/g, '').trim();
+  const out = { headline: clr(out0.headline), decision: clr(out0.decision) }; ['strengths', 'weaknesses', 'opportunities', 'threats'].forEach(k => { out[k] = (out0[k] || []).map(clr); });
+  const now = new Date().toISOString();
+  const basis = `${row.competitorName} Battle Brief` + (price ? '; price observations' : '') + `; ${events.length} recent events.`;
+  db.prepare('DELETE FROM account_competitor_swot WHERE accountId = ? AND competitorKey = ?').run(accountId, key);
+  db.prepare('INSERT INTO account_competitor_swot (accountId, competitorKey, swotjson, genat, basis) VALUES (?,?,?,?,?)').run(accountId, key, JSON.stringify(out), now, basis);
+  return { swot: out, generatedAt: now, basis, competitorName: row.competitorName };
 }
 function ciSwotDoc(account, sw){
   const g = sw.swot || {}; const co = account.company || 'the client';
@@ -36518,7 +36564,7 @@ const CI_COMPARE_SCHEMA = { type: 'object', properties: {
 }, required: ['pageTitle', 'metaDescription', 'h1', 'directAnswer', 'whoItSuits', 'rows', 'priceNote', 'faq', 'reviewNotes'] };
 
 async function ciBuildComparisonPage(account, row, accountId){
-  const co = account.company || 'the client'; const comp = row.competitorName;
+  const co = String(account.company || 'the client').replace(/\s*\((?:live|test|demo|sandbox)\)/gi, ''); const comp = row.competitorName;
   let price = ''; try { price = priceSynopsis(accountId, comp) || ''; } catch (e){}
   const srcList = (row.sources || []).map(s => `[${s.id}] ${s.kind}: ${s.title} (${s.url})`).join('\n');
   let voice = ''; try { voice = voiceGuideFor(account); } catch (e){}
@@ -36556,7 +36602,7 @@ Submit via the comparison_page tool.`;
   out.canonicalUrl = '';
   return out;
 }
-function cmpEsc(t){ return String(t == null ? '' : t).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'); }
+function cmpEsc(t){ return String(t == null ? '' : t).replace(/\s*\((?:live|test|demo|sandbox)\)/gi, '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'); }
 function cmpUnsupported(c){
   const out = [];
   (c.rows || []).forEach((r, i) => { const said = String(r.competitor || '').trim(); if (said && !/^not stated publicly/i.test(said) && !(r.sources && r.sources.length) && !r.checked) out.push('Row ' + (i + 1) + ' (' + (r.topic || '') + ')'); });
@@ -38172,7 +38218,7 @@ async function handleRequestInner(req, res) {
         dbReachable, dbMs, ...(dbError ? { dbError } : {}),
         queues: { claude: aiQueues.anthropic.snapshot(), openai: aiQueues.openai.snapshot(), xai: aiQueues.xai.snapshot(), gemini: aiQueues.gemini.snapshot(), voice: voiceQueue.snapshot() },
         dbHost: (() => { try { return process.env.DATABASE_URL ? new URL(process.env.DATABASE_URL).hostname : null; } catch (e){ return 'unparseable DATABASE_URL'; } })(),
-        buildStamp: '2026-12-30-chips', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
+        buildStamp: '2026-12-30-comp-swot', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
         interviewWeeklyCap: INTERVIEW_WEEKLY_CAP,
         xaiPrModel: (process.env.XAI_PR_MODEL || '').trim() || null,
         // 2026-09-27 — which vendor integrations this running instance has
@@ -57266,6 +57312,29 @@ Submit the rewritten copy with the submit_copy tool.`;
       const accountId = decodeURIComponent(parts[2]);
       if (!requireAccount(req, res, accountId)) return;
       const rd = () => { const r = db.prepare('SELECT swotjson, genat, basis FROM account_exec_swot WHERE accountId = ?').get(accountId); let g = null; try { g = r ? JSON.parse(aliasVal(r, 'swotjson')) : null; } catch (e){} return { swot: g, generatedAt: r ? aliasVal(r, 'genat') : null, basis: r ? aliasVal(r, 'basis') : null }; };
+      const cq = String(new URL(req.url, 'http://x').searchParams.get('competitor') || '').trim();
+      const rdc = name => { const r = db.prepare('SELECT swotjson, genat, basis FROM account_competitor_swot WHERE accountId = ? AND competitorKey = ?').get(accountId, ciKey(name)); let g = null; try { g = r ? JSON.parse(aliasVal(r, 'swotjson')) : null; } catch (e){} return { swot: g, generatedAt: r ? aliasVal(r, 'genat') : null, basis: r ? aliasVal(r, 'basis') : null, competitorName: name }; };
+      if (parts[3] === 'competitor-swot' && req.method === 'GET' && cq) return sendJson(res, 200, rdc(cq));
+      if (parts[3] === 'competitor-swot' && req.method === 'POST'){
+        const bodyC = await readBody(req); const cn = String((bodyC && bodyC.competitorName) || '').trim();
+        if (cn){ try { return sendJson(res, 200, await buildCompetitorSwot(accountId, cn)); } catch (e){ return sendJson(res, 400, { error: String(e && e.message || e).slice(0, 240) }); } }
+      }
+      if (parts[3] === 'competitor-swot-pdf' && req.method === 'POST'){
+        const bodyP = await readBody(req); const pn = String((bodyP && bodyP.competitorName) || '').trim();
+        if (pn){
+          const account = db.prepare('SELECT * FROM accounts WHERE accountId = ?').get(accountId);
+          const sw = rdc(pn); if (!sw.swot) return sendJson(res, 400, { error: 'Build the SWOT for this competitor first.' });
+          if (!VLDOCS || !VLDOCS.available()) return sendJson(res, 500, { error: 'The document layout is not available on the server right now.' });
+          const doc = ciSwotDoc(account, sw); doc.title = 'Executive SWOT: ' + pn; doc.subtitle = 'Prepared for the leadership team of ' + String(account.company || '').replace(/\s*\((?:live|test|demo|sandbox)\)/gi, '') + ', measured against ' + pn;
+          const h = docHash({ v: 1, g: sw.swot, c: account.company, p: pn });
+          const hit = docFind(accountId, 'exec_swot', ciKey(pn), h); const slug = ciKey(pn).replace(/\s+/g, '-') || 'competitor';
+          if (hit && hit.buf.length) return docSendPdf(res, hit.buf, `executive-swot-${slug}.pdf`, { 'X-VL-Saved': 'reused' });
+          let pdf; try { pdf = await VLDOCS.renderPdf(doc, { eyebrow: 'Executive SWOT', runningTitle: 'Executive SWOT: ' + pn, updated: sw.generatedAt && !isNaN(new Date(sw.generatedAt)) ? new Date(sw.generatedAt).toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' }) : '', client: account.company || '', notices: CI_DOC_NOTICES() }); } catch (e){ return sendJson(res, 500, { error: 'Could not build the PDF.' }); }
+          docSave(accountId, 'exec_swot', ciKey(pn), 'Executive SWOT: ' + pn, `executive-swot-${slug}.pdf`, pdf, h);
+          res.writeHead(200, { 'Content-Type': 'application/pdf', 'Content-Disposition': `attachment; filename="executive-swot-${slug}.pdf"` });
+          return res.end(pdf);
+        }
+      }
       if (parts[3] === 'competitor-swot' && req.method === 'GET') return sendJson(res, 200, rd());
       if (parts[3] === 'competitor-swot' && req.method === 'POST'){
         try { return sendJson(res, 200, await buildExecSwot(accountId)); } catch (e){ return sendJson(res, 400, { error: String(e && e.message || e).slice(0, 240) }); }
