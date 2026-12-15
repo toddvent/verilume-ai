@@ -36605,6 +36605,22 @@ function cmpRenderHtml(account, row, c, brand, reviewedOn){
     + '<p class="note">This page is published by ' + cmpEsc(co) + '. ' + cmpEsc(comp) + ' is a separate company and is not affiliated with or endorsing this page. Comparisons use publicly available information as of ' + cmpEsc(date) + ' and may have changed. Check each company\'s website for current details.</p>'
     + '</main></body></html>';
 }
+function cmpRenderFactsheet(account, row, c, brand, reviewedOn){
+  const co = account.company || ''; const comp = row.competitorName || '';
+  const prim = /^#[0-9a-f]{6}$/i.test(String((brand && brand.primary) || '')) ? brand.primary : '#1F2A44';
+  const canon = String(c.canonicalUrl || '').trim();
+  const date = reviewedOn || new Date().toISOString().slice(0, 10);
+  const qa = (c.faq || []).slice(0, 6).map(f => '<h3>' + cmpEsc(f.q) + '</h3><p>' + cmpEsc(f.a) + '</p>').join('');
+  const facts = (c.rows || []).filter(r => r.sources && r.sources.length).slice(0, 5).map(r => '<li><b>' + cmpEsc(r.topic) + ':</b> ' + cmpEsc(co) + ', ' + cmpEsc(r.client) + '. ' + cmpEsc(comp) + ', ' + cmpEsc(r.competitor) + '.</li>').join('');
+  return '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow">'
+    + '<title>' + cmpEsc(co) + ' vs ' + cmpEsc(comp) + ': quick facts</title>' + (canon ? '<link rel="canonical" href="' + cmpEsc(canon) + '">' : '')
+    + '<style>body{margin:0;font:16px/1.55 system-ui,sans-serif;color:#1d2330;background:#fff}main{max-width:720px;margin:0 auto;padding:24px 16px 48px}h1{font-size:1.5rem;margin:0 0 4px;color:' + prim + '}h3{font-size:1rem;margin:18px 0 2px}.ans{background:#f5f6f8;border-left:4px solid ' + prim + ';padding:12px 16px;border-radius:4px}.n{color:#5b6474;font-size:13px}a{color:' + prim + '}@media(prefers-color-scheme:dark){body{background:#141923;color:#e8eaf0}.ans{background:#1c2330}h1,a{color:#d8b36a}.n{color:#a5adbb}}</style></head><body><main>'
+    + '<h1>' + cmpEsc(co) + ' vs ' + cmpEsc(comp) + ': quick facts</h1><div class="n">Reviewed ' + cmpEsc(date) + '. For agents and partners.</div>'
+    + '<p class="ans">' + cmpEsc(c.directAnswer) + '</p>'
+    + (facts ? '<h2>Key facts</h2><ul>' + facts + '</ul>' : '') + (qa ? '<h2>Quick answers</h2>' + qa : '')
+    + (canon ? '<p><a href="' + cmpEsc(canon) + '">Read the full comparison and sources on ' + cmpEsc(co) + '\'s site</a></p>' : '<p class="n">Add the full comparison page address before sharing, so partners can link to the source.</p>')
+    + '<p class="n">Published by ' + cmpEsc(co) + '. ' + cmpEsc(comp) + ' is a separate company and is not affiliated with this sheet. Based on public information as of ' + cmpEsc(date) + '.</p></main></body></html>';
+}
 function cmpPublic(r){
   if (!r) return null;
   let content = null; try { content = JSON.parse(aliasVal(r, 'contentJson')); } catch (e){}
@@ -38156,7 +38172,7 @@ async function handleRequestInner(req, res) {
         dbReachable, dbMs, ...(dbError ? { dbError } : {}),
         queues: { claude: aiQueues.anthropic.snapshot(), openai: aiQueues.openai.snapshot(), xai: aiQueues.xai.snapshot(), gemini: aiQueues.gemini.snapshot(), voice: voiceQueue.snapshot() },
         dbHost: (() => { try { return process.env.DATABASE_URL ? new URL(process.env.DATABASE_URL).hostname : null; } catch (e){ return 'unparseable DATABASE_URL'; } })(),
-        buildStamp: '2026-12-30-exec-swot', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
+        buildStamp: '2026-12-30-chips', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
         interviewWeeklyCap: INTERVIEW_WEEKLY_CAP,
         xaiPrModel: (process.env.XAI_PR_MODEL || '').trim() || null,
         // 2026-09-27 — which vendor integrations this running instance has
@@ -45171,6 +45187,14 @@ Submit your response via the campaign_intake_turn tool.`;
         if (!approved) html = html.replace('<head>', '<head><meta name="robots" content="noindex,nofollow">');
         const slug = ciKey(account.company || 'client').replace(/\s+/g, '-') + '-vs-' + key.replace(/\s+/g, '-');
         res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Content-Disposition': `attachment; filename="${slug}.html"`, 'Access-Control-Expose-Headers': 'Content-Disposition' });
+        return res.end(html);
+      } else if (action === 'factsheet'){
+        if (!existing) return sendJson(res, 400, { ok: false, error: 'Create the comparison page first.' });
+        if (aliasVal(existing, 'status') !== 'approved') return sendJson(res, 400, { ok: false, error: 'Approve the comparison page before making a reseller fact sheet.' });
+        let c = null; try { c = JSON.parse(aliasVal(existing, 'contentJson')); } catch (e){}
+        if (!c) return sendJson(res, 400, { ok: false, error: 'The saved page could not be read.' });
+        const html = cmpRenderFactsheet(account, row, c, body.brand || {}, (aliasVal(existing, 'approvedAt') || now).slice(0, 10));
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Content-Disposition': `attachment; filename="${ciKey(account.company || 'client').replace(/\s+/g, '-')}-vs-${key.replace(/\s+/g, '-')}-reseller-fact-sheet.html"`, 'Access-Control-Expose-Headers': 'Content-Disposition' });
         return res.end(html);
       } else return sendJson(res, 400, { ok: false, error: 'Unknown action.' });
       const r2 = db.prepare('SELECT * FROM account_comparison_pages WHERE accountId = ? AND competitorKey = ?').get(accountId, key);
