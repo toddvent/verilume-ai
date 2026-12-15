@@ -37982,7 +37982,7 @@ async function handleRequestInner(req, res) {
         dbReachable, dbMs, ...(dbError ? { dbError } : {}),
         queues: { claude: aiQueues.anthropic.snapshot(), openai: aiQueues.openai.snapshot(), xai: aiQueues.xai.snapshot(), gemini: aiQueues.gemini.snapshot(), voice: voiceQueue.snapshot() },
         dbHost: (() => { try { return process.env.DATABASE_URL ? new URL(process.env.DATABASE_URL).hostname : null; } catch (e){ return 'unparseable DATABASE_URL'; } })(),
-        buildStamp: '2026-12-30-age-by-focus', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
+        buildStamp: '2026-12-30-saved-pdfs', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
         interviewWeeklyCap: INTERVIEW_WEEKLY_CAP,
         xaiPrModel: (process.env.XAI_PR_MODEL || '').trim() || null,
         // 2026-09-27 — which vendor integrations this running instance has
@@ -45008,6 +45008,15 @@ Submit your response via the campaign_intake_turn tool.`;
       const now = new Date().toISOString();
       db.prepare('UPDATE accounts SET industryTrendsText = ?, industryTrendsUpdatedAt = ? WHERE accountId = ?').run(text, now, accountId);
       return sendJson(res, 200, { ok: true, savedAt: now });
+    }
+    if (req.method === 'DELETE' && parts.length === 5 && parts[0] === 'api' && parts[1] === 'accounts' && parts[3] === 'documents'){
+      const accountId = decodeURIComponent(parts[2]);
+      if (!requireAccount(req, res, accountId)) return;
+      const docId = decodeURIComponent(parts[4]);
+      const ex = db.prepare('SELECT docId FROM account_documents WHERE accountId = ? AND docId = ?').get(accountId, docId);
+      if (!ex) return sendJson(res, 404, { error: 'document not found' });
+      db.prepare('DELETE FROM account_documents WHERE accountId = ? AND docId = ?').run(accountId, docId);
+      return sendJson(res, 200, { ok: true });
     }
     if (req.method === 'GET' && parts.length === 4 && parts[0] === 'api' && parts[1] === 'accounts' && parts[3] === 'documents'){
       const accountId = decodeURIComponent(parts[2]);
