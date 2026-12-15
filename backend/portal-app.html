@@ -10623,6 +10623,10 @@ window.vlEventsDismiss=async function(id){try{await zo(base()+"/competitor-event
 .ci-comp-s{font-size:.8125rem;color:var(--muted,#666)}
 .ci-comp-body{padding:0 18px 16px}
 .ci-comp[open]>summary{border-bottom:1px solid var(--line,#ddd);margin-bottom:14px}
+.ci-busy{display:flex;align-items:center;gap:10px;margin:8px 0 10px;padding:10px 14px;border:1px solid var(--line,#ddd);border-radius:10px;background:rgba(31,95,168,.08);font-size:.875rem}
+.ci-spin{flex:0 0 auto;width:16px;height:16px;border:2px solid var(--line,#ccc);border-top-color:var(--ink,#14213D);border-radius:50%;animation:ciSpin .8s linear infinite}
+@keyframes ciSpin{to{transform:rotate(360deg)}}
+@media (prefers-reduced-motion:reduce){.ci-spin{animation:none}}
 .ci-chips{display:flex;flex-wrap:wrap;gap:8px;margin:14px 0 6px}
 .ci-chip{display:inline-flex;align-items:center;gap:8px;border:1px solid var(--line,#ddd);background:var(--white,#fff);color:var(--ink,#14213D);border-radius:999px;padding:8px 14px;font:inherit;font-size:.875rem;font-weight:600;cursor:pointer;min-height:40px}
 .ci-chip::after{content:"▸";font-size:.7rem;color:var(--muted,#666);transition:transform .2s}
@@ -10670,7 +10674,17 @@ window.ciChipsHtml=function(e,i,n){var c=e._chips||(e._chips={sum:true});
 window.ciChipTog=function(btn,i,k){try{var e=state.positioning.competitors[i];if(e)e._chips={};var body=btn.parentElement.parentElement;var ps=body.children;var wasOpen=false;for(var x=0;x<ps.length;x++){var d=ps[x].getAttribute&&ps[x].getAttribute("data-pk");if(d===k)wasOpen=ps[x].style.display!=="none"}
 var bs=btn.parentElement.children;for(var y=0;y<bs.length;y++){var bk=bs[y].getAttribute("data-k");var on=(bk===k)&&!wasOpen;bs[y].setAttribute("aria-expanded",on?"true":"false");if(e&&on)e._chips[bk]=true}
 for(var z=0;z<ps.length;z++){var pk=ps[z].getAttribute&&ps[z].getAttribute("data-pk");if(pk)ps[z].style.display=(pk===k&&!wasOpen)?"block":"none"}}catch(err){console.warn("chip toggle",err)}};
-})();</script>
+})();
+(function(){var BUSY={},TM={};
+var MSG={ciResearchCompetitor:"Researching {n}: reading its website, press and investor pages, filings and web search. This takes about a minute.",ciBuildBattle:"Writing the Battle Brief for {n} from your account data and its sources. This takes about a minute.",ciBuildTrend:"Reading up to three years of investor documents for {n}. This can take a minute or two."};
+function card(i){var s=document.getElementById("ctCiStatus"+i);return s?s.parentElement:null}
+function start(i,nm){var c=card(i);var e=state.positioning.competitors[i]||{};var t0=Date.now();
+ if(c){c.querySelectorAll(".ci-actions button").forEach(function(b){b.disabled=true});var old=document.getElementById("ciBusy"+i);if(old)old.remove();var d=document.createElement("div");d.className="ci-busy";d.id="ciBusy"+i;d.setAttribute("role","status");d.innerHTML='<span class="ci-spin" aria-hidden="true"></span><span><b>Started.</b> '+String(MSG[nm]||"Working…").replace("{n}",String(e.name||"this competitor").replace(/[&<>"]/g,""))+' You do not need to click again. <span class="ci-el"></span></span>';c.insertBefore(d,c.firstChild);
+  TM[i]=setInterval(function(){var el=d.querySelector(".ci-el");if(!el||!document.body.contains(d)){clearInterval(TM[i]);return}el.textContent=Math.round((Date.now()-t0)/1000)+" s"},1000)}}
+function stop(i){clearInterval(TM[i]);var d=document.getElementById("ciBusy"+i);if(d)d.remove();var c=card(i);if(c)c.querySelectorAll(".ci-actions button").forEach(function(b){b.disabled=false})}
+Object.keys(MSG).forEach(function(nm){var f=window[nm];if(typeof f!=="function")return;window[nm]=async function(i){if(BUSY[i])return;BUSY[i]=1;start(i,nm);try{return await f.apply(this,arguments)}finally{BUSY[i]=0;stop(i)}}});
+})();
+</script>
 <script id="vl-compswot">(function(){
 var esc=function(x){return String(x==null?"":x).replace(/\s*\((?:live|test|demo|sandbox)\)/gi,"").replace(/[&<>"']/g,function(c){return{"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]})};
 var base=function(){return Ko+"/api/accounts/"+encodeURIComponent(state.companyId)+"/competitor-swot"};
