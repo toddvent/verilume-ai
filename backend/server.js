@@ -35589,8 +35589,24 @@ async function aiItineraryPrices(accountId, competitorName, siteUrl){
 For each itinerary return: itinerary (its name on the page), region (the destination, for example Antarctica, Galapagos, Alaska), lengthDays (number of days or nights as a number, or null; say which in lengthUnit "days" or "nights"), fromPrice (number, USD per person), listPrice (number, only if the page also shows a higher struck-through or "was" price, else null), flights ("included", "excluded" or "unknown"), url (the exact page on ${host}), quote (the exact words from the page that state the price, copied verbatim, including the price).
 
 Rules: only prices the page states; never estimate, convert or infer; skip any price not in US dollars; skip anything you cannot support with a verbatim quote; no reseller or review sites. Return JSON only: {"items":[{"itinerary":"","region":"","lengthDays":null,"lengthUnit":"days","fromPrice":0,"listPrice":null,"flights":"unknown","url":"","quote":""}]}`;
-  let ans; try { ans = await aicAsk(prov.key, prompt); } catch (e){ return { rows: [], note: 'AI-assisted read could not run (' + String(e && e.message || e).slice(0, 90) + ').' }; }
-  const parsed = parseJsonBlock((ans && ans.text) || ''); const items = parsed && Array.isArray(parsed.items) ? parsed.items : [];
+  const ITEM_SCHEMA = { type: 'object', properties: { items: { type: 'array', items: { type: 'object', properties: { itinerary: { type: 'string' }, region: { type: 'string' }, lengthDays: { type: ['number', 'null'] }, lengthUnit: { type: 'string' }, fromPrice: { type: 'number' }, listPrice: { type: ['number', 'null'] }, flights: { type: 'string' }, url: { type: 'string' }, quote: { type: 'string' } }, required: ['itinerary', 'fromPrice', 'url', 'quote'] } } }, required: ['items'] };
+  let ans = null, via = prov.label || prov.key;
+  const pplx = async (withSchema) => {
+    const body = { model: process.env.PERPLEXITY_MODEL || 'sonar-pro', messages: [{ role: 'system', content: 'You extract advertised prices from a company website. Reply with JSON only.' }, { role: 'user', content: prompt }], search_domain_filter: [host] };
+    if (withSchema) body.response_format = { type: 'json_schema', json_schema: { schema: ITEM_SCHEMA } };
+    const resp = await fetchWithTimeout('https://api.perplexity.ai/chat/completions', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + process.env.PERPLEXITY_API_KEY }, body: JSON.stringify(body) }, 90000);
+    if (!resp.ok){ let b = ''; try { b = (await resp.text()).slice(0, 160); } catch (e2){} throw new Error('HTTP ' + resp.status + (b ? ': ' + b : '')); }
+    const data = await resp.json();
+    return { text: (data.choices && data.choices[0] && data.choices[0].message && data.choices[0].message.content) || '', cited: (Array.isArray(data.citations) ? data.citations : []).length };
+  };
+  try {
+    if (prov.key === 'perplexity'){ try { ans = await pplx(true); } catch (e1){ if (/HTTP 4\d\d/.test(String(e1.message))) ans = await pplx(false); else throw e1; } }
+    else ans = await aicAsk(prov.key, prompt);
+  } catch (e){ return { rows: [], note: 'AI-assisted read could not run (' + String(e && e.message || e).slice(0, 120) + ').' }; }
+  let parsed = parseJsonBlock((ans && ans.text) || ''); let items = parsed && Array.isArray(parsed.items) ? parsed.items : [];
+  let diag = '';
+  if (!parsed){ diag = ' The assistant did not return a readable list' + (ans && ans.text ? ' (it began: "' + String(ans.text).replace(/\s+/g, ' ').slice(0, 140) + '")' : ' (empty reply)') + '.'; }
+  else if (!items.length){ diag = ' The assistant found no prices stated on ' + host + (ans && ans.cited != null ? ' (' + ans.cited + ' pages consulted)' : '') + '.'; }
   const rows = []; const seen = new Set(); let dropped = 0;
   const hostOk = u => { try { const h = new URL(u).hostname.replace(/^www\./i, ''); return h === host || h.endsWith('.' + host); } catch (e){ return false; } };
   for (const it of items.slice(0, 60)){
@@ -35608,7 +35624,7 @@ Rules: only prices the page states; never estimate, convert or infer; skip any p
       promoFlag: list ? 'yes' : 'unknown', promoText: list ? `Advertised savings of ${Math.round(100 * (1 - price / list))}% against the list price` : '', promoCodes: '', scarcity: '',
       _url: url, _basis: 'Starting from, per person, as stated on the page' + (fl === 'excluded' ? ' (flights excluded)' : fl === 'included' ? ' (flights included)' : '') + '; AI-assisted read' });
   }
-  const note = `AI-assisted read: ${rows.length} itinerary price${rows.length === 1 ? '' : 's'} stated on ${host}` + (dropped ? `; ${dropped} left out because the page wording did not support them` : '') + '. These are "starting from" fares per itinerary, not dated departures.';
+  const note = `AI-assisted read: ${rows.length} itinerary price${rows.length === 1 ? '' : 's'} stated on ${host}` + (dropped ? `; ${dropped} left out because the page wording did not support them` : '') + '. These are "starting from" fares per itinerary, not dated departures.' + diag;
   return { rows, note };
 }
 async function capturePricesFor(accountId, competitorName){
@@ -38256,7 +38272,7 @@ async function handleRequestInner(req, res) {
         dbReachable, dbMs, ...(dbError ? { dbError } : {}),
         queues: { claude: aiQueues.anthropic.snapshot(), openai: aiQueues.openai.snapshot(), xai: aiQueues.xai.snapshot(), gemini: aiQueues.gemini.snapshot(), voice: voiceQueue.snapshot() },
         dbHost: (() => { try { return process.env.DATABASE_URL ? new URL(process.env.DATABASE_URL).hostname : null; } catch (e){ return 'unparseable DATABASE_URL'; } })(),
-        buildStamp: '2026-12-30-ai-prices', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
+        buildStamp: '2026-12-30-ai-prices-2', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
         interviewWeeklyCap: INTERVIEW_WEEKLY_CAP,
         xaiPrModel: (process.env.XAI_PR_MODEL || '').trim() || null,
         // 2026-09-27 — which vendor integrations this running instance has
