@@ -35210,8 +35210,9 @@ createTableIfNeeded(`
   );
 `);
 ensureColumn('account_products', 'focusJson', 'TEXT');
+ensureColumn('account_products', 'productCode', 'TEXT');
 function productShape(r){
-  return { id: aliasVal(r, 'productId'), title: aliasVal(r, 'title'), description: aliasVal(r, 'description') || '', avgPrice: aliasVal(r, 'avgPrice') || '', demographicText: aliasVal(r, 'demographicText') || '', demographicFile: aliasVal(r, 'demographicFile') || '', personaText: aliasVal(r, 'personaText') || '', personaFile: aliasVal(r, 'personaFile') || '', focus: (() => { try { const j = JSON.parse(aliasVal(r, 'focusJson') || '[]'); return Array.isArray(j) ? j : []; } catch (e){ return []; } })(), updatedAt: aliasVal(r, 'updatedAt') || aliasVal(r, 'createdAt') };
+  return { id: aliasVal(r, 'productId'), title: aliasVal(r, 'title'), description: aliasVal(r, 'description') || '', avgPrice: aliasVal(r, 'avgPrice') || '', demographicText: aliasVal(r, 'demographicText') || '', demographicFile: aliasVal(r, 'demographicFile') || '', personaText: aliasVal(r, 'personaText') || '', personaFile: aliasVal(r, 'personaFile') || '', productCode: aliasVal(r, 'productCode') || '', focus: (() => { try { const j = JSON.parse(aliasVal(r, 'focusJson') || '[]'); return Array.isArray(j) ? j : []; } catch (e){ return []; } })(), updatedAt: aliasVal(r, 'updatedAt') || aliasVal(r, 'createdAt') };
 }
 function listAccountProducts(accountId){
   try { return db.prepare('SELECT * FROM account_products WHERE accountId = ? ORDER BY sortOrder, createdAt').all(accountId).map(productShape); } catch (e){ return []; }
@@ -37949,7 +37950,7 @@ async function handleRequestInner(req, res) {
         dbReachable, dbMs, ...(dbError ? { dbError } : {}),
         queues: { claude: aiQueues.anthropic.snapshot(), openai: aiQueues.openai.snapshot(), xai: aiQueues.xai.snapshot(), gemini: aiQueues.gemini.snapshot(), voice: voiceQueue.snapshot() },
         dbHost: (() => { try { return process.env.DATABASE_URL ? new URL(process.env.DATABASE_URL).hostname : null; } catch (e){ return 'unparseable DATABASE_URL'; } })(),
-        buildStamp: '2026-12-29-product-desc', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
+        buildStamp: '2026-12-29-product-code', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
         interviewWeeklyCap: INTERVIEW_WEEKLY_CAP,
         xaiPrModel: (process.env.XAI_PR_MODEL || '').trim() || null,
         // 2026-09-27 — which vendor integrations this running instance has
@@ -39925,7 +39926,7 @@ async function handleRequestInner(req, res) {
         const norm = v => String(v || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
         const nt = norm(title);
         // Sales data tells us which product group this title is and the typical trip length.
-        let stat = null; try { const st = productTxnStats(accountId); stat = (st.groups || []).find(g => { const ng = norm(g.group); return nt && (ng === nt || nt.indexOf(ng) >= 0 || ng.indexOf(nt) >= 0); }) || null; } catch (e){}
+        let stat = null; try { const st = productTxnStats(accountId); const bc = norm(b.productCode); stat = (bc ? (st.groups || []).find(g => norm(g.group) === bc) : null) || (st.groups || []).find(g => { const ng = norm(g.group); return nt && (ng === nt || nt.indexOf(ng) >= 0 || ng.indexOf(nt) >= 0); }) || null; } catch (e){}
         const focusNames = new Set((Array.isArray(b.focus) && b.focus.length ? b.focus.map(f => f && f.name) : (stat && stat.focus || []).map(f => f.name)).map(norm).filter(Boolean));
         const list = await voiceSampleList(accountId);
         let tags = {}; try { db.prepare('SELECT id, "productGroup", "creativeMarket" FROM brand_writing_samples WHERE accountId = ?').all(accountId).forEach(r => { tags[r.id] = { pg: norm(aliasVal(r, 'productGroup')), cm: norm(aliasVal(r, 'creativeMarket')) }; }); } catch (e){}
@@ -39982,15 +39983,15 @@ async function handleRequestInner(req, res) {
         if (id){
           const ex = db.prepare('SELECT productId FROM account_products WHERE productId = ? AND accountId = ?').get(id, accountId);
           if (!ex) return sendJson(res, 404, { error: 'product not found' });
-          db.prepare('UPDATE account_products SET title = ?, titleKey = ?, description = ?, avgPrice = ?, demographicText = ?, demographicFile = ?, personaText = ?, personaFile = ?, focusJson = ?, updatedAt = ? WHERE productId = ? AND accountId = ?')
-            .run(title, key, clip(b.description, 3000), clip(b.avgPrice, 60), clip(b.demographicText, 6000), clip(b.demographicFile, 200), clip(b.personaText, 6000), clip(b.personaFile, 200), focusJson, now, id, accountId);
+          db.prepare('UPDATE account_products SET title = ?, titleKey = ?, description = ?, avgPrice = ?, demographicText = ?, demographicFile = ?, personaText = ?, personaFile = ?, focusJson = ?, productCode = ?, updatedAt = ? WHERE productId = ? AND accountId = ?')
+            .run(title, key, clip(b.description, 3000), clip(b.avgPrice, 60), clip(b.demographicText, 6000), clip(b.demographicFile, 200), clip(b.personaText, 6000), clip(b.personaFile, 200), focusJson, clip(b.productCode, 80), now, id, accountId);
           return sendJson(res, 200, { ok: true, id });
         }
         const n = Number((db.prepare('SELECT COUNT(*) AS n FROM account_products WHERE accountId = ?').get(accountId) || {}).n || 0);
         if (n >= 30) return sendJson(res, 400, { error: 'This account already has 30 products. Remove one before adding another.' });
         const nid = generateId('PRD');
-        db.prepare('INSERT INTO account_products (productId, accountId, title, titleKey, description, avgPrice, demographicText, demographicFile, personaText, personaFile, focusJson, sortOrder, createdAt, updatedAt) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
-          .run(nid, accountId, title, key, clip(b.description, 3000), clip(b.avgPrice, 60), clip(b.demographicText, 6000), clip(b.demographicFile, 200), clip(b.personaText, 6000), clip(b.personaFile, 200), focusJson, n, now, now);
+        db.prepare('INSERT INTO account_products (productId, accountId, title, titleKey, description, avgPrice, demographicText, demographicFile, personaText, personaFile, focusJson, productCode, sortOrder, createdAt, updatedAt) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
+          .run(nid, accountId, title, key, clip(b.description, 3000), clip(b.avgPrice, 60), clip(b.demographicText, 6000), clip(b.demographicFile, 200), clip(b.personaText, 6000), clip(b.personaFile, 200), focusJson, clip(b.productCode, 80), n, now, now);
         return sendJson(res, 200, { ok: true, id: nid });
       }
       if (req.method === 'DELETE' && parts.length === 5){
