@@ -35209,8 +35209,9 @@ createTableIfNeeded(`
     createdAt TEXT NOT NULL
   );
 `);
+ensureColumn('account_products', 'focusJson', 'TEXT');
 function productShape(r){
-  return { id: aliasVal(r, 'productId'), title: aliasVal(r, 'title'), description: aliasVal(r, 'description') || '', avgPrice: aliasVal(r, 'avgPrice') || '', demographicText: aliasVal(r, 'demographicText') || '', demographicFile: aliasVal(r, 'demographicFile') || '', personaText: aliasVal(r, 'personaText') || '', personaFile: aliasVal(r, 'personaFile') || '', updatedAt: aliasVal(r, 'updatedAt') || aliasVal(r, 'createdAt') };
+  return { id: aliasVal(r, 'productId'), title: aliasVal(r, 'title'), description: aliasVal(r, 'description') || '', avgPrice: aliasVal(r, 'avgPrice') || '', demographicText: aliasVal(r, 'demographicText') || '', demographicFile: aliasVal(r, 'demographicFile') || '', personaText: aliasVal(r, 'personaText') || '', personaFile: aliasVal(r, 'personaFile') || '', focus: (() => { try { const j = JSON.parse(aliasVal(r, 'focusJson') || '[]'); return Array.isArray(j) ? j : []; } catch (e){ return []; } })(), updatedAt: aliasVal(r, 'updatedAt') || aliasVal(r, 'createdAt') };
 }
 function listAccountProducts(accountId){
   try { return db.prepare('SELECT * FROM account_products WHERE accountId = ? ORDER BY sortOrder, createdAt').all(accountId).map(productShape); } catch (e){ return []; }
@@ -35219,25 +35220,25 @@ function listAccountProducts(accountId){
 function productTxnStats(accountId){
   const settings = getTransactionSettings(accountId);
   let rows = [];
-  try { rows = db.prepare('SELECT year, month, "productGroup", "bookingCode", "bookingType", "promoType", "creativeFocus", "bookingStatus", "grossRevenue", "netRevenue", age, "tripDays" FROM account_guest_bookings WHERE accountId = ?').all(accountId); } catch (e){ rows = []; }
-  const kept = rows.filter(r0 => rowCounts(r0, settings)).map(r0 => ({ ym: Number(r0.year) * 12 + Number(r0.month) - 1, year: Number(r0.year), month: Number(r0.month), group: String(aliasVal(r0, 'productGroup') || '').trim(), code: String(aliasVal(r0, 'bookingCode') || ''), gross: Number(aliasVal(r0, 'grossRevenue')) || 0, age: Number(aliasVal(r0, 'age')) || 0, days: Number(aliasVal(r0, 'tripDays')) || 0 }));
+  try { rows = db.prepare('SELECT year, month, "productGroup", "bookingCode", "bookingType", "promoType", "creativeFocus", "bookingStatus", "grossRevenue", "netRevenue", age, "tripDays", "creativeFocus" FROM account_guest_bookings WHERE accountId = ?').all(accountId); } catch (e){ rows = []; }
+  const kept = rows.filter(r0 => rowCounts(r0, settings)).map(r0 => ({ ym: Number(r0.year) * 12 + Number(r0.month) - 1, year: Number(r0.year), month: Number(r0.month), group: String(aliasVal(r0, 'productGroup') || '').trim(), code: String(aliasVal(r0, 'bookingCode') || ''), gross: Number(aliasVal(r0, 'grossRevenue')) || 0, age: Number(aliasVal(r0, 'age')) || 0, days: Number(aliasVal(r0, 'tripDays')) || 0, focus: (() => { const f = String(aliasVal(r0, 'creativeFocus') || '').trim().toUpperCase(); return /^SOUTH AMERICA/.test(f) ? 'ANTARCTICA' : f; })() }));
   if (!kept.length) return { hasData: false, groups: [] };
   const last = Math.max.apply(null, kept.map(r => r.ym)), first = last - 23; // trailing 24 months
   const win = kept.filter(r => r.ym >= first && r.ym <= last);
   const mn = (ym) => ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'][ym % 12] + ' ' + Math.floor(ym / 12);
   const by = {};
-  win.forEach(r => { const g = by[r.group] = by[r.group] || { group: r.group, guests: 0, gross: 0, codes: new Set(), ages: [], dGross: 0, dDays: 0, dGuests: 0 }; g.guests += 1; g.gross += r.gross; g.codes.add(r.code); if (r.days > 0 && r.gross > 0){ g.dGross += r.gross; g.dDays += r.days; g.dGuests += 1; } if (r.age > 0 && r.age < 110) g.ages.push(r.age); });
+  win.forEach(r => { const g = by[r.group] = by[r.group] || { group: r.group, guests: 0, gross: 0, codes: new Set(), ages: [], dGross: 0, dDays: 0, dGuests: 0, foc: {} }; g.guests += 1; if (r.focus){ const fo = g.foc[r.focus] = g.foc[r.focus] || { guests: 0, dGross: 0, dDays: 0 }; fo.guests += 1; if (r.days > 0 && r.gross > 0){ fo.dGross += r.gross; fo.dDays += r.days; } } g.gross += r.gross; g.codes.add(r.code); if (r.days > 0 && r.gross > 0){ g.dGross += r.gross; g.dDays += r.days; g.dGuests += 1; } if (r.age > 0 && r.age < 110) g.ages.push(r.age); });
   const groups = Object.values(by).filter(g => g.group).map(g => {
     const ages = g.ages.sort((a, b) => a - b); const n = ages.length;
     const med = n ? (n % 2 ? ages[(n - 1) / 2] : (ages[n / 2 - 1] + ages[n / 2]) / 2) : null;
-    return { group: g.group, guests: g.guests, transactions: g.codes.size, avgPerGuest: g.guests && g.gross > 0 ? Math.round(g.gross / g.guests) : null, avgPerGuestDay: g.dDays > 0 ? Math.round(g.dGross / g.dDays) : null, avgTripDays: g.dGuests > 0 ? Math.round(g.dDays / g.dGuests * 10) / 10 : null, avgPerTransaction: g.codes.size && g.gross > 0 ? Math.round(g.gross / g.codes.size) : null, ageN: n, avgAge: n ? Math.round(ages.reduce((a, b) => a + b, 0) / n * 10) / 10 : null, medianAge: med == null ? null : Math.round(med * 10) / 10 };
+    return { group: g.group, guests: g.guests, transactions: g.codes.size, avgPerGuest: g.guests && g.gross > 0 ? Math.round(g.gross / g.guests) : null, focus: Object.keys(g.foc).map(k => ({ name: k.toLowerCase().replace(/\b\w/g, c => c.toUpperCase()), guests: g.foc[k].guests, perGuestDay: g.foc[k].dDays > 0 ? Math.round(g.foc[k].dGross / g.foc[k].dDays) : null })).sort((a, b) => b.guests - a.guests), avgPerGuestDay: g.dDays > 0 ? Math.round(g.dGross / g.dDays) : null, avgTripDays: g.dGuests > 0 ? Math.round(g.dDays / g.dGuests * 10) / 10 : null, avgPerTransaction: g.codes.size && g.gross > 0 ? Math.round(g.gross / g.codes.size) : null, ageN: n, avgAge: n ? Math.round(ages.reduce((a, b) => a + b, 0) / n * 10) / 10 : null, medianAge: med == null ? null : Math.round(med * 10) / 10 };
   }).sort((a, b) => b.guests - a.guests);
   return { hasData: true, from: mn(first), to: mn(last), groups };
 }
 function productsPromptBlock(accountId){
   const list = listAccountProducts(accountId);
   if (!list.length) return '';
-  return 'Product lines (each is targeted separately; use the matching one when writing or planning):\n' + list.slice(0, 12).map(p => `- ${p.title}${p.avgPrice ? ` (average price ${String(p.avgPrice).slice(0, 40)})` : ''}: ${String(p.description || '').slice(0, 300)}${p.demographicText ? ` Who buys: ${String(p.demographicText).slice(0, 300)}` : ''}${p.personaText ? ` Persona: ${String(p.personaText).slice(0, 300)}` : ''}`).join('\n');
+  return 'Product lines (each is targeted separately; use the matching one when writing or planning):\n' + list.slice(0, 12).map(p => `- ${p.title}${p.avgPrice ? ` (average price ${String(p.avgPrice).slice(0, 40)})` : ''}: ${String(p.description || '').slice(0, 300)}${p.demographicText ? ` Who buys: ${String(p.demographicText).slice(0, 300)}` : ''}${p.personaText ? ` Persona: ${String(p.personaText).slice(0, 300)}` : ''}${(p.focus || []).length ? ` Creative focus groups (revenue per guest per trip day, trailing 24 months): ${p.focus.slice(0, 8).map(f => `${f.name}${f.perGuestDay ? ' $' + f.perGuestDay : ''}`).join('; ')}.` : ''}`).join('\n');
 }
 const WEBSITE_KEEP_RUNS = 3;
 const WEBSITE_RUN_DAYS = 30;
@@ -37948,7 +37949,7 @@ async function handleRequestInner(req, res) {
         dbReachable, dbMs, ...(dbError ? { dbError } : {}),
         queues: { claude: aiQueues.anthropic.snapshot(), openai: aiQueues.openai.snapshot(), xai: aiQueues.xai.snapshot(), gemini: aiQueues.gemini.snapshot(), voice: voiceQueue.snapshot() },
         dbHost: (() => { try { return process.env.DATABASE_URL ? new URL(process.env.DATABASE_URL).hostname : null; } catch (e){ return 'unparseable DATABASE_URL'; } })(),
-        buildStamp: '2026-12-29-price-per-day', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
+        buildStamp: '2026-12-29-product-focus', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
         interviewWeeklyCap: INTERVIEW_WEEKLY_CAP,
         xaiPrModel: (process.env.XAI_PR_MODEL || '').trim() || null,
         // 2026-09-27 — which vendor integrations this running instance has
@@ -39969,20 +39970,21 @@ async function handleRequestInner(req, res) {
         const clip = (v, n) => String(v == null ? '' : v).slice(0, n);
         const now = new Date().toISOString();
         const id = String(b.id || '').trim();
+        const focusJson = JSON.stringify((Array.isArray(b.focus) ? b.focus : []).slice(0, 12).map(f => ({ name: clip(f && f.name, 60), guests: Number(f && f.guests) || 0, perGuestDay: f && f.perGuestDay != null ? Number(f.perGuestDay) || null : null })).filter(f => f.name));
         const dup = listAccountProducts(accountId).find(p => String(p.title).toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim() === key && p.id !== id);
         if (dup) return sendJson(res, 409, { error: 'A product with this title is already on file. Titles are used to pick the product in campaigns, so each one must be different.' });
         if (id){
           const ex = db.prepare('SELECT productId FROM account_products WHERE productId = ? AND accountId = ?').get(id, accountId);
           if (!ex) return sendJson(res, 404, { error: 'product not found' });
-          db.prepare('UPDATE account_products SET title = ?, titleKey = ?, description = ?, avgPrice = ?, demographicText = ?, demographicFile = ?, personaText = ?, personaFile = ?, updatedAt = ? WHERE productId = ? AND accountId = ?')
-            .run(title, key, clip(b.description, 3000), clip(b.avgPrice, 60), clip(b.demographicText, 6000), clip(b.demographicFile, 200), clip(b.personaText, 6000), clip(b.personaFile, 200), now, id, accountId);
+          db.prepare('UPDATE account_products SET title = ?, titleKey = ?, description = ?, avgPrice = ?, demographicText = ?, demographicFile = ?, personaText = ?, personaFile = ?, focusJson = ?, updatedAt = ? WHERE productId = ? AND accountId = ?')
+            .run(title, key, clip(b.description, 3000), clip(b.avgPrice, 60), clip(b.demographicText, 6000), clip(b.demographicFile, 200), clip(b.personaText, 6000), clip(b.personaFile, 200), focusJson, now, id, accountId);
           return sendJson(res, 200, { ok: true, id });
         }
         const n = Number((db.prepare('SELECT COUNT(*) AS n FROM account_products WHERE accountId = ?').get(accountId) || {}).n || 0);
         if (n >= 30) return sendJson(res, 400, { error: 'This account already has 30 products. Remove one before adding another.' });
         const nid = generateId('PRD');
-        db.prepare('INSERT INTO account_products (productId, accountId, title, titleKey, description, avgPrice, demographicText, demographicFile, personaText, personaFile, sortOrder, createdAt, updatedAt) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)')
-          .run(nid, accountId, title, key, clip(b.description, 3000), clip(b.avgPrice, 60), clip(b.demographicText, 6000), clip(b.demographicFile, 200), clip(b.personaText, 6000), clip(b.personaFile, 200), n, now, now);
+        db.prepare('INSERT INTO account_products (productId, accountId, title, titleKey, description, avgPrice, demographicText, demographicFile, personaText, personaFile, focusJson, sortOrder, createdAt, updatedAt) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
+          .run(nid, accountId, title, key, clip(b.description, 3000), clip(b.avgPrice, 60), clip(b.demographicText, 6000), clip(b.demographicFile, 200), clip(b.personaText, 6000), clip(b.personaFile, 200), focusJson, n, now, now);
         return sendJson(res, 200, { ok: true, id: nid });
       }
       if (req.method === 'DELETE' && parts.length === 5){
