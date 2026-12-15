@@ -13,6 +13,12 @@ module.exports = function makeCalc(env){
     Loyalty:       { visitRate: 0.015, leadRate: 0.040, bookingRate: 0.40 },
     Advocacy:      { visitRate: 0.010, leadRate: 0.030, bookingRate: 0.25 }
   };
+  // 2026-12-15 (Todd) — cruise lead-to-booking runs about 3.5% overall, and high-intent leads cap around 15%. Awareness leads come
+  // from Meta and convert at about 0.5%. Conservative starting values that ramp up by stage; the account's own measured rate replaces them.
+  // Loyalty and Advocacy were not specified: Loyalty uses the high-intent ceiling, Advocacy the overall rate.
+  const CRUISE_BOOKING_RATE_BY_STAGE = { Awareness: 0.005, Consideration: 0.035, Purchase: 0.15, Loyalty: 0.15, Advocacy: 0.035 };
+  const CRUISE_DEFAULT_BOOKING_RATE = 0.035;
+  const CRUISE_INDUSTRIES = { 'Cruise Lines — Luxury': true, 'Cruise Lines — Mass Market': true };
   const DEFAULT_FUNNEL_CONVERSION = { visitRate: 0.010, leadRate: 0.020, bookingRate: 0.25 };
   const REGISTRATION_RATE_BY_STAGE = { Awareness: 0.020, Consideration: 0.030, Purchase: 0.040, Loyalty: 0.060, Advocacy: 0.050 };
   const DEFAULT_REGISTRATION_RATE = 0.030;
@@ -104,11 +110,13 @@ module.exports = function makeCalc(env){
     // once someone's already engaged"), just against DIRECT_PURCHASE_RATE_BY_STAGE's
     // own, notably higher, base values instead of FUNNEL_CONVERSION_BY_STAGE's.
     const directBase = (stage && DIRECT_PURCHASE_RATE_BY_STAGE[stage]) || DEFAULT_DIRECT_PURCHASE_RATE;
+    const isCruise = !!(state.industry && CRUISE_INDUSTRIES[state.industry]);
+    const cruiseBooking = isCruise ? ((stage && CRUISE_BOOKING_RATE_BY_STAGE[stage]) || CRUISE_DEFAULT_BOOKING_RATE) : null;
     return {
       visitRate: cmpClampRate(base.visitRate * mult.visit, 0.0005, 0.06),
       leadRate: cmpClampRate(base.leadRate * mult.lead, 0.003, 0.20),
-      bookingRate: measuredHv ? cmpClampRate(measuredHv.conversionRate, 0.005, 0.8) : cmpClampRate(base.bookingRate * mult.booking, 0.05, 0.65),
-      bookingRateSource: measuredHv ? `measured: ${Math.round(measuredHv.bookings).toLocaleString()} bookings from ${Math.round(measuredHv.leads).toLocaleString()} High Value leads over ${measuredHv.matureMonths} mature month${measuredHv.matureMonths === 1 ? '' : 's'}` : 'stage × industry seed',
+      bookingRate: measuredHv ? cmpClampRate(measuredHv.conversionRate, 0.005, 0.8) : isCruise ? cmpClampRate(cruiseBooking, 0.002, 0.65) : cmpClampRate(base.bookingRate * mult.booking, 0.05, 0.65),
+      bookingRateSource: measuredHv ? `measured: ${Math.round(measuredHv.bookings).toLocaleString()} bookings from ${Math.round(measuredHv.leads).toLocaleString()} High Value leads over ${measuredHv.matureMonths} mature month${measuredHv.matureMonths === 1 ? '' : 's'}` : (isCruise ? 'conservative cruise starting value (about 0.5% at Awareness, ramping to a 15% high-intent ceiling)' : 'stage × industry seed'),
       directPurchaseRate: cmpClampRate(directBase * mult.booking, 0.002, 0.08),
       // 2026-09-28 — see REGISTRATION_RATE_BY_STAGE.
       registrationRate: cmpClampRate(((stage && REGISTRATION_RATE_BY_STAGE[stage]) || DEFAULT_REGISTRATION_RATE) * mult.lead, 0.005, 0.25),
