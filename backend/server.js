@@ -35218,6 +35218,36 @@ function listAccountProducts(accountId){
   try { return db.prepare('SELECT * FROM account_products WHERE accountId = ? ORDER BY sortOrder, createdAt').all(accountId).map(productShape); } catch (e){ return []; }
 }
 // Product price and age from the transaction file (2026-12-28): last 12 months of data on file, by product group.
+function ageMean(a){ return a.length ? a.reduce((x, y) => x + y, 0) / a.length : null; }
+function ageMedian(a){ if (!a.length) return null; const s = a.slice().sort((x, y) => x - y), n = s.length; return n % 2 ? s[(n - 1) / 2] : (s[n / 2 - 1] + s[n / 2]) / 2; }
+const age1 = v => v == null ? null : Math.round(v * 10) / 10;
+// Plain-language read of how trip length (days per transaction) lines up with guest age, for one product. Describes an association only.
+function productAgeInsight(g, focusList){
+  const out = [];
+  const tx = Object.values(g.tx || {}).filter(t => t.d > 0 && t.ages.length);
+  if (tx.length >= 200){
+    const days = tx.map(t => t.d).sort((a, b) => a - b);
+    const lo = days[Math.floor(days.length * 0.33)], hi = days[Math.floor(days.length * 0.67)];
+    if (hi > lo){
+      const sh = [], lg = [];
+      tx.forEach(t => { if (t.d <= lo) sh.push(...t.ages); else if (t.d >= hi) lg.push(...t.ages); });
+      if (sh.length >= 100 && lg.length >= 100){
+        const a = ageMean(sh), b = ageMean(lg), diff = b - a;
+        if (Math.abs(diff) < 1) out.push(`Age is about the same across trip lengths: ${age1(b)} on trips of ${hi}+ days against ${age1(a)} on trips of ${lo} days or fewer.`);
+        else out.push(`Age ${diff > 0 ? 'rises' : 'falls'} with trip length: guests on trips of ${hi}+ days average ${age1(b)}, ${Math.abs(age1(diff))} years ${diff > 0 ? 'older' : 'younger'} than the ${age1(a)} on trips of ${lo} days or fewer.`);
+      }
+    }
+  }
+  const f = (focusList || []).filter(x => x.ageN >= 100 && x.avgAge != null && x.avgTripDays != null).sort((p, q) => p.avgAge - q.avgAge);
+  if (f.length >= 2){
+    const y = f[0], o = f[f.length - 1], gap = age1(o.avgAge - y.avgAge);
+    if (gap >= 0.5){
+      const longer = o.avgTripDays - y.avgTripDays;
+      out.push(`${o.name} guests average ${o.avgAge}, ${gap} years older than ${y.name} (${y.avgAge}). ${o.name} trips run ${o.avgTripDays} days per transaction against ${y.avgTripDays}, ${longer >= 0.5 ? 'so the longer trips go with the older guests' : longer <= -0.5 ? 'so trip length does not explain the gap; the older guests take the shorter trips' : 'so trip length does not explain the gap'}.`);
+    }
+  }
+  return out.join(' ');
+}
 function productTxnStats(accountId){
   const settings = getTransactionSettings(accountId);
   let rows = [];
@@ -35229,17 +35259,19 @@ function productTxnStats(accountId){
   const mn = (ym) => ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'][ym % 12] + ' ' + Math.floor(ym / 12);
   const by = {};
   win.forEach(r => { const g = by[r.group] = by[r.group] || { group: r.group, guests: 0, gross: 0, codes: new Set(), ages: [], dGross: 0, dDays: 0, dGuests: 0, foc: {} }; g.guests += 1; if (r.focus){ const fo = g.foc[r.focus] = g.foc[r.focus] || { guests: 0, dGross: 0, dDays: 0 }; fo.guests += 1; if (r.days > 0 && r.gross > 0){ fo.dGross += r.gross; fo.dDays += r.days; } } g.gross += r.gross; g.codes.add(r.code); if (r.days > 0 && r.gross > 0){ g.dGross += r.gross; g.dDays += r.days; g.dGuests += 1; } if (r.age > 0 && r.age < 110) g.ages.push(r.age); });
+  win.forEach(r => { const g = by[r.group]; if (!g) return; g.tx = g.tx || {}; const t = g.tx[r.code] = g.tx[r.code] || { d: 0, ages: [] }; if (r.days > t.d) t.d = r.days; const okAge = r.age > 0 && r.age < 110; if (okAge) t.ages.push(r.age); if (r.focus && g.foc[r.focus]){ const fo = g.foc[r.focus]; fo.ages = fo.ages || []; fo.tx = fo.tx || {}; if (okAge) fo.ages.push(r.age); if (r.days > (fo.tx[r.code] || 0)) fo.tx[r.code] = r.days; } });
   const groups = Object.values(by).filter(g => g.group).map(g => {
     const ages = g.ages.sort((a, b) => a - b); const n = ages.length;
     const med = n ? (n % 2 ? ages[(n - 1) / 2] : (ages[n / 2 - 1] + ages[n / 2]) / 2) : null;
-    return { group: g.group, guests: g.guests, transactions: g.codes.size, avgPerGuest: g.guests && g.gross > 0 ? Math.round(g.gross / g.guests) : null, focus: Object.keys(g.foc).map(k => ({ name: k.toLowerCase().replace(/\b\w/g, c => c.toUpperCase()), guests: g.foc[k].guests, perGuestDay: g.foc[k].dDays > 0 ? Math.round(g.foc[k].dGross / g.foc[k].dDays) : null })).sort((a, b) => b.guests - a.guests), avgPerGuestDay: g.dDays > 0 ? Math.round(g.dGross / g.dDays) : null, avgTripDays: g.dGuests > 0 ? Math.round(g.dDays / g.dGuests * 10) / 10 : null, avgPerTransaction: g.codes.size && g.gross > 0 ? Math.round(g.gross / g.codes.size) : null, ageN: n, avgAge: n ? Math.round(ages.reduce((a, b) => a + b, 0) / n * 10) / 10 : null, medianAge: med == null ? null : Math.round(med * 10) / 10 };
+    return { group: g.group, guests: g.guests, transactions: g.codes.size, avgPerGuest: g.guests && g.gross > 0 ? Math.round(g.gross / g.guests) : null, focus: Object.keys(g.foc).map(k => ({ name: k.toLowerCase().replace(/\b\w/g, c => c.toUpperCase()), guests: g.foc[k].guests, perGuestDay: g.foc[k].dDays > 0 ? Math.round(g.foc[k].dGross / g.foc[k].dDays) : null, ageN: (g.foc[k].ages || []).length, avgAge: age1(ageMean(g.foc[k].ages || [])), medianAge: age1(ageMedian(g.foc[k].ages || [])), avgTripDays: (() => { const d = Object.values(g.foc[k].tx || {}).filter(v => v > 0); return d.length ? age1(ageMean(d)) : null; })() })).sort((a, b) => b.guests - a.guests), avgPerGuestDay: g.dDays > 0 ? Math.round(g.dGross / g.dDays) : null, avgTripDays: g.dGuests > 0 ? Math.round(g.dDays / g.dGuests * 10) / 10 : null, avgPerTransaction: g.codes.size && g.gross > 0 ? Math.round(g.gross / g.codes.size) : null, ageN: n, avgAge: n ? Math.round(ages.reduce((a, b) => a + b, 0) / n * 10) / 10 : null, medianAge: med == null ? null : Math.round(med * 10) / 10 };
   }).sort((a, b) => b.guests - a.guests);
+  groups.forEach(gr => { try { gr.ageNote = productAgeInsight(by[gr.group], gr.focus); } catch (e){ gr.ageNote = ''; } });
   return { hasData: true, from: mn(first), to: mn(last), groups };
 }
 function productsPromptBlock(accountId){
   const list = listAccountProducts(accountId);
   if (!list.length) return '';
-  return 'Product lines (each is targeted separately; use the matching one when writing or planning):\n' + list.slice(0, 12).map(p => `- ${p.title}${p.avgPrice ? ` (average price ${String(p.avgPrice).slice(0, 40)})` : ''}: ${String(p.description || '').slice(0, 300)}${p.demographicText ? ` Who buys: ${String(p.demographicText).slice(0, 300)}` : ''}${p.personaText ? ` Persona: ${String(p.personaText).slice(0, 300)}` : ''}${(p.focus || []).length ? ` Creative focus groups (revenue per guest per trip day, trailing 24 months): ${p.focus.slice(0, 8).map(f => `${f.name}${f.perGuestDay ? ' $' + f.perGuestDay : ''}`).join('; ')}.` : ''}`).join('\n');
+  return 'Product lines (each is targeted separately; use the matching one when writing or planning):\n' + list.slice(0, 12).map(p => `- ${p.title}${p.avgPrice ? ` (average price ${String(p.avgPrice).slice(0, 40)})` : ''}: ${String(p.description || '').slice(0, 300)}${p.demographicText ? ` Who buys: ${String(p.demographicText).slice(0, 300)}` : ''}${p.personaText ? ` Persona: ${String(p.personaText).slice(0, 300)}` : ''}${(p.focus || []).length ? ` Creative focus groups (revenue per guest per trip day, trailing 24 months): ${p.focus.slice(0, 8).map(f => `${f.name}${f.perGuestDay ? ' $' + f.perGuestDay : ''}${f.avgAge ? ', average age ' + f.avgAge : ''}`).join('; ')}.` : ''}`).join('\n');
 }
 const WEBSITE_KEEP_RUNS = 3;
 const WEBSITE_RUN_DAYS = 30;
@@ -37950,7 +37982,7 @@ async function handleRequestInner(req, res) {
         dbReachable, dbMs, ...(dbError ? { dbError } : {}),
         queues: { claude: aiQueues.anthropic.snapshot(), openai: aiQueues.openai.snapshot(), xai: aiQueues.xai.snapshot(), gemini: aiQueues.gemini.snapshot(), voice: voiceQueue.snapshot() },
         dbHost: (() => { try { return process.env.DATABASE_URL ? new URL(process.env.DATABASE_URL).hostname : null; } catch (e){ return 'unparseable DATABASE_URL'; } })(),
-        buildStamp: '2026-12-29-product-multi', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
+        buildStamp: '2026-12-30-age-by-focus', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
         interviewWeeklyCap: INTERVIEW_WEEKLY_CAP,
         xaiPrModel: (process.env.XAI_PR_MODEL || '').trim() || null,
         // 2026-09-27 — which vendor integrations this running instance has
@@ -39977,7 +40009,7 @@ async function handleRequestInner(req, res) {
         const clip = (v, n) => String(v == null ? '' : v).slice(0, n);
         const now = new Date().toISOString();
         const id = String(b.id || '').trim();
-        const focusJson = JSON.stringify((Array.isArray(b.focus) ? b.focus : []).slice(0, 12).map(f => ({ name: clip(f && f.name, 60), guests: Number(f && f.guests) || 0, perGuestDay: f && f.perGuestDay != null ? Number(f.perGuestDay) || null : null })).filter(f => f.name));
+        const focusJson = JSON.stringify((Array.isArray(b.focus) ? b.focus : []).slice(0, 12).map(f => ({ name: clip(f && f.name, 60), guests: Number(f && f.guests) || 0, perGuestDay: f && f.perGuestDay != null ? Number(f.perGuestDay) || null : null, avgAge: f && f.avgAge != null ? Number(f.avgAge) || null : null, ageN: Number(f && f.ageN) || 0, avgTripDays: f && f.avgTripDays != null ? Number(f.avgTripDays) || null : null })).filter(f => f.name));
         const dup = listAccountProducts(accountId).find(p => String(p.title).toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim() === key && p.id !== id);
         if (dup) return sendJson(res, 409, { error: 'A product with this title is already on file. Titles are used to pick the product in campaigns, so each one must be different.' });
         if (id){
