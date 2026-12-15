@@ -37949,7 +37949,7 @@ async function handleRequestInner(req, res) {
         dbReachable, dbMs, ...(dbError ? { dbError } : {}),
         queues: { claude: aiQueues.anthropic.snapshot(), openai: aiQueues.openai.snapshot(), xai: aiQueues.xai.snapshot(), gemini: aiQueues.gemini.snapshot(), voice: voiceQueue.snapshot() },
         dbHost: (() => { try { return process.env.DATABASE_URL ? new URL(process.env.DATABASE_URL).hostname : null; } catch (e){ return 'unparseable DATABASE_URL'; } })(),
-        buildStamp: '2026-12-29-product-focus', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
+        buildStamp: '2026-12-29-product-desc', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
         interviewWeeklyCap: INTERVIEW_WEEKLY_CAP,
         xaiPrModel: (process.env.XAI_PR_MODEL || '').trim() || null,
         // 2026-09-27 — which vendor integrations this running instance has
@@ -39922,29 +39922,35 @@ async function handleRequestInner(req, res) {
         const b = await readBody(req);
         const title = String(b.title || '').trim().slice(0, 120);
         if (!title) return sendJson(res, 400, { error: 'Add the product title first, so we know which product to look for in your samples.' });
-        const stop = new Set(['the', 'and', 'for', 'with', 'from', 'your', 'tour', 'tours', 'trip', 'trips']);
-        const toks = Array.from(new Set(title.toLowerCase().split(/[^a-z0-9]+/).filter(t => t.length >= 4 && !stop.has(t))));
-        if (!toks.length) return sendJson(res, 200, { drafted: false, reason: 'The title is too short to look for in your samples.' });
+        const norm = v => String(v || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+        const nt = norm(title);
+        // Sales data tells us which product group this title is and the typical trip length.
+        let stat = null; try { const st = productTxnStats(accountId); stat = (st.groups || []).find(g => { const ng = norm(g.group); return nt && (ng === nt || nt.indexOf(ng) >= 0 || ng.indexOf(nt) >= 0); }) || null; } catch (e){}
+        const focusNames = new Set((Array.isArray(b.focus) && b.focus.length ? b.focus.map(f => f && f.name) : (stat && stat.focus || []).map(f => f.name)).map(norm).filter(Boolean));
         const list = await voiceSampleList(accountId);
+        let tags = {}; try { db.prepare('SELECT id, "productGroup", "creativeMarket" FROM brand_writing_samples WHERE accountId = ?').all(accountId).forEach(r => { tags[r.id] = { pg: norm(aliasVal(r, 'productGroup')), cm: norm(aliasVal(r, 'creativeMarket')) }; }); } catch (e){}
+        const stop = new Set(['the', 'and', 'for', 'with', 'from', 'your', 'tour', 'tours', 'trip', 'trips']);
+        const toks = Array.from(new Set(nt.split(' ').filter(t => t.length >= 4 && !stop.has(t))));
         const scored = list.map(x => {
+          const tg = tags[x.id] || { pg: '', cm: '' };
           const low = x.text.toLowerCase();
+          const tagPg = !!tg.pg && !!nt && (tg.pg === nt || nt.indexOf(tg.pg) >= 0 || tg.pg.indexOf(nt) >= 0 || (stat && norm(stat.group) === tg.pg));
+          const tagCm = !!tg.cm && Array.from(focusNames).some(f => tg.cm === f || tg.cm.indexOf(f) >= 0 || f.indexOf(tg.cm) >= 0);
           const hit = toks.filter(t => low.includes(t));
-          return { x, hit, score: hit.length * 10 + Math.min(5, (low.split(toks[0]).length - 1)) };
-        }).filter(r => r.hit.length >= Math.min(toks.length, 2) || (toks.length === 1 && r.hit.length === 1)).sort((p, q) => q.score - p.score || q.x.weight - p.x.weight).slice(0, 3);
-        if (!scored.length) return sendJson(res, 200, { drafted: false, reason: 'None of your readable sample writings mention "' + title + '". Upload a brochure or page that describes it, or write the description yourself.' });
-        const blocks = scored.map((r, i) => {
-          const low = r.x.text.toLowerCase();
-          const at = low.indexOf(r.hit[0]);
-          const start = Math.max(0, at - 700);
-          return `SAMPLE ${i + 1}: "${r.x.title}" (${r.x.categoryLabel})\n${r.x.text.slice(start, start + 2200)}`;
-        }).join('\n\n');
+          const score = (tagPg ? 100 : 0) + (tagCm ? 60 : 0) + hit.length * 10 + x.weight;
+          return { x, hit, tagged: tagPg || tagCm, score };
+        }).filter(r => r.tagged || r.hit.length >= Math.min(toks.length, 2)).sort((p, q) => q.score - p.score).slice(0, 6);
+        if (!scored.length) return sendJson(res, 200, { drafted: false, reason: 'None of your readable sample writings are tagged to "' + title + '" or mention it. Tag a brochure to this product in Sample writings, or write the description yourself.' });
+        const blocks = scored.map((r, i) => `SAMPLE ${i + 1}: "${r.x.title}" (${r.x.categoryLabel})\n${r.x.text.slice(0, 2400)}`).join('\n\n');
+        const facts = stat ? `Sales data, trailing 24 months: ${stat.avgTripDays ? 'guests travel an average of ' + stat.avgTripDays + ' days. ' : ''}${(stat.focus || []).length ? 'Destinations: ' + stat.focus.map(f => f.name).join(', ') + '.' : ''}` : '';
         let out;
         try {
-          out = await callClaudeForJSON({ model: ANTHROPIC_STANDARD_MODEL, maxTokens: 700, timeoutMs: 60000, toolName: 'submit_product_description', toolDescription: 'Submit the product description.',
-            schema: { type: 'object', properties: { description: { type: 'string', description: 'Plain prose, 3 to 6 sentences, under 900 characters.' } }, required: ['description'] },
-            content: `Write a product description for the product "${title}" using ONLY facts stated in the client's own sample writings below. Cover what it is, what is included, and what makes it different. Do not invent prices, dates, itineraries, awards or claims that are not in the samples. If the samples say little about it, write less. Plain prose, no headings or bullets, no marketing hype.\n\n${blocks}` });
+          out = await callClaudeForJSON({ model: ANTHROPIC_STANDARD_MODEL, maxTokens: 500, timeoutMs: 60000, toolName: 'submit_product_description', toolDescription: 'Submit the product description.',
+            schema: { type: 'object', properties: { description: { type: 'string', description: 'Plain prose, 95 words or fewer.' } }, required: ['description'] },
+            content: `Write a product description for "${title}" to sit at the top of product-specific media briefs. HARD LIMIT: 95 words. Cover, in this order of priority: (1) time of year, the seasons or months it sails; (2) length of trips, the range of days; (3) what it is and what sets it apart, using the descriptive language of the brochures. Use ONLY facts stated in the samples or the sales data below. Do not invent dates, itineraries, prices or claims. If something is not stated, leave it out. Plain prose, no headings, bullets or hype.\n\n${facts}\n\n${blocks}` });
         } catch (e){ return sendJson(res, 502, { error: 'Could not draft the description right now. Try again in a moment.' }); }
-        const text = String((out && out.description) || '').trim().slice(0, 3000);
+        let text = String((out && out.description) || '').trim().slice(0, 3000);
+        { const w = text.split(/\s+/); if (w.length > 100){ let cut = w.slice(0, 100).join(' '); const p = Math.max(cut.lastIndexOf('. '), cut.lastIndexOf('.')); text = p > 40 ? cut.slice(0, p + 1) : cut.replace(/[,;:]?$/, '.'); } }
         if (!text) return sendJson(res, 200, { drafted: false, reason: 'The samples did not give enough to describe this product.' });
         return sendJson(res, 200, { drafted: true, text, from: scored.map(r => r.x.title) });
       }
