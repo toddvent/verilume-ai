@@ -8166,6 +8166,20 @@ input[id^="ttbTaxIn-"]:focus{outline:none;border-color:var(--cx);box-shadow:0 0 
     </div>
 
     
+    <div class="sk-card" id="audBriefCard" style="margin-top:18px;">
+      <div class="sk-card-head ink">
+        <div class="htext"><div class="kicker">For the media team</div><h3>Audience brief</h3></div>
+        <div class="hicon">🎯</div>
+      </div>
+      <div class="sk-card-body">
+        <p class="hint" style="margin-top:0;">One brief per product: who to reach, which channels play which role by age band, what competitors are doing, and how to start and then optimize on Meta and DV360. Your own results always outrank every other source, and every line says what it rests on.</p>
+        <div class="btn-row" style="gap:8px;flex-wrap:wrap;align-items:center;"><select class="tbl-select" id="audBriefProduct" aria-label="Product" onchange="audBriefPick()"></select><button type="button" class="btn-primary" id="audBriefBuild" onclick="audBriefBuild()">Build the brief</button><button type="button" class="btn-ghost" id="audBriefPdf" style="display:none;" onclick="audBriefPdf()">Download PDF</button></div>
+        <div class="hint" id="audBriefNote" style="margin-top:6px;"></div>
+        <details style="margin-top:8px;"><summary class="flink" style="cursor:pointer;font-size:0.8125rem;">Media habits data you have (optional)</summary><div class="hint" style="margin:6px 0 4px;">Paste figures with their source, year and who was surveyed, for example how adults over 70 and under 70 split between print and digital. The brief uses them as written and never extends them.</div><textarea id="audBriefHabits" rows="5" style="width:100%;box-sizing:border-box;" placeholder="Source, year, base, then the figures"></textarea><div class="btn-row" style="margin-top:4px;"><button type="button" class="btn-ghost" onclick="audBriefSaveHabits(this)">Save media habits data</button></div></details>
+        <div id="audBriefOut" style="margin-top:12px;"></div>
+      </div>
+    </div>
+
     <div class="sk-card" id="mpLearningCard" style="margin-top:18px;">
       <div class="sk-card-head ink">
         <div class="htext"><div class="kicker" id="mpLearningKicker">Always on</div><h3>Agentic Training Inputs</h3></div>
@@ -10951,5 +10965,60 @@ window.vlCmpDownload=async function(draft){if(!draft||true){var pageOk=await vlC
   var b=await r.blob();var u=URL.createObjectURL(b);var a=document.createElement("a");a.href=u;a.download=(NAME.toLowerCase().replace(/[^a-z0-9]+/g,"-"))+"-comparison"+(draft?"-draft":"")+".html";document.body.appendChild(a);a.click();a.remove();setTimeout(function(){URL.revokeObjectURL(u)},4000);st(draft?"Draft preview downloaded (marked noindex).":"Downloaded.")}catch(e){st("Could not build the page.",true)}};
 })();</script>
 
+<script id="vl-audbrief">
+(function(){
+var PL=[],CUR="",BR=null;
+function esc(x){return String(x==null?"":x).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;")}
+function base(){return Ko+"/api/accounts/"+encodeURIComponent(state.companyId)}
+var EV={"history":"Your results","benchmark":"Benchmark","competitor read":"Competitor read","hypothesis":"Test (hypothesis)"};
+var EVS={"history":"background:#E3F1E7;color:#14532D;","benchmark":"background:#E3ECF8;color:#1E3A8A;","competitor read":"background:#FBEFD5;color:#7A4B00;","hypothesis":"background:#EEE;color:#444;"};
+function chip(k){return'<span style="display:inline-block;padding:1px 8px;border-radius:999px;font-size:0.6875rem;font-weight:700;white-space:nowrap;'+(EVS[k]||EVS.hypothesis)+'">'+esc(EV[k]||k)+"</span>"}
+function list(t,a){a=a||[];if(!a.length)return"";return'<div style="margin-top:8px;"><b style="font-size:0.8125rem;">'+esc(t)+"</b><ul style=\"margin:4px 0 0 18px;padding:0;\">"+a.map(function(x){return"<li style=\"margin:2px 0;\">"+esc(x)+"</li>"}).join("")+"</ul></div>"}
+function render(){
+  var out=document.getElementById("audBriefOut"),pdf=document.getElementById("audBriefPdf"),note=document.getElementById("audBriefNote");if(!out)return;
+  var p=PL.find(function(x){return x.id===CUR});
+  if(!BR||!BR.brief){if(pdf)pdf.style.display="none";out.innerHTML="";if(note&&p&&!(p.audienceModel&&p.audienceModel.status==="approved"))note.textContent="This product has no approved audience model yet. The brief will use your transactions, your history and your competitors only.";return}
+  var b=BR.brief;if(pdf)pdf.style.display="";
+  var h='<div style="padding:10px 12px;border-radius:10px;background:var(--soft,#F4F1EA);"><div style="font-weight:700;">'+esc(b.headline)+'</div><div style="margin-top:6px;"><b>Core audience.</b> '+esc(b.audience&&b.audience.core)+"</div>"+(b.audience&&b.audience.bridge?'<div style="margin-top:4px;"><b>Bridge audience.</b> '+esc(b.audience.bridge)+"</div>":"")+(b.audience&&b.audience.notes?'<div class="hint" style="margin:4px 0 0;">'+esc(b.audience.notes)+"</div>":"")+"</div>";
+  h+='<div class="hint" style="margin:8px 0;">Built '+esc(new Date(BR.generatedAt).toLocaleDateString())+" from: "+esc(BR.basis||"")+" Planning context only. Multi-channel plans still go to the CMO for approval.</div>";
+  (b.bands||[]).forEach(function(x){h+='<div style="margin-top:12px;"><b>Age band: '+esc(x.band)+'</b><div class="hint" style="margin:2px 0 4px;">'+esc(x.who)+'</div><div style="overflow-x:auto;"><table class="data-table" style="font-size:0.8125rem;"><thead><tr><th>Channel</th><th>Role</th><th>Rests on</th><th>Why</th></tr></thead><tbody>'+(x.channels||[]).map(function(c){return"<tr><td><b>"+esc(c.channel)+"</b></td><td>"+esc(c.role)+"</td><td>"+chip(c.evidence)+"</td><td>"+esc(c.why)+"</td></tr>"}).join("")+"</tbody></table></div></div>"});
+  if((b.competitorMoves||[]).length)h+='<div style="margin-top:12px;"><b>What competitors are doing</b><ul style="margin:4px 0 0 18px;padding:0;">'+b.competitorMoves.map(function(c){return"<li style=\"margin:3px 0;\"><b>"+esc(c.competitor)+".</b> "+esc(c.observation)+" "+esc(c.implication)+(c.confidence?' <span class="hint">('+esc(c.confidence)+" confidence)</span>":"")+"</li>"}).join("")+"</ul></div>";
+  h+='<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:12px;margin-top:14px;">';[["meta","Meta"],["dv360","DV360"]].forEach(function(k){var a=b[k[0]]||{};h+='<div style="padding:10px 12px;border:1px solid var(--line);border-radius:10px;"><b>'+k[1]+"</b>"+list("Audiences",a.audiences)+list("Creative",a.creative)+list("Budget and flighting",a.budgetAndFlighting)+list("Optimization, after the learning period",a.optimization)+"</div>"});h+="</div>";
+  h+=list("Test plan",b.testPlan)+list("Cautions",b.cautions)+list("Data that would sharpen this",b.dataNeeded);
+  out.innerHTML=h;
+}
+async function loadProducts(){
+  var sel=document.getElementById("audBriefProduct");if(!sel||!state.companyId||Xo!=="backend")return;
+  try{var r=await zo(base()+"/products");var j=r.ok?await r.json():{products:[]};PL=j.products||[]}catch(e){PL=[]}
+  if(!PL.length){sel.innerHTML='<option value="">No products yet</option>';document.getElementById("audBriefNote").textContent="Add a product on the Products page first.";return}
+  var keep=CUR&&PL.some(function(p){return p.id===CUR})?CUR:PL[0].id;sel.innerHTML=PL.map(function(p){return'<option value="'+esc(p.id)+'">'+esc(p.title)+"</option>"}).join("");sel.value=keep;CUR=keep;pickLoad();
+}
+async function pickLoad(){
+  BR=null;render();if(!CUR)return;
+  try{var r=await zo(base()+"/audience-brief?product="+encodeURIComponent(CUR));var j=r.ok?await r.json():null;if(j){BR=j.brief?j:null;var ta=document.getElementById("audBriefHabits");if(ta&&!ta.dataset.touched)ta.value=j.mediaHabitsText||""}}catch(e){}
+  document.getElementById("audBriefNote").textContent="";render();
+}
+window.audBriefPick=function(){CUR=document.getElementById("audBriefProduct").value;pickLoad()};
+window.audBriefBuild=async function(){
+  var btn=document.getElementById("audBriefBuild"),note=document.getElementById("audBriefNote");if(!CUR||btn.disabled)return;
+  var orig=btn.textContent;btn.disabled=true;var t0=Date.now();var tick=setInterval(function(){note.innerHTML='<span class="ci-spin" style="display:inline-block;width:12px;height:12px;border:2px solid #bbb;border-top-color:#2F0D4D;border-radius:50%;animation:ciSpin 0.8s linear infinite;vertical-align:-2px;margin-right:6px;"></span>Building the brief for this product. '+Math.round((Date.now()-t0)/1000)+" seconds. This can take up to two minutes."},500);btn.textContent="Building…";
+  try{var r=await zo(base()+"/audience-brief",{method:"POST",headers:{"Content-Type":"application/json"},timeoutMs:19e4,body:JSON.stringify({action:"generate",productId:CUR})});var j=await r.json().catch(function(){return{}});clearInterval(tick);if(!r.ok){note.textContent=j.error||"Could not build the brief.";btn.disabled=false;btn.textContent=orig;return}BR=j;note.textContent="";render()}catch(e){clearInterval(tick);note.textContent="Could not reach the backend, or it took too long. Try again."}
+  btn.disabled=false;btn.textContent="Rebuild the brief";
+};
+window.audBriefPdf=async function(){
+  var btn=document.getElementById("audBriefPdf"),o=btn.textContent;btn.disabled=true;btn.textContent="Preparing…";
+  try{var r=await zo(base()+"/audience-brief",{method:"POST",headers:{"Content-Type":"application/json"},timeoutMs:12e4,body:JSON.stringify({action:"pdf",productId:CUR})});if(!r.ok){var j=await r.json().catch(function(){return{}});alert(j.error||"Could not prepare the PDF.")}else{var bl=await r.blob(),u=URL.createObjectURL(bl),a=document.createElement("a");a.href=u;a.download="audience-brief.pdf";document.body.appendChild(a);a.click();a.remove();setTimeout(function(){URL.revokeObjectURL(u)},4000)}}catch(e){alert("Could not prepare the PDF. Try again.")}
+  btn.disabled=false;btn.textContent=o;
+};
+window.audBriefSaveHabits=async function(btn){
+  var ta=document.getElementById("audBriefHabits"),o=btn.textContent;btn.disabled=true;btn.textContent="Saving…";
+  try{var r=await zo(base()+"/audience-brief",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({action:"habits",text:ta.value})});btn.textContent=r.ok?"Saved. Rebuild the brief to use it.":"Could not save"}catch(e){btn.textContent="Could not save"}
+  btn.disabled=false;setTimeout(function(){btn.textContent=o},3500);
+};
+function init(){var st=document.getElementById("step-mediaplan");if(!st)return;var ta=document.getElementById("audBriefHabits");if(ta)ta.addEventListener("input",function(){ta.dataset.touched="1"});
+  var was=false;new MutationObserver(function(){var on=st.classList.contains("active");if(on&&!was)loadProducts();was=on}).observe(st,{attributes:true,attributeFilter:["class"]});if(st.classList.contains("active")){was=true;loadProducts()}}
+if(document.readyState==="loading")document.addEventListener("DOMContentLoaded",init);else init();
+})();
+</script>
 </body>
 </html>

@@ -35311,10 +35311,20 @@ function productTxnStats(accountId){
   groups.forEach(gr => { try { gr.ageNote = productAgeInsight(by[gr.group], gr.focus); } catch (e){ gr.ageNote = ''; } });
   return { hasData: true, from: mn(first), to: mn(last), groups };
 }
+
+// 2026-12-31 — compact text of an APPROVED audience model, for prompts. Draft models are never used.
+function audModelText(am, per){
+  if (!am || am.status !== 'approved') return '';
+  const want = ['age', 'gender', 'income', 'netWorth', 'homeowner', 'children', 'region', 'niches', 'brandCategories', 'topBrands'];
+  const lines = [];
+  want.forEach(k => { const sec = (am.sections || []).find(x => x.key === k); if (!sec) return; const items = sec.items.filter(i => i.model != null).slice().sort((a, b) => b.model - a.model).slice(0, per || 5);
+    if (items.length) lines.push(sec.title + ': ' + items.map(i => i.label + ' ' + i.model + '%' + (i.pastGuests != null ? ' (past guests ' + i.pastGuests + '%' : ' (') + (i.general != null ? (i.pastGuests != null ? ', ' : '') + 'general ' + i.general + '%' : '') + (i.indexModel ? ', index ' + i.indexModel : '') + ')').join('; ')); });
+  return lines.join('\n');
+}
 function productsPromptBlock(accountId){
   const list = listAccountProducts(accountId);
   if (!list.length) return '';
-  return 'Product lines (each is targeted separately; use the matching one when writing or planning):\n' + list.slice(0, 12).map(p => `- ${p.title}${p.avgPrice ? ` (average price ${String(p.avgPrice).slice(0, 40)})` : ''}: ${String(p.description || '').slice(0, 300)}${p.demographicText ? ` Who buys: ${String(p.demographicText).slice(0, 300)}` : ''}${p.personaText ? ` Persona: ${String(p.personaText).slice(0, 300)}` : ''}${(p.focus || []).length ? ` Creative focus groups (revenue per guest per trip day, trailing 24 months): ${p.focus.slice(0, 8).map(f => `${f.name}${f.perGuestDay ? ' $' + f.perGuestDay : ''}${f.avgAge ? ', average age ' + f.avgAge : ''}`).join('; ')}.` : ''}`).join('\n');
+  return 'Product lines (each is targeted separately; use the matching one when writing or planning):\n' + list.slice(0, 12).map(p => `- ${p.title}${p.avgPrice ? ` (average price ${String(p.avgPrice).slice(0, 40)})` : ''}: ${String(p.description || '').slice(0, 300)}${p.demographicText ? ` Who buys: ${String(p.demographicText).slice(0, 300)}` : ''}${p.personaText ? ` Persona: ${String(p.personaText).slice(0, 300)}` : ''}${p.audienceModel && p.audienceModel.status === 'approved' ? ` Modeled look-alike audience from a vendor model report (approximate, read from charts; these are NOT this brand's guests): ${audModelText(p.audienceModel, 3).replace(/\n/g, ' | ').slice(0, 700)}.` : ''}${(p.focus || []).length ? ` Creative focus groups (revenue per guest per trip day, trailing 24 months): ${p.focus.slice(0, 8).map(f => `${f.name}${f.perGuestDay ? ' $' + f.perGuestDay : ''}${f.avgAge ? ', average age ' + f.avgAge : ''}`).join('; ')}.` : ''}`).join('\n');
 }
 const WEBSITE_KEEP_RUNS = 3;
 const WEBSITE_RUN_DAYS = 30;
@@ -36051,6 +36061,102 @@ async function buildCompetitorGaps(accountId){
   db.prepare('DELETE FROM competitor_gaps WHERE accountId = ?').run(accountId);
   db.prepare('INSERT INTO competitor_gaps (accountId, gapsjson, genat, basis) VALUES (?,?,?,?)').run(accountId, JSON.stringify(out), new Date().toISOString(), basis);
   return { gaps: out, generatedAt: new Date().toISOString(), basis };
+}
+
+// 2026-12-31 — Audience brief for the media team: who to reach, which channels play which role by age band, what competitors are doing, and how to start and optimize on Meta and DV360. History always outranks everything else; every line carries its evidence tag.
+ensureColumn('accounts', 'mediaHabitsText', 'TEXT');
+db.exec(`CREATE TABLE IF NOT EXISTS account_audience_briefs (accountId TEXT NOT NULL, productId TEXT NOT NULL, briefjson TEXT, genat TEXT, basis TEXT, PRIMARY KEY (accountId, productId))`);
+async function buildAudienceBrief(accountId, productId){
+  const account = db.prepare('SELECT * FROM accounts WHERE accountId = ?').get(accountId) || {};
+  const co = String(account.company || 'the client').replace(/\s*\((?:live|test|demo|sandbox)\)/gi, '');
+  const prod = listAccountProducts(accountId).find(p => p.id === productId);
+  if (!prod) throw new Error('Save the product first.');
+  const norm = v => String(v || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+  let stat = null; try { const st = productTxnStats(accountId); const nt = norm(prod.title), bc = norm(prod.productCode); stat = (bc ? (st.groups || []).find(g => norm(g.group) === bc) : null) || (st.groups || []).find(g => { const ng = norm(g.group); return nt && (ng === nt || nt.indexOf(ng) >= 0 || ng.indexOf(nt) >= 0); }) || null; } catch (e){}
+  const am = prod.audienceModel && prod.audienceModel.status === 'approved' ? prod.audienceModel : null;
+  const modelTxt = audModelText(am, 6);
+  const own = stat ? [`Guests (trailing 24 months): ${stat.guests}`, stat.avgAge ? `Average age ${stat.avgAge}, median ${stat.medianAge}` : '', stat.ageNote ? 'Trip length and age: ' + stat.ageNote : '', stat.leadDays ? `Days booked before sailing: average ${stat.leadDays.avg}, middle guest ${stat.leadDays.median}, ${stat.leadDays.n} guests` : '', stat.avgPerGuestDay ? `Revenue per guest per trip day $${stat.avgPerGuestDay}` : '', (stat.focus || []).length ? 'Destinations: ' + stat.focus.slice(0, 6).map(f => f.name + (f.avgAge ? ' avg age ' + f.avgAge : '') + (f.perGuestDay ? ' $' + f.perGuestDay + '/guest/day' : '')).join('; ') : ''].filter(Boolean).join('\n') : '(no transaction statistics matched this product)';
+  let history = ''; try { const h = buildAccountBudgetAndPerformanceContextForPrompt(accountId, { startDate: new Date().toISOString() }); history = h && h.promptBlock ? String(h.promptBlock).slice(0, 6000) : ''; } catch (e){}
+  const names = db.prepare('SELECT competitorName FROM competitor_profiles WHERE accountId = ?').all(accountId).map(r => aliasVal(r, 'competitorName')).filter(Boolean);
+  const comps = names.slice(0, 6).map(n => { const row = ciReadRow(accountId, n); if (!row) return null; const mm = row.profile && row.profile.mediaMixEstimate; let pr = ''; try { pr = priceSynopsis(accountId, n) || ''; } catch (e){}
+    return `- ${row.competitorName}: ` + (mm && mm.summary ? `media mix estimate (${mm.confidence} confidence, an inference): ${String(mm.summary).slice(0, 400)}. ` : 'no media mix estimate. ') + (row.battleBrief ? 'Battle brief: ' + JSON.stringify(row.battleBrief).slice(0, 900) + '. ' : 'no battle brief yet. ') + (pr ? 'Price: ' + String(pr).slice(0, 300) : ''); }).filter(Boolean).join('\n');
+  const bp = Object.keys(CHANNEL_BEST_PRACTICES).map(k => { const b = (CHANNEL_BEST_PRACTICES[k].benchmarks || [])[0]; return `- ${k}${b ? `: ${b.metric} ${b.range} (tier ${b.tier}, ${String(b.source).slice(0, 60)}, ${b.asOf})` : ''}`; }).join('\n').slice(0, 4500);
+  const habits = String(account.mediaHabitsText || aliasVal(account, 'mediaHabitsText') || '').trim();
+  const prompt = `You are a senior media strategist writing an audience brief for the media team of ${co} (${account.industry || 'industry not stated'}) for ONE product: "${prod.title}". The team will use it to start Meta and DV360 activation and then optimize. Use ONLY the material below. Never invent a number, a channel result or a fact about the audience.
+
+EVIDENCE TAGS. Every recommendation carries exactly one tag, chosen by what supports it:
+- "history": this account's own results in the OWN HISTORY block. History outranks every other tag. If history and anything else disagree, follow history and say so.
+- "benchmark": a sourced industry benchmark below.
+- "competitor read": a competitor's observed or estimated behavior (an inference, say so).
+- "hypothesis": a reasonable idea from the audience profile or media habits that this account has not yet tested. Label it a test, not a rule.
+
+PRODUCT AUDIENCE, FROM THE CLIENT'S OWN TRANSACTIONS:
+${own}
+
+PRODUCT DEMOGRAPHIC PROFILE (written by the client):
+${String(prod.demographicText || '(none)').slice(0, 1200)}
+
+MODELED LOOK-ALIKE AUDIENCE (a vendor model report, approximate because it was read from charts; these are NOT the client's guests. Compare "past guests" against "model" and "general" in each line):
+${modelTxt || '(no approved audience model on file for this product)'}
+
+MEDIA HABITS DATA SUPPLIED BY THE TEAM (use as stated, with its source; do not extend it):
+${habits || '(none supplied. Do not state how any age group uses digital versus print. If a channel idea depends on that, tag it "hypothesis" and list the missing data under dataNeeded.)'}
+
+OWN HISTORY (this account's media results and budgets):
+${history || '(no history block available to this user or none on file. Tag nothing "history".)'}
+
+COMPETITORS:
+${comps || '(no competitors named)'}
+
+SOURCED CHANNEL BENCHMARKS (travel and cruise relevant lines first; some are GAP, meaning no defensible benchmark exists):
+${bp}
+
+RULES
+- Age bands: use the bands in the material. If the media habits data splits at 70, split there too. Say which band is the core and which is the bridge.
+- bands[].channels: 3 to 6 channels per band, each with role (for example "prospecting", "remarketing", "reach", "capture demand"), a one-sentence why, and its evidence tag. Use channel names from the benchmark list where possible. Internal Email is not paid media: never put it in a paid role. Multi-channel plans need CMO approval: say so in cautions.
+- competitorMoves: only competitors above. Say where they are heavy or absent in channels, with the confidence from the material.
+- activation: for meta and for dv360, give audiences (what to build and test, using first-party lists and the profile), creative (what to say to which band, tied to the profile and the destinations), budgetAndFlighting (how to split test cells and when; use the days-booked-before-sailing figure to time flights) and optimization (what to read after the learning period and what to change; optimize toward bookings or the highest-intent lead action, not cost per lead alone, when history shows a gap). Do not state a platform feature or rule you are not sure of; say "check in the platform" instead. Do not name a data vendor.
+- Be specific and short. Each item at most 28 words. No emoji. No markdown, never asterisks.
+
+${VL_VOICE()}
+
+Submit via the audience_brief tool.`;
+  const arr = { type: 'array', items: { type: 'string' } };
+  const act = { type: 'object', properties: { audiences: arr, creative: arr, budgetAndFlighting: arr, optimization: arr }, required: ['audiences', 'creative', 'budgetAndFlighting', 'optimization'] };
+  const out0 = await callClaudeForJSON({ model: ANTHROPIC_STANDARD_MODEL, maxTokens: 4500, content: prompt, toolName: 'audience_brief', toolDescription: 'Submit the audience brief.', timeoutMs: 170000,
+    schema: { type: 'object', properties: {
+      headline: { type: 'string' },
+      audience: { type: 'object', properties: { core: { type: 'string' }, bridge: { type: 'string' }, notes: { type: 'string' } }, required: ['core'] },
+      bands: { type: 'array', items: { type: 'object', properties: { band: { type: 'string' }, who: { type: 'string' }, channels: { type: 'array', items: { type: 'object', properties: { channel: { type: 'string' }, role: { type: 'string' }, why: { type: 'string' }, evidence: { type: 'string', enum: ['history', 'benchmark', 'competitor read', 'hypothesis'] } }, required: ['channel', 'role', 'why', 'evidence'] } } }, required: ['band', 'who', 'channels'] } },
+      competitorMoves: { type: 'array', items: { type: 'object', properties: { competitor: { type: 'string' }, observation: { type: 'string' }, implication: { type: 'string' }, confidence: { type: 'string' } }, required: ['competitor', 'observation', 'implication'] } },
+      meta: act, dv360: act, testPlan: arr, cautions: arr, dataNeeded: arr },
+      required: ['headline', 'audience', 'bands', 'meta', 'dv360', 'cautions'] } });
+  const clr = t => String(t == null ? '' : t).replace(/\*\*/g, '').replace(/\s*\((?:live|test|demo|sandbox)\)/gi, '').trim();
+  const ca = a => (Array.isArray(a) ? a : []).map(clr).filter(Boolean).slice(0, 8);
+  const cact = a => ({ audiences: ca(a && a.audiences), creative: ca(a && a.creative), budgetAndFlighting: ca(a && a.budgetAndFlighting), optimization: ca(a && a.optimization) });
+  const out = { headline: clr(out0.headline), audience: { core: clr(out0.audience && out0.audience.core), bridge: clr(out0.audience && out0.audience.bridge), notes: clr(out0.audience && out0.audience.notes) },
+    bands: (out0.bands || []).slice(0, 5).map(b => ({ band: clr(b.band), who: clr(b.who), channels: (b.channels || []).slice(0, 7).map(c => ({ channel: clr(c.channel), role: clr(c.role), why: clr(c.why), evidence: ['history', 'benchmark', 'competitor read', 'hypothesis'].includes(c.evidence) ? c.evidence : 'hypothesis' })) })),
+    competitorMoves: (out0.competitorMoves || []).slice(0, 6).map(c => ({ competitor: clr(c.competitor), observation: clr(c.observation), implication: clr(c.implication), confidence: clr(c.confidence) })),
+    meta: cact(out0.meta), dv360: cact(out0.dv360), testPlan: ca(out0.testPlan), cautions: ca(out0.cautions), dataNeeded: ca(out0.dataNeeded) };
+  const basis = [am ? 'approved audience model' : 'no approved audience model', stat ? 'transaction statistics' : 'no matching transaction statistics', history ? 'account history' : 'no account history', names.length + ' competitor' + (names.length === 1 ? '' : 's'), habits ? 'team media-habits data' : 'no media-habits data'].join('; ') + '.';
+  const now = new Date().toISOString();
+  db.prepare('DELETE FROM account_audience_briefs WHERE accountId = ? AND productId = ?').run(accountId, productId);
+  db.prepare('INSERT INTO account_audience_briefs (accountId, productId, briefjson, genat, basis) VALUES (?,?,?,?,?)').run(accountId, productId, JSON.stringify(out), now, basis);
+  return { brief: out, generatedAt: now, basis, productId, productTitle: prod.title };
+}
+function audienceBriefDoc(account, bk, title){
+  const co = String(account.company || 'the client').replace(/\s*\((?:live|test|demo|sandbox)\)/gi, '');
+  const b = (arr) => (arr || []).map(t => { t = String(t || '').trim(); const m = /^(.{8,70}?[:.])\s+(\S[\s\S]*)$/.exec(t); return m ? { lead: m[1], text: m[2] } : { lead: '', text: t }; });
+  const sections = [];
+  (bk.bands || []).forEach(x => sections.push({ heading: 'Age band: ' + x.band, bullets: [{ lead: 'Who.', text: x.who }].concat((x.channels || []).map(c => ({ lead: c.channel + ' (' + c.role + '; ' + c.evidence + ').', text: c.why }))) }));
+  if ((bk.competitorMoves || []).length) sections.push({ heading: 'What competitors are doing', bullets: bk.competitorMoves.map(c => ({ lead: c.competitor + '.', text: c.observation + ' ' + c.implication + (c.confidence ? ' (' + c.confidence + ' confidence)' : '') })) });
+  [['meta', 'Meta'], ['dv360', 'DV360']].forEach(([k, label]) => { const a = bk[k] || {};
+    sections.push({ heading: label + ': start', bullets: b(a.audiences).map(x => ({ lead: x.lead || 'Audience.', text: x.text })).concat(b(a.creative).map(x => ({ lead: x.lead || 'Creative.', text: x.text }))).concat(b(a.budgetAndFlighting).map(x => ({ lead: x.lead || 'Budget and flighting.', text: x.text }))) });
+    sections.push({ heading: label + ': optimize', bullets: b(a.optimization) }); });
+  if ((bk.testPlan || []).length) sections.push({ heading: 'Test plan', bullets: b(bk.testPlan) });
+  if ((bk.dataNeeded || []).length) sections.push({ heading: 'Data that would sharpen this', bullets: b(bk.dataNeeded) });
+  return { title: title, subtitle: 'Prepared for the media team of ' + co + (account.industry ? ' in ' + account.industry : ''), executiveSummary: [{ lead: 'The headline.', text: bk.headline || '' }, { lead: 'Core audience.', text: (bk.audience && bk.audience.core) || '' }].concat(bk.audience && bk.audience.bridge ? [{ lead: 'Bridge audience.', text: bk.audience.bridge }] : []),
+    sections, implications: b(bk.cautions), bottomLine: bk.headline || '', sources: [] };
 }
 
 function ciKey(name){ return String(name || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim(); }
@@ -38299,7 +38405,7 @@ async function handleRequestInner(req, res) {
         dbReachable, dbMs, ...(dbError ? { dbError } : {}),
         queues: { claude: aiQueues.anthropic.snapshot(), openai: aiQueues.openai.snapshot(), xai: aiQueues.xai.snapshot(), gemini: aiQueues.gemini.snapshot(), voice: voiceQueue.snapshot() },
         dbHost: (() => { try { return process.env.DATABASE_URL ? new URL(process.env.DATABASE_URL).hostname : null; } catch (e){ return 'unparseable DATABASE_URL'; } })(),
-        buildStamp: '2026-12-31-lead-days-1', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
+        buildStamp: '2026-12-31-audience-brief-1', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
         interviewWeeklyCap: INTERVIEW_WEEKLY_CAP,
         xaiPrModel: (process.env.XAI_PR_MODEL || '').trim() || null,
         // 2026-09-27 — which vendor integrations this running instance has
@@ -57405,6 +57511,38 @@ Submit the rewritten copy with the submit_copy tool.`;
         return sendJson(res, 200, r);
       }
       return sendJson(res, 404, { error: 'not found' });
+    }
+    // GET  /api/accounts/:id/audience-brief?product=<id>   — the saved brief for one product
+    // POST /api/accounts/:id/audience-brief { action: 'generate'|'pdf'|'habits', productId, text }
+    if (parts[0] === 'api' && parts[1] === 'accounts' && parts[3] === 'audience-brief' && parts.length === 4){
+      const accountId = decodeURIComponent(parts[2]);
+      if (!requireAccount(req, res, accountId)) return;
+      const rdb = pid => { const r = db.prepare('SELECT briefjson, genat, basis FROM account_audience_briefs WHERE accountId = ? AND productId = ?').get(accountId, pid); let g = null; try { g = r ? JSON.parse(aliasVal(r, 'briefjson')) : null; } catch (e){} return { brief: g, generatedAt: r ? aliasVal(r, 'genat') : null, basis: r ? aliasVal(r, 'basis') : null, productId: pid }; };
+      if (req.method === 'GET'){
+        const pid = String(new URL(req.url, 'http://x').searchParams.get('product') || '').trim();
+        const acc = db.prepare('SELECT * FROM accounts WHERE accountId = ?').get(accountId) || {};
+        return sendJson(res, 200, Object.assign(pid ? rdb(pid) : {}, { mediaHabitsText: String(aliasVal(acc, 'mediaHabitsText') || '') }));
+      }
+      if (req.method === 'POST'){
+        const b = await readBody(req); const pid = String(b.productId || '').trim();
+        if (b.action === 'habits'){ db.prepare('UPDATE accounts SET mediaHabitsText = ? WHERE accountId = ?').run(String(b.text || '').slice(0, 8000), accountId); return sendJson(res, 200, { ok: true }); }
+        if (!pid) return sendJson(res, 400, { error: 'productId is required' });
+        if (b.action === 'generate'){ try { return sendJson(res, 200, await buildAudienceBrief(accountId, pid)); } catch (e){ return sendJson(res, 400, { error: String(e && e.message || e).slice(0, 240) }); } }
+        if (b.action === 'pdf'){
+          const account = db.prepare('SELECT * FROM accounts WHERE accountId = ?').get(accountId);
+          const sv = rdb(pid); if (!sv.brief) return sendJson(res, 400, { error: 'Build the audience brief first.' });
+          if (!VLDOCS || !VLDOCS.available()) return sendJson(res, 500, { error: 'The document layout is not available on the server right now.' });
+          const prod = listAccountProducts(accountId).find(p => p.id === pid) || {}; const ttl = 'Audience brief: ' + (prod.title || 'product');
+          const doc = audienceBriefDoc(account, sv.brief, ttl); const h = docHash({ v: 1, g: sv.brief, c: account.company, p: pid });
+          const hit = docFind(accountId, 'audience_brief', pid, h); const slug = ciKey(prod.title || 'product').replace(/\s+/g, '-') || 'product';
+          if (hit && hit.buf.length) return docSendPdf(res, hit.buf, `audience-brief-${slug}.pdf`, { 'X-VL-Saved': 'reused' });
+          let pdf; try { pdf = await VLDOCS.renderPdf(doc, { eyebrow: 'Audience brief', runningTitle: ttl, updated: sv.generatedAt && !isNaN(new Date(sv.generatedAt)) ? new Date(sv.generatedAt).toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' }) : '', client: account.company || '', notices: CI_DOC_NOTICES() }); } catch (e){ return sendJson(res, 500, { error: 'Could not build the PDF: ' + String(e && e.message || e).slice(0, 120) }); }
+          docSave(accountId, 'audience_brief', pid, ttl, `audience-brief-${slug}.pdf`, pdf, h);
+          res.writeHead(200, { 'Content-Type': 'application/pdf', 'Content-Disposition': `attachment; filename="audience-brief-${slug}.pdf"` });
+          return res.end(pdf);
+        }
+        return sendJson(res, 400, { error: 'unknown action' });
+      }
     }
     // GET  /api/accounts/:id/competitor-gaps       — the saved across-all-competitors read
     // POST /api/accounts/:id/competitor-gaps       — build (or rebuild) it from the saved briefs, prices and events
