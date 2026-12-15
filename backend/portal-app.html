@@ -10561,6 +10561,8 @@ function issueNotes(pts,run){var n=[];var note=String((run&&run.note)||"");
   else if(/timeout|abort|took too long/i.test(note))why+=" The site took too long to answer. Try again later.";
   else why+=" Add prices by hand, or paste a page that lists fares under Price pages.";n.push(why)}
  if(run&&run.status==="degraded")n.push("Only part of the earlier prices were found this time, so the earlier prices were kept. The site layout may have changed; please check the prices against the site.");
+ if(/AI-assisted read: [1-9]/.test(note))n.push("These prices were read from the page text by an AI-assisted step. They are starting fares per itinerary, not dated departures, so treat them as a direction and check them against the site.");
+ if(/AI-assisted read is not available|AI-assisted read could not run/.test(note))n.push("The AI-assisted price read could not run, so there is nothing to read automatically here. Add prices by hand or paste price pages.");
  var m=/(\d+) non-USD prices skipped/.exec(note);if(m)n.push(m[1]+" prices in other currencies were skipped. The comparison is in US dollars only.");
  if(pts&&pts.length){var nl=pts.filter(function(x){return !x.lengthDays}).length,nr=pts.filter(function(x){return !x.region}).length,un=pts.filter(function(x){return x.verified!=="Y"}).length,pu=pts.filter(function(x){return x.promoFlag==="unknown"}).length;
   if(nl)n.push(nl+" of "+pts.length+" prices have no trip length, so they cannot be shown per day or compared.");

@@ -35577,6 +35577,40 @@ function priceCheckMessage(r, conf){
   const when = r.capturedAt ? new Date(r.capturedAt).toLocaleDateString('en-US') : 'an earlier date';
   return `Automated from the website on ${when}. Please check it against the page and enter the value you see.`;
 }
+// AI-assisted itinerary price read (2026-12-30): for sites that show "from" fares as page text, not structured data. A search-capable assistant lists what the competitor's own pages state; every row is checked before it is kept.
+async function aiItineraryPrices(accountId, competitorName, siteUrl){
+  const provs = aicProviders(); if (!provs.length) return { rows: [], note: 'AI-assisted read is not available: no search-capable assistant is set up on the server.' };
+  let host = ''; try { host = new URL(/^https?:/i.test(siteUrl) ? siteUrl : 'https://' + siteUrl).hostname.replace(/^www\./i, ''); } catch (e){}
+  if (!host) return { rows: [], note: 'AI-assisted read needs the competitor\'s website address.' };
+  const prov = provs.find(p => p.key === 'perplexity') || provs[0];
+  const today = new Date().toISOString().slice(0, 10);
+  const prompt = `Today is ${today}. Using ONLY pages on the website ${host} (the website of the cruise / expedition company "${competitorName}"), list the itineraries for which the page states a "starting from" or advertised price per person in US dollars.
+
+For each itinerary return: itinerary (its name on the page), region (the destination, for example Antarctica, Galapagos, Alaska), lengthDays (number of days or nights as a number, or null; say which in lengthUnit "days" or "nights"), fromPrice (number, USD per person), listPrice (number, only if the page also shows a higher struck-through or "was" price, else null), flights ("included", "excluded" or "unknown"), url (the exact page on ${host}), quote (the exact words from the page that state the price, copied verbatim, including the price).
+
+Rules: only prices the page states; never estimate, convert or infer; skip any price not in US dollars; skip anything you cannot support with a verbatim quote; no reseller or review sites. Return JSON only: {"items":[{"itinerary":"","region":"","lengthDays":null,"lengthUnit":"days","fromPrice":0,"listPrice":null,"flights":"unknown","url":"","quote":""}]}`;
+  let ans; try { ans = await aicAsk(prov.key, prompt); } catch (e){ return { rows: [], note: 'AI-assisted read could not run (' + String(e && e.message || e).slice(0, 90) + ').' }; }
+  const parsed = parseJsonBlock((ans && ans.text) || ''); const items = parsed && Array.isArray(parsed.items) ? parsed.items : [];
+  const rows = []; const seen = new Set(); let dropped = 0;
+  const hostOk = u => { try { const h = new URL(u).hostname.replace(/^www\./i, ''); return h === host || h.endsWith('.' + host); } catch (e){ return false; } };
+  for (const it of items.slice(0, 60)){
+    const url = repSafeUrl(it.url); const quote = String(it.quote || ''); const price = Number(it.fromPrice);
+    const digits = n => String(Math.round(n));
+    const q = quote.replace(/[,\s]/g, '');
+    if (!url || !hostOk(url) || !(price > 100 && price < 500000) || !quote || !q.includes(digits(price)) || !(/\$|usd|us\$/i.test(quote))){ dropped++; continue; }
+    let list = Number(it.listPrice); if (!(list > price) || !q.includes(digits(list))) list = null;
+    let len = Number(it.lengthDays); if (!(len >= 1 && len <= 400)) len = null; else if (/night/i.test(String(it.lengthUnit || ''))) len = len + 1;
+    const name = String(it.itinerary || '').trim().slice(0, 160); if (!name) { dropped++; continue; }
+    const k = name.toLowerCase() + '|' + price; if (seen.has(k)) continue; seen.add(k);
+    const fl = String(it.flights || 'unknown').toLowerCase();
+    const region = priceRegionFrom(String(it.region || '') + ' ' + name) || String(it.region || '').trim().slice(0, 60) || 'Other';
+    rows.push({ region, itinerary: name, departureDate: null, lengthDays: len ? Math.round(len) : null, pricePerPerson: Math.round(price), listPrice: list ? Math.round(list) : null,
+      promoFlag: list ? 'yes' : 'unknown', promoText: list ? `Advertised savings of ${Math.round(100 * (1 - price / list))}% against the list price` : '', promoCodes: '', scarcity: '',
+      _url: url, _basis: 'Starting from, per person, as stated on the page' + (fl === 'excluded' ? ' (flights excluded)' : fl === 'included' ? ' (flights included)' : '') + '; AI-assisted read' });
+  }
+  const note = `AI-assisted read: ${rows.length} itinerary price${rows.length === 1 ? '' : 's'} stated on ${host}` + (dropped ? `; ${dropped} left out because the page wording did not support them` : '') + '. These are "starting from" fares per itinerary, not dated departures.';
+  return { rows, note };
+}
 async function capturePricesFor(accountId, competitorName){
   const key = ciKey(competitorName); const now = new Date().toISOString(); const runId = generateId('PRN');
   const profile = priceIndustryFor(accountId); const plan = priceSourcesFor(accountId, competitorName);
@@ -35594,6 +35628,10 @@ async function capturePricesFor(accountId, competitorName){
       got.forEach(r => { r._url = url; }); rows = rows.concat(got); used.push(url);
     } catch (e){ notes.push(String(url).replace(/^https?:\/\//, '').slice(0, 60) + ': ' + String(e.message).slice(0, 140)); }
   }
+  if (!rows.length && plan.adapter === 'generic'){
+    const siteU = (plan.urls && plan.urls[0]) || '';
+    try { const ai = await aiItineraryPrices(accountId, competitorName, siteU); if (ai.rows.length){ rows = ai.rows; used.push(siteU); } notes.push(ai.note); } catch (e){ notes.push('AI-assisted read failed: ' + String(e && e.message || e).slice(0, 90)); }
+  }
   if (!rows.length){ logRun('needs_manual', 0, notes.join(' | ')); return { competitor: competitorName, status: 'needs_manual', rows: 0, error: notes.join(' | ') || 'No prices found.' }; }
   // Layout guard: if a source that gave many prices before now gives under a third of that, keep the earlier prices and flag it instead of replacing them.
   try {
@@ -35604,7 +35642,7 @@ async function capturePricesFor(accountId, competitorName){
   db.prepare("DELETE FROM competitor_price_points WHERE accountId = ? AND competitorKey = ? AND origin = 'auto' AND COALESCE(verified, 'N') <> 'Y' AND capturedAt < ?").run(accountId, key, now);
   const basis = (plan.built && plan.built.basis) || profile.basis; const level = (plan.built && plan.built.priceLevel) || 'itinerary';
   const ins = db.prepare('INSERT INTO competitor_price_points (id, accountId, competitorKey, competitorName, captureId, capturedAt, origin, sourceUrl, region, itinerary, departureDate, departureMonth, lengthDays, pricePerPerson, listPrice, cabinBasis, promoFlag, promoText, promoCodes, scarcity, priceLevel, autoPrice, verified, updatedAt) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)');
-  rows.forEach(r => ins.run(generateId('PPT'), accountId, key, competitorName, runId, now, 'auto', r._url || used[0], r.region, r.itinerary, r.departureDate, r.departureDate ? r.departureDate.slice(0, 7) : null, r.lengthDays, r.pricePerPerson, r.listPrice, basis, r.promoFlag, r.promoText, r.promoCodes, r.scarcity, level, r.pricePerPerson, 'N', now));
+  rows.forEach(r => ins.run(generateId('PPT'), accountId, key, competitorName, runId, now, 'auto', r._url || used[0], r.region, r.itinerary, r.departureDate, r.departureDate ? r.departureDate.slice(0, 7) : null, r.lengthDays, r.pricePerPerson, r.listPrice, r._basis || basis, r.promoFlag, r.promoText, r.promoCodes, r.scarcity, r._basis ? 'itinerary' : level, r.pricePerPerson, 'N', now));
   logRun('ok', rows.length, notes.join(' | '));
   return { competitor: competitorName, status: 'ok', rows: rows.length, source: plan.origin, industry: profile.key, note: notes.join(' | ') };
 }
@@ -38218,7 +38256,7 @@ async function handleRequestInner(req, res) {
         dbReachable, dbMs, ...(dbError ? { dbError } : {}),
         queues: { claude: aiQueues.anthropic.snapshot(), openai: aiQueues.openai.snapshot(), xai: aiQueues.xai.snapshot(), gemini: aiQueues.gemini.snapshot(), voice: voiceQueue.snapshot() },
         dbHost: (() => { try { return process.env.DATABASE_URL ? new URL(process.env.DATABASE_URL).hostname : null; } catch (e){ return 'unparseable DATABASE_URL'; } })(),
-        buildStamp: '2026-12-30-comp-swot', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
+        buildStamp: '2026-12-30-ai-prices', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
         interviewWeeklyCap: INTERVIEW_WEEKLY_CAP,
         xaiPrModel: (process.env.XAI_PR_MODEL || '').trim() || null,
         // 2026-09-27 — which vendor integrations this running instance has
