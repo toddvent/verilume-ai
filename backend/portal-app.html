@@ -5355,7 +5355,7 @@ input[id^="ttbTaxIn-"]:focus{outline:none;border-color:var(--cx);box-shadow:0 0 
     
     <div class="sk-card" id="mrfCard" style="margin-top:18px;">
       <div class="sk-card-head cx">
-        <div class="htext"><h3>Model Readout Findings</h3><div class="kicker">Audience/segmentation model readouts (e.g. Epsilon Discover Model) — extracted, scored, human-scoped</div></div>
+        <div class="htext"><h3>Model Readout Findings</h3><div class="kicker">Audience/segmentation model readouts (from your data or media partner) — extracted, scored, human-scoped</div></div>
         <div class="hicon">📊</div>
       </div>
       <div class="sk-card-body">
@@ -10459,7 +10459,7 @@ function prodAudTop(am,key,n){var sec=((am&&am.sections)||[]).find(function(x){r
 function prodAudHtml(p){
   var am=p.audienceModel,id=p.id,B='margin-top:14px;padding:12px;border:1px solid var(--line);border-radius:10px;';
   var head='<div style="'+B+'"><div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;align-items:baseline;"><b style="font-size:0.9rem;">Modeled audience</b><span class="hint" style="margin:0;">From a vendor model report. These are look-alikes, not your own guests.</span></div>';
-  if(!am)return head+'<div class="hint" style="margin:6px 0;">Add an audience model report (PDF), for example an Epsilon Discover Model summary. The assistant reads its charts and you check the result before it is used.</div><label class="flink" style="cursor:pointer;font-size:0.8125rem;">Add the report (PDF) →<input type="file" accept="application/pdf" style="display:none;" onchange="prodAudUpload(\''+id+'\',this)"></label> <span class="hint" id="prodAudNote_'+id+'"></span></div>';
+  if(!am)return head+'<div class="hint" style="margin:6px 0;">Add an audience model report (PDF) from your data or media partner. The assistant reads its charts and you check the result before it is used.</div><label class="flink" style="cursor:pointer;font-size:0.8125rem;">Add the report (PDF) →<input type="file" accept="application/pdf" style="display:none;" onchange="prodAudUpload(\''+id+'\',this)"></label> <span class="hint" id="prodAudNote_'+id+'"></span></div>';
   var draft=am.status!=="approved",m=am.meta||{};
   var h=head+'<div style="margin:8px 0;display:flex;gap:8px;flex-wrap:wrap;align-items:center;"><input type="text" id="prodAudLbl_'+id+'" value="'+igX(am.label||"")+'" maxlength="120" style="min-width:260px;flex:1;" aria-label="Name of this model" placeholder="Name of this model"><span class="hint" style="margin:0;">'+igX([m.vendor,m.modelId,m.reportDate].filter(Boolean).join(" · "))+'</span></div>';
   h+='<div class="hint" style="margin:0 0 8px;'+(draft?'color:#8a5a00;':'')+'">'+(draft?"Draft. Read from the report’s charts, so values are approximate. Check them against the PDF, then approve. Nothing on the infographic or in media plans uses this until you approve.":"Approved"+(am.approvedBy?" by "+igX(am.approvedBy):"")+(am.approvedAt?" on "+igX(new Date(am.approvedAt).toLocaleDateString()):"")+". Values were read from charts and are approximate.")+'</div>';
