@@ -37950,7 +37950,7 @@ async function handleRequestInner(req, res) {
         dbReachable, dbMs, ...(dbError ? { dbError } : {}),
         queues: { claude: aiQueues.anthropic.snapshot(), openai: aiQueues.openai.snapshot(), xai: aiQueues.xai.snapshot(), gemini: aiQueues.gemini.snapshot(), voice: voiceQueue.snapshot() },
         dbHost: (() => { try { return process.env.DATABASE_URL ? new URL(process.env.DATABASE_URL).hostname : null; } catch (e){ return 'unparseable DATABASE_URL'; } })(),
-        buildStamp: '2026-12-29-product-code', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
+        buildStamp: '2026-12-29-product-multi', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
         interviewWeeklyCap: INTERVIEW_WEEKLY_CAP,
         xaiPrModel: (process.env.XAI_PR_MODEL || '').trim() || null,
         // 2026-09-27 — which vendor integrations this running instance has
@@ -39940,8 +39940,8 @@ async function handleRequestInner(req, res) {
           const hit = toks.filter(t => low.includes(t));
           const score = (tagPg ? 100 : 0) + (tagCm ? 60 : 0) + hit.length * 10 + x.weight;
           return { x, hit, tagged: tagPg || tagCm, score };
-        }).filter(r => r.tagged || r.hit.length >= Math.min(toks.length, 2)).sort((p, q) => q.score - p.score).slice(0, 6);
-        if (!scored.length) return sendJson(res, 200, { drafted: false, reason: 'None of your readable sample writings are tagged to "' + title + '" or mention it. Tag a brochure to this product in Sample writings, or write the description yourself.' });
+        }).filter(r => r.tagged || (!b.taggedOnly && r.hit.length >= Math.min(toks.length, 2))).sort((p, q) => q.score - p.score).slice(0, 6);
+        if (!scored.length) return sendJson(res, 200, { drafted: false, reason: b.taggedOnly ? 'No brochure is mapped to this product yet. Tag one to it in Sample writings, then refresh.' : 'None of your readable sample writings are tagged to "' + title + '" or mention it. Tag a brochure to this product in Sample writings, or write the description yourself.' });
         const blocks = scored.map((r, i) => `SAMPLE ${i + 1}: "${r.x.title}" (${r.x.categoryLabel})\n${r.x.text.slice(0, 2400)}`).join('\n\n');
         const facts = stat ? `Sales data, trailing 24 months: ${stat.avgTripDays ? 'guests travel an average of ' + stat.avgTripDays + ' days. ' : ''}${(stat.focus || []).length ? 'Destinations: ' + stat.focus.map(f => f.name).join(', ') + '.' : ''}` : '';
         let out;
