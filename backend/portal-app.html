@@ -10643,12 +10643,12 @@ function seFill(){var els=document.querySelectorAll(".ci-se");if(!els.length)ret
  zo(Ko+"/api/accounts/"+encodeURIComponent(state.companyId)+"/search-everywhere/ai-citations").then(function(r){return r.ok?r.json():null}).then(function(j){SE=j||{competitorShare:null};SEBUSY=false;draw()}).catch(function(){SE={competitorShare:null};SEBUSY=false;draw()})}
 window.ciChipsHtml=function(e,i,n){var c=e._chips||(e._chips={sum:true});
  var has={sum:!!(n&&n.battleBrief),obs:!!(n&&n.profile),price:true,brief:!!(n&&n.battleBrief),se:true};
- var bar=KEYS.map(function(k){return '<button type="button" class="ci-chip" id="ciC'+i+'_'+k[0]+'" aria-expanded="'+(c[k[0]]?"true":"false")+'" aria-controls="ciP'+i+'_'+k[0]+'" onclick="ciChipTog('+i+',\''+k[0]+'\')">'+k[1]+(has[k[0]]?'':' <small>· not yet</small>')+'</button>'}).join("");
+ var bar=KEYS.map(function(k){return '<button type="button" class="ci-chip" data-k="'+k[0]+'" aria-expanded="'+(c[k[0]]?"true":"false")+'" onclick="ciChipTog(this,'+i+',\''+k[0]+'\')">'+k[1]+(has[k[0]]?'':' <small>· not yet</small>')+'</button>'}).join("");
  var panels={sum:sumHtml(n),obs:obsHtml(e,i,n),price:(typeof vlPriceCardHtml==="function"?vlPriceCardHtml(e):"")+'<div class="vl-briefprice" data-comp="'+esc(e.name||"")+'"></div>',
   brief:briefBar(i,n)+'<div class="vl-brief" data-comp="'+esc(e.name||"")+'"><div class="hint">Loading…</div></div>',se:seHtml(e,n)};
  setTimeout(function(){document.querySelectorAll(".vl-brief").forEach(function(d){if(typeof vlBriefRow==="function")d.innerHTML=vlBriefRow(d.getAttribute("data-comp"))});seFill()},0);
- return '<div class="ci-chips" role="group" aria-label="Competitor sections">'+bar+'</div>'+KEYS.map(function(k){return '<div class="ci-panel" id="ciP'+i+'_'+k[0]+'" style="display:'+(c[k[0]]?"block":"none")+';">'+panels[k[0]]+'</div>'}).join("")};
-window.ciChipTog=function(i,k){var e=state.positioning.competitors[i];if(!e)return;e._chips=e._chips||{};e._chips[k]=!e._chips[k];var p=document.getElementById("ciP"+i+"_"+k),b=document.getElementById("ciC"+i+"_"+k);if(p)p.style.display=e._chips[k]?"block":"none";if(b)b.setAttribute("aria-expanded",e._chips[k]?"true":"false")};
+ return '<div class="ci-chips" role="group" aria-label="Competitor sections">'+bar+'</div>'+KEYS.map(function(k){return '<div class="ci-panel" data-pk="'+k[0]+'" style="display:'+(c[k[0]]?"block":"none")+';">'+panels[k[0]]+'</div>'}).join("")};
+window.ciChipTog=function(btn,i,k){try{var e=state.positioning.competitors[i];if(e){e._chips=e._chips||{};}var body=btn.parentElement.parentElement;var p=null;var ps=body.children;for(var x=0;x<ps.length;x++){if(ps[x].getAttribute&&ps[x].getAttribute("data-pk")===k){p=ps[x];break}}if(!p)return;var open=p.style.display==="none";p.style.display=open?"block":"none";btn.setAttribute("aria-expanded",open?"true":"false");if(e)e._chips[k]=open}catch(err){console.warn("chip toggle",err)}};
 })();</script>
 <script id="vl-swot">(function(){
 var esc=function(x){return String(x==null?"":x).replace(/[&<>"']/g,function(c){return{"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]})};
