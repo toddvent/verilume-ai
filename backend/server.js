@@ -38272,7 +38272,7 @@ async function handleRequestInner(req, res) {
         dbReachable, dbMs, ...(dbError ? { dbError } : {}),
         queues: { claude: aiQueues.anthropic.snapshot(), openai: aiQueues.openai.snapshot(), xai: aiQueues.xai.snapshot(), gemini: aiQueues.gemini.snapshot(), voice: voiceQueue.snapshot() },
         dbHost: (() => { try { return process.env.DATABASE_URL ? new URL(process.env.DATABASE_URL).hostname : null; } catch (e){ return 'unparseable DATABASE_URL'; } })(),
-        buildStamp: '2026-12-30-ai-prices-2', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
+        buildStamp: '2026-12-31-price-paste-1', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
         interviewWeeklyCap: INTERVIEW_WEEKLY_CAP,
         xaiPrModel: (process.env.XAI_PR_MODEL || '').trim() || null,
         // 2026-09-27 — which vendor integrations this running instance has
@@ -57490,6 +57490,40 @@ Submit the rewritten copy with the submit_copy tool.`;
         db.prepare('DELETE FROM competitor_price_sources WHERE accountId = ? AND competitorKey = ?').run(accountId, ciKey(name));
         if (urls.length) db.prepare('INSERT INTO competitor_price_sources (accountId, competitorKey, competitorName, urlsJson, adapter, notes, updatedAt, updatedBy) VALUES (?,?,?,?,?,?,?,?)').run(accountId, ciKey(name), name, JSON.stringify(urls), adapter, String(b.notes || '').slice(0, 300), new Date().toISOString(), String(b.by || '').slice(0, 80));
         return sendJson(res, 200, { ok: true, competitor: name, urls });
+      }
+      // POST /api/accounts/:id/price-spread/paste — { competitor, text, sourceUrl, mode: 'preview'|'save', rows?, verifiedBy }
+      // For sites that load fares with scripts: a person pastes what they see on the page; the assistant reads only the pasted words into rows (preview), the person checks them, then saves them as person-verified.
+      if (req.method === 'POST' && parts[3] === 'price-spread' && parts[4] === 'paste'){
+        const b = await readBody(req); const name = String(b.competitor || '').trim(); const srcUrl = String(b.sourceUrl || '').trim().slice(0, 400);
+        if (!name) return sendJson(res, 400, { error: 'competitor is required' });
+        if (b.mode === 'save'){
+          const rowsIn = (Array.isArray(b.rows) ? b.rows : []).slice(0, 60); const now = new Date().toISOString(); let n = 0;
+          for (const r of rowsIn){
+            const price = Number(r.pricePerPerson); if (!(price >= 100 && price <= 500000)) continue;
+            const list = Number(r.listPrice) > price ? Number(r.listPrice) : null; const promo = String(r.promoText || '').slice(0, 300);
+            db.prepare('INSERT INTO competitor_price_points (id, accountId, competitorKey, competitorName, capturedAt, origin, sourceUrl, region, itinerary, departureDate, departureMonth, lengthDays, pricePerPerson, listPrice, cabinBasis, promoFlag, promoText, priceLevel, verified, verifiedBy, verifiedAt, manualPrice, updatedAt) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
+              .run(generateId('PPT'), accountId, ciKey(name), name, now, 'manual', srcUrl, String(r.region || 'Other').slice(0, 60), String(r.itinerary || '').slice(0, 160), null, null, Number(r.lengthDays) || null, price, list, 'Starting from, per person, pasted from the page by a team member and read by the assistant; checked before saving', promo || list ? 'yes' : 'unknown', promo, 'itinerary', 'Y', String(b.verifiedBy || '').slice(0, 120), now, price, now);
+            n++;
+          }
+          return sendJson(res, 201, { saved: n });
+        }
+        const text = String(b.text || '').trim().slice(0, 30000);
+        if (text.length < 20) return sendJson(res, 400, { error: 'Paste the fares as they appear on the page (at least a few lines).' });
+        if (!process.env.ANTHROPIC_API_KEY) return sendJson(res, 503, { error: 'Reading pasted text needs the assistant to be configured on the server.' });
+        let parsed;
+        try {
+          parsed = await callClaudeForJSON({ model: ANTHROPIC_STANDARD_MODEL, maxTokens: 3000, content: 'A team member pasted text copied from the website of the cruise or expedition company "' + name + '". List each itinerary for which the pasted text states a price per person in US dollars. Use ONLY the pasted words: never estimate, convert or infer. For each: itinerary (its name), region (destination), lengthDays (number or null) and lengthUnit ("days" or "nights"), fromPrice (number, USD per person, as stated), listPrice (the higher "was" price only if the text states it, else null), promoText (any offer stated beside it, else empty), quote (the exact words that state the price). Skip anything not in US dollars or without a stated price. If there are none, return an empty list.\n\nPasted text:\n' + text, toolName: 'submit_pasted_prices', toolDescription: 'Submit the prices stated in the pasted text.', schema: { type: 'object', properties: { items: { type: 'array', items: { type: 'object', properties: { itinerary: { type: 'string' }, region: { type: 'string' }, lengthDays: { type: ['number', 'null'] }, lengthUnit: { type: 'string' }, fromPrice: { type: 'number' }, listPrice: { type: ['number', 'null'] }, promoText: { type: 'string' }, quote: { type: 'string' } }, required: ['itinerary', 'fromPrice', 'quote'] } } }, required: ['items'] } });
+        } catch (e){ return sendJson(res, 502, { error: 'Could not read the pasted text: ' + String(e && e.message || e).slice(0, 120) }); }
+        const digits = text.replace(/,/g, ''); const rows = []; let dropped = 0; const seen = new Set();
+        for (const it of (Array.isArray(parsed.items) ? parsed.items : [])){
+          const p = Number(it.fromPrice);
+          if (!(p >= 100 && p <= 500000) || !digits.includes(String(Math.round(p))) || !/[$]|usd/i.test(String(it.quote || ''))){ dropped++; continue; }
+          const k = String(it.itinerary || '').toLowerCase() + '|' + p; if (seen.has(k)){ continue; } seen.add(k);
+          let len = Number(it.lengthDays) || null; if (len && /night/i.test(String(it.lengthUnit || ''))) len += 1;
+          const lp = Number(it.listPrice); const listOk = lp > p && digits.includes(String(Math.round(lp)));
+          rows.push({ itinerary: String(it.itinerary || '').slice(0, 160), region: String(it.region || 'Other').slice(0, 60), lengthDays: len, pricePerPerson: p, listPrice: listOk ? lp : null, promoText: String(it.promoText || '').slice(0, 300), quote: String(it.quote || '').slice(0, 200) });
+        }
+        return sendJson(res, 200, { rows, dropped, note: rows.length ? '' : 'No dollar prices were found in the pasted text.' });
       }
       if (req.method === 'POST' && parts[3] === 'price-spread' && parts[4] === 'capture'){
         const body = await readBody(req);
