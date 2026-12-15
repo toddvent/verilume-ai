@@ -10648,7 +10648,9 @@ window.ciChipsHtml=function(e,i,n){var c=e._chips||(e._chips={sum:true});
   brief:briefBar(i,n)+'<div class="vl-brief" data-comp="'+esc(e.name||"")+'"><div class="hint">Loading…</div></div>',se:seHtml(e,n)};
  setTimeout(function(){document.querySelectorAll(".vl-brief").forEach(function(d){if(typeof vlBriefRow==="function")d.innerHTML=vlBriefRow(d.getAttribute("data-comp"))});seFill()},0);
  return '<div class="ci-chips" role="group" aria-label="Competitor sections">'+bar+'</div>'+KEYS.map(function(k){return '<div class="ci-panel" data-pk="'+k[0]+'" style="display:'+(c[k[0]]?"block":"none")+';">'+panels[k[0]]+'</div>'}).join("")};
-window.ciChipTog=function(btn,i,k){try{var e=state.positioning.competitors[i];if(e){e._chips=e._chips||{};}var body=btn.parentElement.parentElement;var p=null;var ps=body.children;for(var x=0;x<ps.length;x++){if(ps[x].getAttribute&&ps[x].getAttribute("data-pk")===k){p=ps[x];break}}if(!p)return;var open=p.style.display==="none";p.style.display=open?"block":"none";btn.setAttribute("aria-expanded",open?"true":"false");if(e)e._chips[k]=open}catch(err){console.warn("chip toggle",err)}};
+window.ciChipTog=function(btn,i,k){try{var e=state.positioning.competitors[i];if(e)e._chips={};var body=btn.parentElement.parentElement;var ps=body.children;var wasOpen=false;for(var x=0;x<ps.length;x++){var d=ps[x].getAttribute&&ps[x].getAttribute("data-pk");if(d===k)wasOpen=ps[x].style.display!=="none"}
+var bs=btn.parentElement.children;for(var y=0;y<bs.length;y++){var bk=bs[y].getAttribute("data-k");var on=(bk===k)&&!wasOpen;bs[y].setAttribute("aria-expanded",on?"true":"false");if(e&&on)e._chips[bk]=true}
+for(var z=0;z<ps.length;z++){var pk=ps[z].getAttribute&&ps[z].getAttribute("data-pk");if(pk)ps[z].style.display=(pk===k&&!wasOpen)?"block":"none"}}catch(err){console.warn("chip toggle",err)}};
 })();</script>
 <script id="vl-swot">(function(){
 var esc=function(x){return String(x==null?"":x).replace(/[&<>"']/g,function(c){return{"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]})};
