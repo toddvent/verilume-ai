@@ -35176,6 +35176,22 @@ createTableIfNeeded(`
     createdAt TEXT NOT NULL
   );
 `);
+// Comparison pages (2026-12-30): one client-owned "X vs competitor" page per competitor, built from the Battle Brief, reviewed and approved by a person before it can be exported.
+createTableIfNeeded(`
+  CREATE TABLE IF NOT EXISTS account_comparison_pages (
+    accountId TEXT NOT NULL,
+    competitorKey TEXT NOT NULL,
+    competitorName TEXT,
+    contentJson TEXT,
+    status TEXT,
+    briefStamp TEXT,
+    createdAt TEXT,
+    updatedAt TEXT,
+    approvedAt TEXT,
+    approvedBy TEXT,
+    PRIMARY KEY (accountId, competitorKey)
+  );
+`);
 ensureColumn('accounts', 'industryTrendsUpdatedAt', 'TEXT');
 
 // Products (2026-12-01): one row per product line that needs its own targeting (different customers, price points).
@@ -35830,6 +35846,58 @@ async function brandSamplesForPrompt(accountId, maxBlocks){
   }
   return { total: rows.length, usable: blocks.length, blocks };
 }
+db.exec(`CREATE TABLE IF NOT EXISTS account_exec_swot (accountId TEXT PRIMARY KEY, swotjson TEXT, genat TEXT, basis TEXT)`);
+async function buildExecSwot(accountId){
+  const account = db.prepare('SELECT * FROM accounts WHERE accountId = ?').get(accountId) || {};
+  const co = account.company || 'the client';
+  const names = db.prepare('SELECT competitorName FROM competitor_profiles WHERE accountId = ?').all(accountId).map(r => aliasVal(r, 'competitorName')).filter(Boolean);
+  const briefs = [], missing = [];
+  names.forEach(n => { const row = ciReadRow(accountId, n); if (row && row.battleBrief) briefs.push({ competitor: n, brief: JSON.stringify(row.battleBrief).slice(0, 3500) }); else missing.push(n); });
+  if (!briefs.length) throw new Error('Write a Battle Brief for at least one competitor first.');
+  let gaps = null; try { const r = db.prepare('SELECT gapsjson FROM competitor_gaps WHERE accountId = ?').get(accountId); gaps = r ? JSON.parse(aliasVal(r, 'gapsjson')) : null; } catch (e){}
+  const prices = []; briefs.forEach(b => { try { const t = priceSynopsis(accountId, b.competitor); if (t) prices.push(b.competitor + ': ' + String(t).slice(0, 700)); } catch (e){} });
+  const events = db.prepare('SELECT cname, evdate, category, headline FROM competitor_events WHERE accountId = ? AND dismissed = 0 ORDER BY COALESCE(evdate, seenat) DESC LIMIT 15').all(accountId).map(r => aliasVal(r, 'cname') + ' (' + (aliasVal(r, 'evdate') || '') + '): ' + aliasVal(r, 'headline'));
+  const prompt = `You are writing a SWOT for the C-suite of ${co} (${account.industry || 'industry not stated'}): the CEO, CFO, CMO and board. It must be short enough to read in thirty seconds and interesting enough that they read on. Use ONLY the material below. Strengths and weaknesses are about ${co} measured against the named competitors; opportunities and threats are about the market and the competitors' moves.
+
+BATTLE BRIEFS (one per competitor):
+${briefs.map(b => '## ' + b.competitor + '\n' + b.brief).join('\n\n')}
+
+ACROSS-COMPETITOR READ:
+${gaps ? JSON.stringify(gaps).slice(0, 4000) : '(not built yet)'}
+
+ADVERTISED PRICE OBSERVATIONS:
+${prices.join('\n') || '(none captured)'}
+
+RECENT COMPETITOR EVENTS:
+${events.join('\n') || '(none)'}
+
+Rules:
+- headline: one sentence, the single most important thing leadership should know.
+- Exactly 3 bullets per quadrant. Each bullet is at most 22 words, specific, names the competitor where one is involved, and leads with the point. No jargon, no hedging filler.
+- Put a number or a named fact in a bullet whenever the material has one. Do not invent figures or facts. If prices are unconfirmed, say so rather than asserting a gap.
+- decision: one sentence naming the choice leadership needs to make, and by when if the material implies it.
+- Plain language. No emoji.
+
+${VL_VOICE()}
+
+Submit via the exec_swot tool.`;
+  const q = { type: 'array', items: { type: 'string' }, minItems: 3, maxItems: 3 };
+  const out = await callClaudeForJSON({ model: ANTHROPIC_STANDARD_MODEL, maxTokens: 1500, content: prompt, toolName: 'exec_swot', toolDescription: 'Submit the executive SWOT.', timeoutMs: 120000,
+    schema: { type: 'object', properties: { headline: { type: 'string' }, strengths: q, weaknesses: q, opportunities: q, threats: q, decision: { type: 'string' } }, required: ['headline', 'strengths', 'weaknesses', 'opportunities', 'threats', 'decision'] } });
+  const basis = `${briefs.length} of ${names.length} competitors with a Battle Brief` + (gaps ? '; the across-competitor read' : '') + `; ${prices.length} with price observations; ${events.length} recent events.`;
+  const now = new Date().toISOString();
+  db.prepare('DELETE FROM account_exec_swot WHERE accountId = ?').run(accountId);
+  db.prepare('INSERT INTO account_exec_swot (accountId, swotjson, genat, basis) VALUES (?,?,?,?)').run(accountId, JSON.stringify(out), now, basis);
+  return { swot: out, generatedAt: now, basis };
+}
+function ciSwotDoc(account, sw){
+  const g = sw.swot || {}; const co = account.company || 'the client';
+  const b = arr => (arr || []).map(x => { const t = String(x || '').trim(); const m = /^(.{8,70}?[:.])\s+(\S[\s\S]*)$/.exec(t); return m ? { lead: m[1], text: m[2] } : { lead: '', text: t }; });
+  return { title: 'Executive SWOT', subtitle: 'Prepared for the leadership team of ' + co + (account.industry ? ' in ' + account.industry : ''),
+    executiveSummary: [{ lead: 'The headline.', text: g.headline || '' }],
+    sections: [{ heading: 'Strengths', bullets: b(g.strengths) }, { heading: 'Weaknesses', bullets: b(g.weaknesses) }, { heading: 'Opportunities', bullets: b(g.opportunities) }, { heading: 'Threats', bullets: b(g.threats) }],
+    implications: g.decision ? [{ lead: 'Decision for leadership.', text: g.decision }] : [], bottomLine: g.headline || '', sources: [] };
+}
 async function buildCompetitorGaps(accountId){
   const account = db.prepare('SELECT * FROM accounts WHERE accountId = ?').get(accountId) || {};
   const names = db.prepare('SELECT competitorName FROM competitor_profiles WHERE accountId = ?').all(accountId).map(r => aliasVal(r, 'competitorName')).filter(Boolean);
@@ -36437,6 +36505,112 @@ function ciDocParts(row){
   const splitLead = (t, fb) => { t = String(t || '').trim(); const m = /^(.{8,80}?[:.])\s+(\S[\s\S]*)$/.exec(t); return m ? { lead: m[1], text: m[2] } : { lead: fb, text: t }; };
   return { srcs, cite, splitLead, srcUrls: srcs.map(x => x.url) };
 }
+
+// ---- Comparison page (AEO / GEO / SEO) built from a Battle Brief ----
+const CI_COMPARE_SCHEMA = { type: 'object', properties: {
+  pageTitle: { type: 'string' }, metaDescription: { type: 'string' }, h1: { type: 'string' },
+  directAnswer: { type: 'string' },
+  whoItSuits: { type: 'object', properties: { client: { type: 'array', items: { type: 'string' } }, competitor: { type: 'array', items: { type: 'string' } } }, required: ['client', 'competitor'] },
+  rows: { type: 'array', items: { type: 'object', properties: { topic: { type: 'string' }, client: { type: 'string' }, competitor: { type: 'string' }, sources: { type: 'array', items: { type: 'string' } } }, required: ['topic', 'client', 'competitor', 'sources'] } },
+  priceNote: { type: 'string' },
+  faq: { type: 'array', items: { type: 'object', properties: { q: { type: 'string' }, a: { type: 'string' }, sources: { type: 'array', items: { type: 'string' } } }, required: ['q', 'a', 'sources'] } },
+  reviewNotes: { type: 'array', items: { type: 'string' } }
+}, required: ['pageTitle', 'metaDescription', 'h1', 'directAnswer', 'whoItSuits', 'rows', 'priceNote', 'faq', 'reviewNotes'] };
+
+async function ciBuildComparisonPage(account, row, accountId){
+  const co = account.company || 'the client'; const comp = row.competitorName;
+  let price = ''; try { price = priceSynopsis(accountId, comp) || ''; } catch (e){}
+  const srcList = (row.sources || []).map(s => `[${s.id}] ${s.kind}: ${s.title} (${s.url})`).join('\n');
+  let voice = ''; try { voice = voiceGuideFor(account); } catch (e){}
+  const prompt = `Write the content of a public comparison page, "${co} vs ${comp}", owned by ${co}. It must be useful to a traveler deciding between the two AND easy for search engines and AI answer engines to quote accurately.
+
+CLIENT: ${co}; website ${account.websiteUrl || '(not set)'}; industry ${account.industry || '(not set)'}.
+${voice ? 'CLIENT VOICE AND POSITIONING:\n' + voice + '\n' : ''}
+BATTLE BRIEF (already researched; the only source for claims about the client and for the comparison):
+${JSON.stringify(row.battleBrief).slice(0, 14000)}
+
+COMPETITOR PROFILE (public sources; ids refer to the source list):
+${JSON.stringify(row.profile).slice(0, 12000)}
+
+SOURCE LIST:
+${srcList}
+
+COMPETITOR ADVERTISED PRICE FACTS (internal read; the client's own paid figures must NOT appear on the public page):
+${price || '(none captured)'}
+
+Rules:
+- Lead with the answer. directAnswer is 45 to 70 words, plain, balanced, names both companies, and states who each suits. No superlatives (best, leading, #1, unmatched) and no claim that cannot be traced to the Battle Brief.
+- Be fair. Include what ${comp} does well, taken from "where they win". A page that only flatters the client is not cited and is not trusted.
+- rows: 6 to 9 comparison topics (for example itinerary style, ship size and guest numbers, inclusions, pace, who it suits). Every competitor statement cites source ids from the list. If a competitor fact has no source, leave competitor as "Not stated publicly" and sources empty. Never guess.
+- priceNote: only mention competitor advertised prices when the price facts show at least some were checked by a person, say they are advertised per person per day, and give the capture date. Do not state the client's own paid figures. If prices are not confirmed, write "Prices change often. Check each company's website for current fares." and nothing else.
+- faq: 6 to 8 questions phrased the way travelers ask an AI assistant ("Is ${co} or ${comp} better for ...?", "What is the difference between ...?"). Each answer is 30 to 70 words, self-contained, balanced, and names both companies. Cite source ids for competitor facts.
+- reviewNotes: 3 to 6 short notes telling the reviewer what to verify before publishing (unconfirmed claims, anything that could read as a comparative advertising claim, anything needing legal review).
+- Do not invent facts about either company. Plain language. No emoji.
+
+${VL_VOICE()}
+
+Submit via the comparison_page tool.`;
+  const out = await callClaudeForJSON({ model: ANTHROPIC_STANDARD_MODEL, maxTokens: 5000, content: prompt, toolName: 'comparison_page', toolDescription: 'Submit the comparison page content.', schema: CI_COMPARE_SCHEMA, timeoutMs: 120000 });
+  out.rows = (out.rows || []).map(r => Object.assign({}, r, { checked: false }));
+  out.faq = out.faq || [];
+  out.canonicalUrl = '';
+  return out;
+}
+function cmpEsc(t){ return String(t == null ? '' : t).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'); }
+function cmpUnsupported(c){
+  const out = [];
+  (c.rows || []).forEach((r, i) => { const said = String(r.competitor || '').trim(); if (said && !/^not stated publicly/i.test(said) && !(r.sources && r.sources.length) && !r.checked) out.push('Row ' + (i + 1) + ' (' + (r.topic || '') + ')'); });
+  (c.faq || []).forEach((f, i) => { if (!(f.sources && f.sources.length) && !f.checked) out.push('FAQ ' + (i + 1)); });
+  return out;
+}
+function cmpRenderHtml(account, row, c, brand, reviewedOn){
+  const co = account.company || ''; const comp = row.competitorName || '';
+  const prim = /^#[0-9a-f]{6}$/i.test(String((brand && brand.primary) || '')) ? brand.primary : '#1F2A44';
+  const acc = /^#[0-9a-f]{6}$/i.test(String((brand && brand.accent) || '')) ? brand.accent : '#B8863B';
+  const srcMap = {}; (row.sources || []).forEach(s => { srcMap[s.id] = s; });
+  const used = []; const cite = ids => (ids || []).map(id => { const s = srcMap[id]; if (!s) return ''; let n = used.indexOf(id); if (n < 0){ used.push(id); n = used.length - 1; } return '<sup><a href="#src' + (n + 1) + '">' + (n + 1) + '</a></sup>'; }).join('');
+  const rowsHtml = (c.rows || []).map(r => '<tr><th scope="row">' + cmpEsc(r.topic) + '</th><td>' + cmpEsc(r.client) + '</td><td>' + cmpEsc(r.competitor) + cite(r.sources) + '</td></tr>').join('');
+  const faqHtml = (c.faq || []).map(f => '<h3>' + cmpEsc(f.q) + '</h3><p>' + cmpEsc(f.a) + cite(f.sources) + '</p>').join('');
+  const li = a => (a || []).map(x => '<li>' + cmpEsc(x) + '</li>').join('');
+  const srcHtml = used.map((id, i) => { const s = srcMap[id]; return '<li id="src' + (i + 1) + '"><a href="' + cmpEsc(s.url) + '" rel="noopener nofollow">' + cmpEsc(s.title || s.url) + '</a></li>'; }).join('');
+  const canon = String(c.canonicalUrl || '').trim();
+  const date = reviewedOn || new Date().toISOString().slice(0, 10);
+  const ld = [
+    { '@context': 'https://schema.org', '@type': 'WebPage', name: c.pageTitle, description: c.metaDescription, dateModified: date, url: canon || undefined, about: [{ '@type': 'Organization', name: co, url: account.websiteUrl || undefined }, { '@type': 'Organization', name: comp, url: row.websiteUrl || undefined }] },
+    { '@context': 'https://schema.org', '@type': 'FAQPage', mainEntity: (c.faq || []).map(f => ({ '@type': 'Question', name: f.q, acceptedAnswer: { '@type': 'Answer', text: f.a } })) }
+  ];
+  const ldJson = JSON.stringify(ld).replace(/</g, '\\u003c');
+  return '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
+    + '<title>' + cmpEsc(c.pageTitle) + '</title><meta name="description" content="' + cmpEsc(c.metaDescription) + '">'
+    + (canon ? '<link rel="canonical" href="' + cmpEsc(canon) + '">' : '')
+    + '<meta property="og:title" content="' + cmpEsc(c.pageTitle) + '"><meta property="og:description" content="' + cmpEsc(c.metaDescription) + '"><meta property="og:type" content="article">'
+    + '<script type="application/ld+json">' + ldJson + '</script>'
+    + '<style>:root{--p:' + prim + ';--a:' + acc + ';--ink:#1d2330;--mut:#5b6474;--line:#d9dde4;--bg:#fff;--soft:#f5f6f8}'
+    + '@media(prefers-color-scheme:dark){:root{--ink:#e8eaf0;--mut:#a5adbb;--line:#364055;--bg:#141923;--soft:#1c2330}}'
+    + 'body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.6 Georgia,"Times New Roman",serif}main{max-width:820px;margin:0 auto;padding:32px 16px 64px}'
+    + 'header.hero{background:var(--p);color:#fff}header.hero .in{max-width:820px;margin:0 auto;padding:36px 16px}h1{font:700 2rem/1.2 system-ui,sans-serif;margin:0 0 8px;text-wrap:balance}'
+    + 'h2{font:700 1.35rem/1.3 system-ui,sans-serif;margin:36px 0 10px;color:var(--p)}h3{font:600 1.05rem/1.4 system-ui,sans-serif;margin:22px 0 4px}'
+    + '@media(prefers-color-scheme:dark){h2{color:var(--a)}}'
+    + '.answer{background:var(--soft);border-left:4px solid var(--a);padding:14px 18px;border-radius:4px;font-size:1.05rem}'
+    + '.tw{overflow-x:auto}table{border-collapse:collapse;width:100%;font:15px/1.5 system-ui,sans-serif}th,td{border:1px solid var(--line);padding:9px 11px;text-align:left;vertical-align:top}thead th{background:var(--p);color:#fff}tbody th{background:var(--soft);width:22%}'
+    + '.two{display:grid;grid-template-columns:1fr 1fr;gap:18px}@media(max-width:640px){.two{grid-template-columns:1fr}}'
+    + 'small,.note{color:var(--mut);font:13px/1.5 system-ui,sans-serif}a{color:var(--p)}@media(prefers-color-scheme:dark){a{color:var(--a)}}ol{padding-left:20px}</style></head><body>'
+    + '<header class="hero"><div class="in"><h1>' + cmpEsc(c.h1) + '</h1><small style="color:#fff;opacity:.85">Last reviewed ' + cmpEsc(date) + '</small></div></header><main>'
+    + '<p class="answer">' + cmpEsc(c.directAnswer) + '</p>'
+    + '<h2>Who each one suits</h2><div class="two"><div><h3>' + cmpEsc(co) + '</h3><ul>' + li(c.whoItSuits && c.whoItSuits.client) + '</ul></div><div><h3>' + cmpEsc(comp) + '</h3><ul>' + li(c.whoItSuits && c.whoItSuits.competitor) + '</ul></div></div>'
+    + '<h2>' + cmpEsc(co) + ' and ' + cmpEsc(comp) + ' side by side</h2><div class="tw"><table><thead><tr><th scope="col">Topic</th><th scope="col">' + cmpEsc(co) + '</th><th scope="col">' + cmpEsc(comp) + '</th></tr></thead><tbody>' + rowsHtml + '</tbody></table></div>'
+    + (c.priceNote ? '<h2>Prices</h2><p>' + cmpEsc(c.priceNote) + '</p>' : '')
+    + '<h2>Common questions</h2>' + faqHtml
+    + (srcHtml ? '<h2>Sources</h2><ol>' + srcHtml + '</ol>' : '')
+    + '<p class="note">This page is published by ' + cmpEsc(co) + '. ' + cmpEsc(comp) + ' is a separate company and is not affiliated with or endorsing this page. Comparisons use publicly available information as of ' + cmpEsc(date) + ' and may have changed. Check each company\'s website for current details.</p>'
+    + '</main></body></html>';
+}
+function cmpPublic(r){
+  if (!r) return null;
+  let content = null; try { content = JSON.parse(aliasVal(r, 'contentJson')); } catch (e){}
+  return { competitorName: aliasVal(r, 'competitorName'), content, status: aliasVal(r, 'status') || 'draft', createdAt: aliasVal(r, 'createdAt'), updatedAt: aliasVal(r, 'updatedAt'), approvedAt: aliasVal(r, 'approvedAt') || null, approvedBy: aliasVal(r, 'approvedBy') || null, briefStamp: aliasVal(r, 'briefStamp') || null };
+}
+
 function ciBattleDoc(account, row){
   const b = row.battleBrief || {}, p = row.profile || {}; const P = ciDocParts(row); const co = account.company || 'the client'; const comp = row.competitorName || 'the competitor';
   const sections = [];
@@ -37982,7 +38156,7 @@ async function handleRequestInner(req, res) {
         dbReachable, dbMs, ...(dbError ? { dbError } : {}),
         queues: { claude: aiQueues.anthropic.snapshot(), openai: aiQueues.openai.snapshot(), xai: aiQueues.xai.snapshot(), gemini: aiQueues.gemini.snapshot(), voice: voiceQueue.snapshot() },
         dbHost: (() => { try { return process.env.DATABASE_URL ? new URL(process.env.DATABASE_URL).hostname : null; } catch (e){ return 'unparseable DATABASE_URL'; } })(),
-        buildStamp: '2026-12-30-saved-pdfs', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
+        buildStamp: '2026-12-30-exec-swot', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
         interviewWeeklyCap: INTERVIEW_WEEKLY_CAP,
         xaiPrModel: (process.env.XAI_PR_MODEL || '').trim() || null,
         // 2026-09-27 — which vendor integrations this running instance has
@@ -44943,6 +45117,64 @@ Submit your response via the campaign_intake_turn tool.`;
       const slug = slugB; if (pdf && !layoutNote) docSave(accountId, 'battle_brief', ciKey(row.competitorName), 'Battle brief: ' + row.competitorName, `battle-brief-${slug}.pdf`, pdf, hashB);
       res.writeHead(200, { 'Content-Type': 'application/pdf', 'Content-Disposition': `attachment; filename="battle-brief-${slug}.pdf"`, 'X-VL-Layout': layoutNote ? 'basic: ' + layoutNote.replace(/[^\x20-\x7e]/g, ' ') : 'branded', 'Access-Control-Expose-Headers': 'X-VL-Layout' });
       return res.end(pdf);
+    }
+    if (parts.length === 4 && parts[0] === 'api' && parts[1] === 'accounts' && parts[3] === 'comparison-page'){
+      const accountId = decodeURIComponent(parts[2]);
+      if (!requireAccount(req, res, accountId)) return;
+      const account = db.prepare('SELECT * FROM accounts WHERE accountId = ?').get(accountId);
+      if (!account) return sendJson(res, 404, { error: 'account not found' });
+      const urlq = new URL(req.url, 'http://x');
+      if (req.method === 'GET'){
+        const name = String(urlq.searchParams.get('competitor') || '').trim();
+        const r = db.prepare('SELECT * FROM account_comparison_pages WHERE accountId = ? AND competitorKey = ?').get(accountId, ciKey(name));
+        return sendJson(res, 200, { ok: true, page: cmpPublic(r) });
+      }
+      if (req.method !== 'POST') return sendJson(res, 405, { error: 'method not allowed' });
+      const body = await readBody(req);
+      const name = String(body.competitorName || '').trim();
+      const row = ciReadRow(accountId, name);
+      if (!row || !row.battleBrief) return sendJson(res, 400, { ok: false, error: 'Generate the Battle Brief for this competitor first.' });
+      const action = String(body.action || 'generate');
+      const key = ciKey(row.competitorName); const now = new Date().toISOString();
+      const existing = db.prepare('SELECT * FROM account_comparison_pages WHERE accountId = ? AND competitorKey = ?').get(accountId, key);
+      if (action === 'generate'){
+        let content; try { content = await ciBuildComparisonPage(account, row, accountId); }
+        catch (e){ return sendJson(res, 502, { ok: false, error: 'Comparison page generation failed: ' + String(e && e.message || e).slice(0, 200) }); }
+        if (existing){ try { content.canonicalUrl = (JSON.parse(aliasVal(existing, 'contentJson')) || {}).canonicalUrl || ''; } catch (e){} }
+        db.prepare('INSERT INTO account_comparison_pages (accountId, competitorKey, competitorName, contentJson, status, briefStamp, createdAt, updatedAt) VALUES (?,?,?,?,?,?,?,?) ON CONFLICT (accountId, competitorKey) DO UPDATE SET contentJson = excluded.contentJson, status = excluded.status, briefStamp = excluded.briefStamp, updatedAt = excluded.updatedAt, approvedAt = NULL, approvedBy = NULL, competitorName = excluded.competitorName')
+          .run(accountId, key, row.competitorName, JSON.stringify(content), 'draft', row.battleGeneratedAt || '', now, now);
+      } else if (action === 'save'){
+        const c = body.content; if (!c || typeof c !== 'object') return sendJson(res, 400, { ok: false, error: 'Nothing to save.' });
+        const clean = { pageTitle: String(c.pageTitle || '').slice(0, 200), metaDescription: String(c.metaDescription || '').slice(0, 320), h1: String(c.h1 || '').slice(0, 200), directAnswer: String(c.directAnswer || '').slice(0, 1200),
+          whoItSuits: { client: ((c.whoItSuits || {}).client || []).map(x => String(x).slice(0, 300)).slice(0, 8), competitor: ((c.whoItSuits || {}).competitor || []).map(x => String(x).slice(0, 300)).slice(0, 8) },
+          rows: (c.rows || []).slice(0, 14).map(r => ({ topic: String(r.topic || '').slice(0, 120), client: String(r.client || '').slice(0, 600), competitor: String(r.competitor || '').slice(0, 600), sources: (r.sources || []).map(String).slice(0, 6), checked: !!r.checked })),
+          priceNote: String(c.priceNote || '').slice(0, 800),
+          faq: (c.faq || []).slice(0, 12).map(f => ({ q: String(f.q || '').slice(0, 240), a: String(f.a || '').slice(0, 900), sources: (f.sources || []).map(String).slice(0, 6), checked: !!f.checked })),
+          reviewNotes: (c.reviewNotes || []).map(x => String(x).slice(0, 400)).slice(0, 10),
+          canonicalUrl: ciPublicUrl(c.canonicalUrl) || '' };
+        if (!existing) return sendJson(res, 400, { ok: false, error: 'Create the comparison page first.' });
+        db.prepare('UPDATE account_comparison_pages SET contentJson = ?, status = ?, updatedAt = ?, approvedAt = NULL, approvedBy = NULL WHERE accountId = ? AND competitorKey = ?').run(JSON.stringify(clean), 'draft', now, accountId, key);
+      } else if (action === 'approve'){
+        if (!existing) return sendJson(res, 400, { ok: false, error: 'Create the comparison page first.' });
+        let c = null; try { c = JSON.parse(aliasVal(existing, 'contentJson')); } catch (e){}
+        const open = c ? cmpUnsupported(c) : ['content'];
+        if (open.length) return sendJson(res, 400, { ok: false, error: 'These still need a source or a check mark before approval: ' + open.join(', ') + '.' });
+        const session = authenticate(req) || {};
+        db.prepare('UPDATE account_comparison_pages SET status = ?, approvedAt = ?, approvedBy = ?, updatedAt = ? WHERE accountId = ? AND competitorKey = ?').run('approved', now, String(session.email || session.name || session.userId || 'account user').slice(0, 120), now, accountId, key);
+      } else if (action === 'html'){
+        if (!existing) return sendJson(res, 400, { ok: false, error: 'Create the comparison page first.' });
+        let c = null; try { c = JSON.parse(aliasVal(existing, 'contentJson')); } catch (e){}
+        if (!c) return sendJson(res, 400, { ok: false, error: 'The saved page could not be read.' });
+        const approved = aliasVal(existing, 'status') === 'approved';
+        if (!approved && !body.draft) return sendJson(res, 400, { ok: false, error: 'Approve the page before downloading it for publishing.' });
+        let html = cmpRenderHtml(account, row, c, body.brand || {}, (aliasVal(existing, 'approvedAt') || now).slice(0, 10));
+        if (!approved) html = html.replace('<head>', '<head><meta name="robots" content="noindex,nofollow">');
+        const slug = ciKey(account.company || 'client').replace(/\s+/g, '-') + '-vs-' + key.replace(/\s+/g, '-');
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Content-Disposition': `attachment; filename="${slug}.html"`, 'Access-Control-Expose-Headers': 'Content-Disposition' });
+        return res.end(html);
+      } else return sendJson(res, 400, { ok: false, error: 'Unknown action.' });
+      const r2 = db.prepare('SELECT * FROM account_comparison_pages WHERE accountId = ? AND competitorKey = ?').get(accountId, key);
+      return sendJson(res, 200, { ok: true, page: cmpPublic(r2) });
     }
     if (req.method === 'POST' && parts.length === 4 && parts[0] === 'api' && parts[1] === 'accounts' && parts[3] === 'competitor-profile-pdf'){
       const accountId = decodeURIComponent(parts[2]);
@@ -57006,6 +57238,26 @@ Submit the rewritten copy with the submit_copy tool.`;
     }
     // GET  /api/accounts/:id/competitor-gaps       — the saved across-all-competitors read
     // POST /api/accounts/:id/competitor-gaps       — build (or rebuild) it from the saved briefs, prices and events
+    if (parts[0] === 'api' && parts[1] === 'accounts' && (parts[3] === 'competitor-swot' || parts[3] === 'competitor-swot-pdf') && parts.length === 4){
+      const accountId = decodeURIComponent(parts[2]);
+      if (!requireAccount(req, res, accountId)) return;
+      const rd = () => { const r = db.prepare('SELECT swotjson, genat, basis FROM account_exec_swot WHERE accountId = ?').get(accountId); let g = null; try { g = r ? JSON.parse(aliasVal(r, 'swotjson')) : null; } catch (e){} return { swot: g, generatedAt: r ? aliasVal(r, 'genat') : null, basis: r ? aliasVal(r, 'basis') : null }; };
+      if (parts[3] === 'competitor-swot' && req.method === 'GET') return sendJson(res, 200, rd());
+      if (parts[3] === 'competitor-swot' && req.method === 'POST'){
+        try { return sendJson(res, 200, await buildExecSwot(accountId)); } catch (e){ return sendJson(res, 400, { error: String(e && e.message || e).slice(0, 240) }); }
+      }
+      if (parts[3] === 'competitor-swot-pdf' && req.method === 'POST'){
+        const account = db.prepare('SELECT * FROM accounts WHERE accountId = ?').get(accountId);
+        const sw = rd(); if (!sw.swot) return sendJson(res, 400, { error: 'Build the executive SWOT first.' });
+        if (!VLDOCS || !VLDOCS.available()) return sendJson(res, 500, { error: 'The document layout is not available on the server right now.' });
+        const h = docHash({ v: 1, g: sw.swot, c: account.company });
+        const hit = docFind(accountId, 'exec_swot', 'all', h); if (hit && hit.buf.length) return docSendPdf(res, hit.buf, 'executive-swot.pdf', { 'X-VL-Saved': 'reused' });
+        let pdf; try { pdf = await VLDOCS.renderPdf(ciSwotDoc(account, sw), { eyebrow: 'Executive SWOT', runningTitle: 'Executive SWOT', updated: sw.generatedAt && !isNaN(new Date(sw.generatedAt)) ? new Date(sw.generatedAt).toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' }) : '', client: account.company || '', notices: CI_DOC_NOTICES() }); } catch (e){ return sendJson(res, 500, { error: 'Could not build the PDF.' }); }
+        docSave(accountId, 'exec_swot', 'all', 'Executive SWOT', 'executive-swot.pdf', pdf, h);
+        res.writeHead(200, { 'Content-Type': 'application/pdf', 'Content-Disposition': 'attachment; filename="executive-swot.pdf"' });
+        return res.end(pdf);
+      }
+    }
     if (parts[0] === 'api' && parts[1] === 'accounts' && parts[3] === 'competitor-gaps' && parts.length === 4){
       const accountId = decodeURIComponent(parts[2]);
       if (!requireAccount(req, res, accountId)) return;
