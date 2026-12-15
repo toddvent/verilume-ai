@@ -1015,6 +1015,11 @@ ensureColumn('accounts', 'voiceApprovedAt', 'TEXT');
 // own addressable thing, not fragments of one blob. See
 // runBrandVoiceContest() below for how these get filled in.
 ensureColumn('accounts', 'visionStatement', 'TEXT');
+ensureColumn('accounts', 'brandVoiceDraft', 'TEXT');
+ensureColumn('accounts', 'brandVoiceText', 'TEXT');
+ensureColumn('accounts', 'brandVoiceApprovedAt', 'TEXT');
+ensureColumn('accounts', 'brandVoiceBuiltCount', 'INTEGER');
+ensureColumn('uploaded_files', 'fileRemovedAt', 'TEXT');
 ensureColumn('accounts', 'longformVoiceExample', 'TEXT');
 // 2026-09-14 — Brand Video Script Strategy, the 3rd contest type (per direct
 // instruction, after Grok's 90s timeout prompted "What if we... include 2
@@ -5950,7 +5955,7 @@ async function generateBrandVoiceCandidate(angle, account, extra){
     // 2026-09-13 fix, per direct instruction — video belongs to Campaign
     // Copy's sample context, not Overall Voice/Brand Voice generation.
     const sampleContext = await brandWritingSampleContext(account.accountId, { includeVideo: false });
-    const voiceGuideText = (account.voiceGuideText || '').slice(0, 1200).trim();
+    const voiceGuideText = voiceGuideFor(account);
     // 2026-09-12, per direct instruction ("Agentic Optimization... we don't
     // want to waste clients time asking for sample writings and other work
     // if it adds no incremental value downstream") — the account's own real
@@ -6750,7 +6755,7 @@ function redactBrandVoiceCandidatesForClient(candidates){
 // Todd's own answer ("User should select after rating all results").
 function buildVideoStrategyPrompt(account){
   const context = brandVoiceCriticalMessagesContext(account, {});
-  const voiceGuideText = (account.voiceGuideText || '').slice(0, 1200).trim();
+  const voiceGuideText = voiceGuideFor(account);
   return `You are a brand video strategist proposing ONE video design strategy for this brand's entire collection of destination/Creative-Focus-Group videos, as part of a panel where several different strategies are being compared side by side.
 
 COMPANY: ${account.company || '(name not set)'} — Industry: ${account.industry || '(not set)'}
@@ -7004,7 +7009,7 @@ const VIDEO_SCRIPT_BEAT_SCHEMA = {
 // generator at all, regardless of tagging).
 function videoScriptPromptContext(account, creativeMarket){
   const context = brandVoiceCriticalMessagesContext(account, {});
-  const voiceGuideText = (account.voiceGuideText || '').slice(0, 1200).trim();
+  const voiceGuideText = voiceGuideFor(account);
   const visionStatement = (account.visionStatement || '').trim();
   return { context, voiceGuideText, visionStatement };
 }
@@ -10073,7 +10078,7 @@ function createBrandWritingSampleStyleContribution(accountId, sampleId, category
 // labels — falls back to the raw sample id if the sample was since deleted.
 function getBrandWritingSampleStyleContributions(accountId){
   const rows = db.prepare(`SELECT c.id, c.contentJson, c.status, c.reason, c.decidedBy, c.createdAt, c.decidedAt, c.qualityTag, c.scopeValue,
-      c.sourceRefId AS sampleId, s.title AS sampleTitle, s.category AS sampleCategory, s.docDate AS sampleDocDate
+      c.sourceRefId AS "sampleId", s.title AS "sampleTitle", s.category AS "sampleCategory", s.docDate AS "sampleDocDate"
     FROM ai_brain_contributions c
     LEFT JOIN brand_writing_samples s ON s.id = c.sourceRefId
     WHERE c.accountId = ? AND c.sourceType = 'brand_writing_sample_style' ORDER BY c.createdAt DESC`).all(accountId);
@@ -11760,33 +11765,58 @@ async function scanFileForThreats(buffer){
     return { status: 'infected', provider: 'eicar-signature', detail: 'Matched the EICAR standard antivirus test signature.' };
   }
   if (checkClamscanAvailable()){
-    try {
-      const { spawnSync } = require('child_process');
+    const clam = await new Promise((resolve) => {
+      const { spawn } = require('child_process');
       const tmpPath = `/tmp/upload-scan-${crypto_uploads.randomBytes(8).toString('hex')}`;
-      fs.writeFileSync(tmpPath, buffer);
-      const res = spawnSync('clamscan', ['--no-summary', tmpPath], { timeout: 20000 });
-      fs.unlinkSync(tmpPath);
-      const out = (res.stdout || '').toString();
-      if (/FOUND$/m.test(out)) return { status: 'infected', provider: 'clamscan', detail: out.trim() };
-      if (res.status === 0) return { status: 'clean', provider: 'clamscan', detail: out.trim() };
-      return { status: 'error', provider: 'clamscan', detail: `clamscan exited ${res.status}: ${(res.stderr || '').toString().trim()}` };
-    } catch (e){
-      return { status: 'error', provider: 'clamscan', detail: e.message };
-    }
+      const cleanup = () => { try { fs.unlinkSync(tmpPath); } catch (_) {} };
+      try { fs.writeFileSync(tmpPath, buffer); } catch (e){ return resolve({ status: 'error', provider: 'clamscan', detail: `Could not stage the file for scanning: ${e.message}` }); }
+      const args = ['--no-summary', '--max-filesize=200M', '--max-scansize=400M'];
+      if (fs.existsSync('/var/lib/clamav')) args.push('--database=/var/lib/clamav');
+      args.push(tmpPath);
+      let out = '', err = '', done = false;
+      const child = spawn('clamscan', args);
+      const timer = setTimeout(() => { if (done) return; done = true; try { child.kill('SIGKILL'); } catch (_) {} cleanup(); resolve({ status: 'error', provider: 'clamscan', detail: 'The on-server virus scan took too long.' }); }, 170000);
+      child.stdout.on('data', d => { out += d; });
+      child.stderr.on('data', d => { err += d; });
+      child.on('error', e => { if (done) return; done = true; clearTimeout(timer); cleanup(); resolve({ status: 'error', provider: 'clamscan', detail: e.message }); });
+      child.on('close', code => {
+        if (done) return; done = true; clearTimeout(timer); cleanup();
+        if (/FOUND$/m.test(out)) return resolve({ status: 'infected', provider: 'clamscan', detail: out.trim() });
+        if (code === 0) return resolve({ status: 'clean', provider: 'clamscan', detail: out.trim() });
+        resolve({ status: 'error', provider: 'clamscan', detail: `The on-server virus scan could not finish (exit ${code}): ${(err || out).trim().slice(0, 200)}` });
+      });
+    });
+    if (clam.status === 'clean' || clam.status === 'infected') return clam;
+    if (!process.env.CLOUDMERSIVE_API_KEY || buffer.length > 3 * 1048576) return clam;
+    // otherwise fall through to the cloud scanner for small files
   }
   if (process.env.CLOUDMERSIVE_API_KEY){
-    try {
-      const resp = await fetch('https://api.cloudmersive.com/virus/scan/file', {
-        method: 'POST',
-        headers: { 'Apikey': process.env.CLOUDMERSIVE_API_KEY, 'Content-Type': 'application/octet-stream' },
-        body: buffer
-      });
-      if (!resp.ok) return { status: 'error', provider: 'cloudmersive', detail: `HTTP ${resp.status}` };
-      const data = await resp.json();
-      return { status: data.CleanResult ? 'clean' : 'infected', provider: 'cloudmersive', detail: JSON.stringify(data.FoundViruses || []) };
-    } catch (e){
-      return { status: 'error', provider: 'cloudmersive', detail: e.message };
+    const mb = (buffer.length/1048576).toFixed(1);
+    let lastDetail = '';
+    for (let attempt = 0; attempt < 2; attempt++){
+      try {
+        const fd = new FormData();
+        fd.append('inputFile', new Blob([buffer]), 'upload.bin');
+        const ctl = new AbortController();
+        const timer = setTimeout(() => ctl.abort(), 100000);
+        let resp;
+        try {
+          resp = await fetch('https://api.cloudmersive.com/virus/scan/file', { method: 'POST', headers: { 'Apikey': process.env.CLOUDMERSIVE_API_KEY }, body: fd, signal: ctl.signal });
+        } finally { clearTimeout(timer); }
+        if (!resp.ok){
+          let body = '';
+          try { body = (await resp.text()).slice(0, 200); } catch (_) {}
+          lastDetail = `The virus scanner answered HTTP ${resp.status} for a ${mb} MB file${body ? ' (' + body.replace(/\s+/g,' ') + ')' : ''}.` + (resp.status === 401 || resp.status === 403 ? ' Check the Cloudmersive API key.' : resp.status === 429 ? ' The Cloudmersive quota is used up.' : (resp.status === 400 || resp.status === 413) ? ' The file may be over the Cloudmersive plan size limit.' : '');
+          if (resp.status >= 500) continue;
+          return { status: 'error', provider: 'cloudmersive', detail: lastDetail };
+        }
+        const data = await resp.json();
+        return { status: data.CleanResult ? 'clean' : 'infected', provider: 'cloudmersive', detail: JSON.stringify(data.FoundViruses || []) };
+      } catch (e){
+        lastDetail = e && e.name === 'AbortError' ? `The virus scanner took too long on a ${mb} MB file.` : `The virus scanner could not be reached: ${e.message}`;
+      }
     }
+    return { status: 'error', provider: 'cloudmersive', detail: lastDetail };
   }
   return { status: 'not_configured', provider: null, detail: 'No local clamscan binary and no CLOUDMERSIVE_API_KEY configured in this environment.' };
 }
@@ -25041,8 +25071,10 @@ function buildTrainTheBrain(accountId){
     const listOf = v => { try { const j = JSON.parse(v); if (Array.isArray(j)) return j.filter(Boolean).map(String); } catch (e){} return String(v || '').split(/[;,]/).map(x => x.trim()).filter(Boolean); };
     const out = { gens: listOf(A('audience')), tiers: listOf(A('wealth')), bookings: 0, custRows: 0, top: [] };
     try {
-      const rows = db.prepare("SELECT guestState AS st, COUNT(DISTINCT bookingCode) AS n FROM account_guest_bookings WHERE accountId = ? AND guestState IS NOT NULL AND guestState <> '' GROUP BY guestState ORDER BY n DESC").all(accountId);
-      const tot = rows.reduce((a, r) => a + Number(aliasVal(r, 'n') || 0), 0); out.bookings = cnt('SELECT COUNT(DISTINCT bookingCode) AS n FROM account_guest_bookings WHERE accountId = ?', accountId);
+      const rows = db.prepare('SELECT "guestState" AS "st", COUNT(DISTINCT "bookingCode") AS "n" FROM account_guest_bookings WHERE accountId = ? AND "guestState" IS NOT NULL AND "guestState" <> \'\' GROUP BY "guestState" ORDER BY "n" DESC').all(accountId);
+      const tot = rows.reduce((a, r) => a + Number(aliasVal(r, 'n') || 0), 0);
+      // Counts customers whose file carries a postal code or state (that is what every GEO view needs); a file with neither does not tick this off.
+      out.bookings = cnt('SELECT COUNT(DISTINCT "bookingCode") AS "n" FROM account_guest_bookings WHERE accountId = ? AND (("guestPostalCode" IS NOT NULL AND "guestPostalCode" <> \'\') OR ("guestState" IS NOT NULL AND "guestState" <> \'\'))', accountId);
       out.top = rows.slice(0, 3).map(r => `${aliasVal(r, 'st')} ${tot ? Math.round(Number(aliasVal(r, 'n')) / tot * 100) : 0}%`);
     } catch (e){}
     out.custRows = cnt('SELECT COUNT(*) AS n FROM market_customer_rows WHERE marketUploadId IN (SELECT id FROM market_customer_uploads WHERE accountId = ?)', accountId);
@@ -25052,7 +25084,7 @@ function buildTrainTheBrain(accountId){
     { key: 'company', title: 'Company', minutes: 3, gain: 'Everything else reads from this: what you sell, who you sell to, how you sell, and where the business is going.', items: [
       { label: 'Company profile', done: !!(websiteUrl && (A('assessmentDescription') || A('websiteContextJson') || A('onboardingIndustryCode') || cnt("SELECT COUNT(*) AS n FROM ai_brain_contributions WHERE accountId = ? AND sourceType = 'website_scan'", accountId) > 0)), gain: 'Add your website and the Brain reads it to fill in the profile.', step: 'companyProfile' },
       { label: 'Audience and wealth tier (from your assessment)', done: geoAud.gens.length > 0 && geoAud.tiers.length > 0, gain: (geoAud.gens.length || geoAud.tiers.length) ? `Generations: ${geoAud.gens.join(', ') || 'not set'}. Wealth tiers: ${geoAud.tiers.join(', ') || 'not set'}. Every plan, forecast and draft starts from these answers.` : 'Carried over from the assessment. Confirm who you sell to and their wealth tier so every plan starts from the right audience.', step: 'companyProfile' },
-      { label: 'Where your customers live (GEO)', done: geoAud.bookings > 0 || geoAud.custRows > 0, rows: geoAud.bookings || geoAud.custRows, gain: geoAud.top.length ? `Customers by geography from your uploaded files. Largest markets so far: ${geoAud.top.join(', ')}. Markets you own are the ones where your customer density, relative to population, runs well above your own average (a penetration index of 150 or more). This uses only your customers and population, no competitor data.` : 'Upload a transaction or customer file that includes where each customer lives. The Brain maps your customers by market, finds the markets you own from your customer density relative to population, and uses them for geo tests and look-alike markets.', step: 'bulkUpload' },
+      { label: 'Where your customers live (GEO)', done: geoAud.bookings > 0 || geoAud.custRows > 0, rows: geoAud.bookings || geoAud.custRows, gain: geoAud.top.length ? `Customers by geography from your uploaded files. Largest markets so far: ${geoAud.top.join(', ')}. Markets you own are the ones where your customer density, relative to population, runs well above your own average (a penetration index of 150 or more). This uses only your customers and population, no competitor data.` : 'Comes from your customer-level transaction file, so there is nothing separate to upload. Include each customer\'s postal code (and state if you have it), and this ticks itself off. The Brain maps your customers by market, finds the markets you own from your customer density relative to population, and uses them for geo tests and look-alike markets.', step: 'bulkUpload' },
       { label: 'How you sell', done: (() => { try { const j = JSON.parse(A('onboardingSurveyJson') || '{}'); const c = j.core || j; return !!(((Array.isArray(c.transactionChannels) && c.transactionChannels.length) || c.primaryTransactionPath) && c.thirdPartyCloses); } catch (e){ return false; } })(), gain: 'Where purchases happen and their share of sales, call center hours, whether a partner closes, and how well you can measure results. Shapes copy, media planning and analysis.', step: 'howYouSell' },
       { label: 'Corporate goals: your 3-year business growth plan', done: String(A('corporateGoals') || '').trim().length >= 20, gain: 'Where the business is going over three years, year by year. The Brain weighs every campaign, forecast and recommendation against it.', step: 'corporateGoals' },
       { label: 'Competitive positioning', done: yes(A('competitivePositioningApproved')), gain: 'Add up to 5 competitors and industry trends, and develop battle briefs. Results appear in Strategy.', step: 'competitivePositioning' } ] },
@@ -28603,7 +28635,8 @@ function sendJson(res, status, obj){
   res.end(body);
 }
 
-function readBody(req){
+function readBody(req, maxBytes){
+  const cap = maxBytes || 40_000_000;
   return new Promise((resolve, reject) => {
     let data = '';
     // Raised from 2MB (round 132bp) — the shared uploads pipeline now also
@@ -28614,7 +28647,7 @@ function readBody(req){
     // needed headroom above the prior 20MB ceiling or every video at or
     // near that cap would hit this connection-reset path before
     // analyzeVideoSample's own, cleaner error response ever ran.
-    req.on('data', chunk => { data += chunk; if (data.length > 40_000_000) req.destroy(); });
+    req.on('data', chunk => { data += chunk; if (data.length > cap) req.destroy(); });
     req.on('end', () => {
       if (!data) return resolve({});
       try { resolve(JSON.parse(data)); }
@@ -29311,8 +29344,99 @@ function decodeDataUrlBuffer(dataUrl){
 // corrupt file, a format edge case pdf-parse's bundled parser can't read,
 // an unexpected mimeType — returns null rather than throwing, so one bad
 // sample can never break a real copy-generation request.
+async function analyzeSampleStyleText(accountId, sample, text){
+  let parsed;
+  try {
+    parsed = await callClaudeForJSON({
+      model: ANTHROPIC_STANDARD_MODEL,
+      maxTokens: 500,
+      content: `Read this real writing sample (category: ${categoryLabel(sample.category)}, from ${sample.title}) and describe the concrete style patterns it shows — tone, vocabulary choices, sentence rhythm/length, and structural habits (how it opens, how it closes, how it uses numbers/lists/questions). Ground everything in what's actually on the page — never a generic description that could apply to any brand's writing.
+
+Sample text:
+${text.slice(0, 12000)}
+
+Write 1-3 concrete, specific observations as a single short paragraph (this is a bonus specificity layer on top of the account's Voice Guide, not a replacement for it — keep it factual, not prescriptive). Submit via the submit_style_patterns tool.`,
+      toolName: 'submit_style_patterns',
+      toolDescription: 'Submit the observed style patterns for this sample.',
+      schema: { type: 'object', properties: { summary: { type: 'string' } }, required: ['summary'] }
+    });
+  } catch (e){ const err = new Error('Style analysis failed: ' + e.message); err.statusCode = 502; throw err; }
+  const summary = (parsed.summary || '').trim();
+  if (!summary){ const err = new Error('Style analysis returned nothing usable.'); err.statusCode = 422; throw err; }
+  const contributionId = createBrandWritingSampleStyleContribution(accountId, sample.id, sample.category, { summary, analyzedAt: new Date().toISOString() });
+  return { contributionId, summary };
+}
+
+
+// Brand voice built from the weighted sample set (2026-12-25). Samples are weighted by SAMPLE_CATEGORY_WEIGHT; PR / internal comms
+// (weight 0) and video (campaign-side only) are left out; the result is a DRAFT the client reviews and edits before it is approved.
+async function voiceSampleList(accountId){
+  const rows = db.prepare(`SELECT * FROM brand_writing_samples WHERE accountId = ? AND (excluded IS NULL OR excluded = 0) AND (uploadedFileId IS NOT NULL OR sourceType = 'url_fetch')`).all(accountId);
+  const patterns = {};
+  try { getBrandWritingSampleStyleContributions(accountId).filter(c => c.status !== 'removed').forEach(c => { let o = null; try { o = JSON.parse(c.contentJson); } catch (e){} if (o && o.summary && !patterns[c.sampleId]) patterns[c.sampleId] = String(o.summary); }); } catch (e){}
+  const out = [];
+  for (const sm of rows){
+    if (sm.sourceType === 'video_analysis' || VIDEO_SAMPLE_CATEGORIES.has(sm.category)) continue;
+    const weight = sampleWeight(sm);
+    if (!(weight > 0)) continue;
+    let text = '';
+    try {
+      if (sm.sourceType === 'url_fetch') text = sm.extractedText || '';
+      else { const file = db.prepare('SELECT * FROM uploaded_files WHERE id = ?').get(sm.uploadedFileId); text = await extractSampleText(file) || ''; }
+    } catch (e){}
+    text = String(text).replace(/\s+/g, ' ').trim();
+    if (text.length < 80) continue;
+    out.push({ id: sm.id, title: sm.title, category: sm.category, categoryLabel: categoryLabel(sm.category), docDate: sm.docDate, outcome: sm.outcome || null, weight, text, pattern: patterns[sm.id] || '' });
+  }
+  out.sort((a, b) => b.weight - a.weight || String(b.docDate).localeCompare(String(a.docDate)));
+  return out;
+}
+async function buildBrandVoiceDraft(accountId){
+  const list = await voiceSampleList(accountId);
+  if (list.length < 2) { const e = new Error('Add at least two readable sample writings first (' + list.length + ' usable now). A voice needs more than one sample to show a pattern.'); e.statusCode = 400; throw e; }
+  const use = list.slice(0, 12);
+  const blocks = use.map((x, i) => `SAMPLE ${i + 1}: "${x.title}" (${x.categoryLabel}, ${x.docDate}, weight ${x.weight}${x.outcome === 'rejected' ? ', CLIENT-REJECTED: an example of what NOT to do' : x.outcome === 'approved' ? ', client-approved' : ''})\n${x.pattern ? 'Observed style: ' + x.pattern.slice(0, 500) + '\n' : ''}Excerpt: ${x.text.slice(0, 1200)}`);
+  const out = await callClaudeForJSON({ model: ANTHROPIC_STANDARD_MODEL, maxTokens: 1100, timeoutMs: 70000, toolName: 'submit_brand_voice', toolDescription: 'Submit the brand voice drawn from the weighted samples.',
+    schema: { type: 'object', properties: {
+      overall: { type: 'string', description: 'Three to five sentences describing the brand voice shared across the samples.' },
+      consistent: { type: 'array', items: { type: 'string' }, description: '4 to 7 traits that hold across several of the heavier-weighted samples: tone, vocabulary, sentence rhythm, structure.' },
+      byPurpose: { type: 'array', items: { type: 'object', properties: { purpose: { type: 'string' }, note: { type: 'string' } }, required: ['purpose', 'note'] }, description: 'How the voice shifts by writing purpose, only where the samples show a real difference.' },
+      avoid: { type: 'array', items: { type: 'string' }, description: 'What the samples never do, or what rejected samples show to avoid.' }
+    }, required: ['overall', 'consistent', 'byPurpose', 'avoid'] },
+    content: `Draw one brand voice from these real writing samples. Each has a WEIGHT showing how much it should count: a trait shared across heavier-weighted samples (brochures, campaign work, approved copy) outweighs a trait seen only in a lighter one (an email, a template). A quirk of a single sample is not a brand rule, so leave it out. Treat anything marked rejected as what to avoid.\n\nRules:\n- Describe voice and style only: tone, vocabulary, sentence rhythm, structure, register.\n- Do not repeat prices, dates, offers, promotions, statistics or product facts from the samples.\n- Use only what the samples show. Do not invent.\n\n${blocks.join('\n\n')}\n\nSubmit via the submit_brand_voice tool.` });
+  const list2 = (a) => (Array.isArray(a) ? a : []).map(x => String(x || '').trim().replace(/[.;]+$/, '')).filter(Boolean);
+  const text = [
+    String(out.overall || '').trim(),
+    list2(out.consistent).length ? 'Consistent across your samples: ' + list2(out.consistent).join('; ') + '.' : '',
+    (Array.isArray(out.byPurpose) ? out.byPurpose : []).filter(p => p && p.purpose && p.note).length ? 'By writing purpose:\n' + out.byPurpose.filter(p => p && p.purpose && p.note).map(p => `- ${String(p.purpose).trim()}: ${String(p.note).trim()}`).join('\n') : '',
+    list2(out.avoid).length ? 'Avoid: ' + list2(out.avoid).join('; ') + '.' : ''
+  ].filter(Boolean).join('\n\n');
+  return { text, used: use.map(x => ({ title: x.title, category: x.categoryLabel, weight: x.weight, docDate: x.docDate })), considered: list.length };
+}
+// Positioning statement plus the approved brand voice, for every prompt that reads the account's voice.
+function voiceGuideFor(account){
+  const pos = String(aliasVal(account, 'voiceGuideText') || '').trim();
+  const bv = String(aliasVal(account, 'brandVoiceText') || '').trim();
+  const approvedDesc = aliasVal(account, 'brandDescriptionApproved') == 1 ? String(aliasVal(account, 'assessmentDescription') || '').trim() : '';
+  return [
+    pos && ('BRAND POSITIONING STATEMENT (the client\'s own wording):\n' + pos),
+    approvedDesc && ('BRAND DESCRIPTION PROMPT (approved by the client; it already combines their positioning, products, style guide, weighted sample writings and website):\n' + approvedDesc),
+    bv && ('BRAND VOICE (drawn from the client\'s weighted sample writings and approved by the client):\n' + bv)
+  ].filter(Boolean).join('\n\n').slice(0, 3200);
+}
+
 async function extractSampleText(uploadedFile){
-  if (!uploadedFile || !uploadedFile.dataUrl) return null;
+  if (!uploadedFile) return null;
+  // Text read once at upload and stored on the sample: no re-parse, and the
+  // original file can be removed without losing the sample.
+  try {
+    if (uploadedFile.id){
+      const st = db.prepare('SELECT extractedText FROM brand_writing_samples WHERE uploadedFileId = ? AND extractedText IS NOT NULL').get(uploadedFile.id);
+      const stored = st && aliasVal(st, 'extractedText');
+      if (stored && String(stored).trim()) return String(stored);
+    }
+  } catch (e){}
+  if (!uploadedFile.dataUrl) return null;
   const decoded = decodeDataUrlBuffer(uploadedFile.dataUrl);
   if (!decoded) return null;
   const mime = (uploadedFile.mimeType || decoded.mimeType || '').toLowerCase();
@@ -29603,6 +29727,10 @@ const categoryLabel = (id) => (BRAND_WRITING_SAMPLE_CATEGORIES.find(c => c.id ==
 //      only, never Brand Voice. Every other call site keeps the old
 //      default (true) and is unaffected.
 const VIDEO_SAMPLE_CATEGORIES = new Set(['marketing_campaign_video', 'video_script']);
+// 2026-12-20 — a sample can be tagged to several product groups and several destinations. They are stored in one text column joined with "|"
+// (a single value is unchanged). A caller may pass a list (array) or a string; either way they are cleaned, de-duplicated and re-joined.
+function sampleTagList(v){ const arr = Array.isArray(v) ? v : String(v || '').split('|'); const seen = new Set(); const out = []; arr.forEach(x => { const t = String(x || '').replace(/\s+/g, ' ').trim().slice(0, 120); if (t && !seen.has(t.toLowerCase())){ seen.add(t.toLowerCase()); out.push(t); } }); return out.slice(0, 20); }
+function sampleTagValue(v){ const l = sampleTagList(v); return l.length ? l.join('|') : null; }
 async function brandWritingSampleContext(accountId, opts){
   opts = opts || {};
   const includeVideo = opts.includeVideo !== false;
@@ -29638,9 +29766,8 @@ async function brandWritingSampleContext(accountId, opts){
       `SELECT * FROM brand_writing_samples WHERE accountId = ? AND (excluded IS NULL OR excluded = 0)
        AND category NOT IN ('pr', 'internal_comms')
        AND (uploadedFileId IS NOT NULL OR sourceType = 'video_analysis')
-       ${creativeMarketScope ? 'AND (creativeMarket IS NULL OR creativeMarket = ?)' : ''}
        ORDER BY docDate DESC, createdAt DESC`
-    ).all(...(creativeMarketScope ? [accountId, creativeMarketScope] : [accountId]));
+    ).all(accountId).filter(sm => !creativeMarketScope || !sampleTagList(sm.creativeMarket).length || sampleTagList(sm.creativeMarket).some(t => t.toLowerCase() === creativeMarketScope.toLowerCase()));
     const eligible = includeVideo
       ? samples
       : samples.filter(s => s.sourceType !== 'video_analysis' && !VIDEO_SAMPLE_CATEGORIES.has(s.category));
@@ -34642,7 +34769,7 @@ async function generateVendorBrandVoiceCopy(vendorKey, account, extra, timeoutMs
     // 2026-09-13 fix, per direct instruction — video belongs to Campaign
     // Copy's sample context, not Overall Voice/Brand Voice generation.
     const sampleContext = await brandWritingSampleContext(account.accountId, { includeVideo: false });
-    const voiceGuideText = (account.voiceGuideText || '').slice(0, 1200).trim();
+    const voiceGuideText = voiceGuideFor(account);
     // 2026-09-12, per direct instruction ("Agentic Optimization... we don't
     // want to waste clients time asking for sample writings and other work
     // if it adds no incremental value downstream") — the account's own real
@@ -35049,6 +35176,22 @@ createTableIfNeeded(`
     createdAt TEXT NOT NULL
   );
 `);
+// Comparison pages (2026-12-30): one client-owned "X vs competitor" page per competitor, built from the Battle Brief, reviewed and approved by a person before it can be exported.
+createTableIfNeeded(`
+  CREATE TABLE IF NOT EXISTS account_comparison_pages (
+    accountId TEXT NOT NULL,
+    competitorKey TEXT NOT NULL,
+    competitorName TEXT,
+    contentJson TEXT,
+    status TEXT,
+    briefStamp TEXT,
+    createdAt TEXT,
+    updatedAt TEXT,
+    approvedAt TEXT,
+    approvedBy TEXT,
+    PRIMARY KEY (accountId, competitorKey)
+  );
+`);
 ensureColumn('accounts', 'industryTrendsUpdatedAt', 'TEXT');
 
 // Products (2026-12-01): one row per product line that needs its own targeting (different customers, price points).
@@ -35082,16 +35225,69 @@ createTableIfNeeded(`
     createdAt TEXT NOT NULL
   );
 `);
+ensureColumn('account_products', 'focusJson', 'TEXT');
+ensureColumn('account_products', 'productCode', 'TEXT');
 function productShape(r){
-  return { id: aliasVal(r, 'productId'), title: aliasVal(r, 'title'), description: aliasVal(r, 'description') || '', avgPrice: aliasVal(r, 'avgPrice') || '', demographicText: aliasVal(r, 'demographicText') || '', demographicFile: aliasVal(r, 'demographicFile') || '', personaText: aliasVal(r, 'personaText') || '', personaFile: aliasVal(r, 'personaFile') || '', updatedAt: aliasVal(r, 'updatedAt') || aliasVal(r, 'createdAt') };
+  return { id: aliasVal(r, 'productId'), title: aliasVal(r, 'title'), description: aliasVal(r, 'description') || '', avgPrice: aliasVal(r, 'avgPrice') || '', demographicText: aliasVal(r, 'demographicText') || '', demographicFile: aliasVal(r, 'demographicFile') || '', personaText: aliasVal(r, 'personaText') || '', personaFile: aliasVal(r, 'personaFile') || '', productCode: aliasVal(r, 'productCode') || '', focus: (() => { try { const j = JSON.parse(aliasVal(r, 'focusJson') || '[]'); return Array.isArray(j) ? j : []; } catch (e){ return []; } })(), updatedAt: aliasVal(r, 'updatedAt') || aliasVal(r, 'createdAt') };
 }
 function listAccountProducts(accountId){
   try { return db.prepare('SELECT * FROM account_products WHERE accountId = ? ORDER BY sortOrder, createdAt').all(accountId).map(productShape); } catch (e){ return []; }
 }
+// Product price and age from the transaction file (2026-12-28): last 12 months of data on file, by product group.
+function ageMean(a){ return a.length ? a.reduce((x, y) => x + y, 0) / a.length : null; }
+function ageMedian(a){ if (!a.length) return null; const s = a.slice().sort((x, y) => x - y), n = s.length; return n % 2 ? s[(n - 1) / 2] : (s[n / 2 - 1] + s[n / 2]) / 2; }
+const age1 = v => v == null ? null : Math.round(v * 10) / 10;
+// Plain-language read of how trip length (days per transaction) lines up with guest age, for one product. Describes an association only.
+function productAgeInsight(g, focusList){
+  const out = [];
+  const tx = Object.values(g.tx || {}).filter(t => t.d > 0 && t.ages.length);
+  if (tx.length >= 200){
+    const days = tx.map(t => t.d).sort((a, b) => a - b);
+    const lo = days[Math.floor(days.length * 0.33)], hi = days[Math.floor(days.length * 0.67)];
+    if (hi > lo){
+      const sh = [], lg = [];
+      tx.forEach(t => { if (t.d <= lo) sh.push(...t.ages); else if (t.d >= hi) lg.push(...t.ages); });
+      if (sh.length >= 100 && lg.length >= 100){
+        const a = ageMean(sh), b = ageMean(lg), diff = b - a;
+        if (Math.abs(diff) < 1) out.push(`Age is about the same across trip lengths: ${age1(b)} on trips of ${hi}+ days against ${age1(a)} on trips of ${lo} days or fewer.`);
+        else out.push(`Age ${diff > 0 ? 'rises' : 'falls'} with trip length: guests on trips of ${hi}+ days average ${age1(b)}, ${Math.abs(age1(diff))} years ${diff > 0 ? 'older' : 'younger'} than the ${age1(a)} on trips of ${lo} days or fewer.`);
+      }
+    }
+  }
+  const f = (focusList || []).filter(x => x.ageN >= 100 && x.avgAge != null && x.avgTripDays != null).sort((p, q) => p.avgAge - q.avgAge);
+  if (f.length >= 2){
+    const y = f[0], o = f[f.length - 1], gap = age1(o.avgAge - y.avgAge);
+    if (gap >= 0.5){
+      const longer = o.avgTripDays - y.avgTripDays;
+      out.push(`${o.name} guests average ${o.avgAge}, ${gap} years older than ${y.name} (${y.avgAge}). ${o.name} trips run ${o.avgTripDays} days per transaction against ${y.avgTripDays}, ${longer >= 0.5 ? 'so the longer trips go with the older guests' : longer <= -0.5 ? 'so trip length does not explain the gap; the older guests take the shorter trips' : 'so trip length does not explain the gap'}.`);
+    }
+  }
+  return out.join(' ');
+}
+function productTxnStats(accountId){
+  const settings = getTransactionSettings(accountId);
+  let rows = [];
+  try { rows = db.prepare('SELECT year, month, "productGroup", "bookingCode", "bookingType", "promoType", "creativeFocus", "bookingStatus", "grossRevenue", "netRevenue", age, "tripDays", "creativeFocus" FROM account_guest_bookings WHERE accountId = ?').all(accountId); } catch (e){ rows = []; }
+  const kept = rows.filter(r0 => rowCounts(r0, settings)).map(r0 => ({ ym: Number(r0.year) * 12 + Number(r0.month) - 1, year: Number(r0.year), month: Number(r0.month), group: String(aliasVal(r0, 'productGroup') || '').trim(), code: String(aliasVal(r0, 'bookingCode') || ''), gross: Number(aliasVal(r0, 'grossRevenue')) || 0, age: Number(aliasVal(r0, 'age')) || 0, days: Number(aliasVal(r0, 'tripDays')) || 0, focus: (() => { const f = String(aliasVal(r0, 'creativeFocus') || '').trim().toUpperCase(); return /^SOUTH AMERICA/.test(f) ? 'ANTARCTICA' : f; })() }));
+  if (!kept.length) return { hasData: false, groups: [] };
+  const last = Math.max.apply(null, kept.map(r => r.ym)), first = last - 23; // trailing 24 months
+  const win = kept.filter(r => r.ym >= first && r.ym <= last);
+  const mn = (ym) => ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'][ym % 12] + ' ' + Math.floor(ym / 12);
+  const by = {};
+  win.forEach(r => { const g = by[r.group] = by[r.group] || { group: r.group, guests: 0, gross: 0, codes: new Set(), ages: [], dGross: 0, dDays: 0, dGuests: 0, foc: {} }; g.guests += 1; if (r.focus){ const fo = g.foc[r.focus] = g.foc[r.focus] || { guests: 0, dGross: 0, dDays: 0 }; fo.guests += 1; if (r.days > 0 && r.gross > 0){ fo.dGross += r.gross; fo.dDays += r.days; } } g.gross += r.gross; g.codes.add(r.code); if (r.days > 0 && r.gross > 0){ g.dGross += r.gross; g.dDays += r.days; g.dGuests += 1; } if (r.age > 0 && r.age < 110) g.ages.push(r.age); });
+  win.forEach(r => { const g = by[r.group]; if (!g) return; g.tx = g.tx || {}; const t = g.tx[r.code] = g.tx[r.code] || { d: 0, ages: [] }; if (r.days > t.d) t.d = r.days; const okAge = r.age > 0 && r.age < 110; if (okAge) t.ages.push(r.age); if (r.focus && g.foc[r.focus]){ const fo = g.foc[r.focus]; fo.ages = fo.ages || []; fo.tx = fo.tx || {}; if (okAge) fo.ages.push(r.age); if (r.days > (fo.tx[r.code] || 0)) fo.tx[r.code] = r.days; } });
+  const groups = Object.values(by).filter(g => g.group).map(g => {
+    const ages = g.ages.sort((a, b) => a - b); const n = ages.length;
+    const med = n ? (n % 2 ? ages[(n - 1) / 2] : (ages[n / 2 - 1] + ages[n / 2]) / 2) : null;
+    return { group: g.group, guests: g.guests, transactions: g.codes.size, avgPerGuest: g.guests && g.gross > 0 ? Math.round(g.gross / g.guests) : null, focus: Object.keys(g.foc).map(k => ({ name: k.toLowerCase().replace(/\b\w/g, c => c.toUpperCase()), guests: g.foc[k].guests, perGuestDay: g.foc[k].dDays > 0 ? Math.round(g.foc[k].dGross / g.foc[k].dDays) : null, ageN: (g.foc[k].ages || []).length, avgAge: age1(ageMean(g.foc[k].ages || [])), medianAge: age1(ageMedian(g.foc[k].ages || [])), avgTripDays: (() => { const d = Object.values(g.foc[k].tx || {}).filter(v => v > 0); return d.length ? age1(ageMean(d)) : null; })() })).sort((a, b) => b.guests - a.guests), avgPerGuestDay: g.dDays > 0 ? Math.round(g.dGross / g.dDays) : null, avgTripDays: g.dGuests > 0 ? Math.round(g.dDays / g.dGuests * 10) / 10 : null, avgPerTransaction: g.codes.size && g.gross > 0 ? Math.round(g.gross / g.codes.size) : null, ageN: n, avgAge: n ? Math.round(ages.reduce((a, b) => a + b, 0) / n * 10) / 10 : null, medianAge: med == null ? null : Math.round(med * 10) / 10 };
+  }).sort((a, b) => b.guests - a.guests);
+  groups.forEach(gr => { try { gr.ageNote = productAgeInsight(by[gr.group], gr.focus); } catch (e){ gr.ageNote = ''; } });
+  return { hasData: true, from: mn(first), to: mn(last), groups };
+}
 function productsPromptBlock(accountId){
   const list = listAccountProducts(accountId);
   if (!list.length) return '';
-  return 'Product lines (each is targeted separately; use the matching one when writing or planning):\n' + list.slice(0, 12).map(p => `- ${p.title}${p.avgPrice ? ` (average price ${String(p.avgPrice).slice(0, 40)})` : ''}: ${String(p.description || '').slice(0, 300)}${p.demographicText ? ` Who buys: ${String(p.demographicText).slice(0, 300)}` : ''}${p.personaText ? ` Persona: ${String(p.personaText).slice(0, 300)}` : ''}`).join('\n');
+  return 'Product lines (each is targeted separately; use the matching one when writing or planning):\n' + list.slice(0, 12).map(p => `- ${p.title}${p.avgPrice ? ` (average price ${String(p.avgPrice).slice(0, 40)})` : ''}: ${String(p.description || '').slice(0, 300)}${p.demographicText ? ` Who buys: ${String(p.demographicText).slice(0, 300)}` : ''}${p.personaText ? ` Persona: ${String(p.personaText).slice(0, 300)}` : ''}${(p.focus || []).length ? ` Creative focus groups (revenue per guest per trip day, trailing 24 months): ${p.focus.slice(0, 8).map(f => `${f.name}${f.perGuestDay ? ' $' + f.perGuestDay : ''}${f.avgAge ? ', average age ' + f.avgAge : ''}`).join('; ')}.` : ''}`).join('\n');
 }
 const WEBSITE_KEEP_RUNS = 3;
 const WEBSITE_RUN_DAYS = 30;
@@ -36257,6 +36453,112 @@ function ciDocParts(row){
   const splitLead = (t, fb) => { t = String(t || '').trim(); const m = /^(.{8,80}?[:.])\s+(\S[\s\S]*)$/.exec(t); return m ? { lead: m[1], text: m[2] } : { lead: fb, text: t }; };
   return { srcs, cite, splitLead, srcUrls: srcs.map(x => x.url) };
 }
+
+// ---- Comparison page (AEO / GEO / SEO) built from a Battle Brief ----
+const CI_COMPARE_SCHEMA = { type: 'object', properties: {
+  pageTitle: { type: 'string' }, metaDescription: { type: 'string' }, h1: { type: 'string' },
+  directAnswer: { type: 'string' },
+  whoItSuits: { type: 'object', properties: { client: { type: 'array', items: { type: 'string' } }, competitor: { type: 'array', items: { type: 'string' } } }, required: ['client', 'competitor'] },
+  rows: { type: 'array', items: { type: 'object', properties: { topic: { type: 'string' }, client: { type: 'string' }, competitor: { type: 'string' }, sources: { type: 'array', items: { type: 'string' } } }, required: ['topic', 'client', 'competitor', 'sources'] } },
+  priceNote: { type: 'string' },
+  faq: { type: 'array', items: { type: 'object', properties: { q: { type: 'string' }, a: { type: 'string' }, sources: { type: 'array', items: { type: 'string' } } }, required: ['q', 'a', 'sources'] } },
+  reviewNotes: { type: 'array', items: { type: 'string' } }
+}, required: ['pageTitle', 'metaDescription', 'h1', 'directAnswer', 'whoItSuits', 'rows', 'priceNote', 'faq', 'reviewNotes'] };
+
+async function ciBuildComparisonPage(account, row, accountId){
+  const co = account.company || 'the client'; const comp = row.competitorName;
+  let price = ''; try { price = priceSynopsis(accountId, comp) || ''; } catch (e){}
+  const srcList = (row.sources || []).map(s => `[${s.id}] ${s.kind}: ${s.title} (${s.url})`).join('\n');
+  let voice = ''; try { voice = voiceGuideFor(account); } catch (e){}
+  const prompt = `Write the content of a public comparison page, "${co} vs ${comp}", owned by ${co}. It must be useful to a traveler deciding between the two AND easy for search engines and AI answer engines to quote accurately.
+
+CLIENT: ${co}; website ${account.websiteUrl || '(not set)'}; industry ${account.industry || '(not set)'}.
+${voice ? 'CLIENT VOICE AND POSITIONING:\n' + voice + '\n' : ''}
+BATTLE BRIEF (already researched; the only source for claims about the client and for the comparison):
+${JSON.stringify(row.battleBrief).slice(0, 14000)}
+
+COMPETITOR PROFILE (public sources; ids refer to the source list):
+${JSON.stringify(row.profile).slice(0, 12000)}
+
+SOURCE LIST:
+${srcList}
+
+COMPETITOR ADVERTISED PRICE FACTS (internal read; the client's own paid figures must NOT appear on the public page):
+${price || '(none captured)'}
+
+Rules:
+- Lead with the answer. directAnswer is 45 to 70 words, plain, balanced, names both companies, and states who each suits. No superlatives (best, leading, #1, unmatched) and no claim that cannot be traced to the Battle Brief.
+- Be fair. Include what ${comp} does well, taken from "where they win". A page that only flatters the client is not cited and is not trusted.
+- rows: 6 to 9 comparison topics (for example itinerary style, ship size and guest numbers, inclusions, pace, who it suits). Every competitor statement cites source ids from the list. If a competitor fact has no source, leave competitor as "Not stated publicly" and sources empty. Never guess.
+- priceNote: only mention competitor advertised prices when the price facts show at least some were checked by a person, say they are advertised per person per day, and give the capture date. Do not state the client's own paid figures. If prices are not confirmed, write "Prices change often. Check each company's website for current fares." and nothing else.
+- faq: 6 to 8 questions phrased the way travelers ask an AI assistant ("Is ${co} or ${comp} better for ...?", "What is the difference between ...?"). Each answer is 30 to 70 words, self-contained, balanced, and names both companies. Cite source ids for competitor facts.
+- reviewNotes: 3 to 6 short notes telling the reviewer what to verify before publishing (unconfirmed claims, anything that could read as a comparative advertising claim, anything needing legal review).
+- Do not invent facts about either company. Plain language. No emoji.
+
+${VL_VOICE()}
+
+Submit via the comparison_page tool.`;
+  const out = await callClaudeForJSON({ model: ANTHROPIC_STANDARD_MODEL, maxTokens: 5000, content: prompt, toolName: 'comparison_page', toolDescription: 'Submit the comparison page content.', schema: CI_COMPARE_SCHEMA, timeoutMs: 120000 });
+  out.rows = (out.rows || []).map(r => Object.assign({}, r, { checked: false }));
+  out.faq = out.faq || [];
+  out.canonicalUrl = '';
+  return out;
+}
+function cmpEsc(t){ return String(t == null ? '' : t).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'); }
+function cmpUnsupported(c){
+  const out = [];
+  (c.rows || []).forEach((r, i) => { const said = String(r.competitor || '').trim(); if (said && !/^not stated publicly/i.test(said) && !(r.sources && r.sources.length) && !r.checked) out.push('Row ' + (i + 1) + ' (' + (r.topic || '') + ')'); });
+  (c.faq || []).forEach((f, i) => { if (!(f.sources && f.sources.length) && !f.checked) out.push('FAQ ' + (i + 1)); });
+  return out;
+}
+function cmpRenderHtml(account, row, c, brand, reviewedOn){
+  const co = account.company || ''; const comp = row.competitorName || '';
+  const prim = /^#[0-9a-f]{6}$/i.test(String((brand && brand.primary) || '')) ? brand.primary : '#1F2A44';
+  const acc = /^#[0-9a-f]{6}$/i.test(String((brand && brand.accent) || '')) ? brand.accent : '#B8863B';
+  const srcMap = {}; (row.sources || []).forEach(s => { srcMap[s.id] = s; });
+  const used = []; const cite = ids => (ids || []).map(id => { const s = srcMap[id]; if (!s) return ''; let n = used.indexOf(id); if (n < 0){ used.push(id); n = used.length - 1; } return '<sup><a href="#src' + (n + 1) + '">' + (n + 1) + '</a></sup>'; }).join('');
+  const rowsHtml = (c.rows || []).map(r => '<tr><th scope="row">' + cmpEsc(r.topic) + '</th><td>' + cmpEsc(r.client) + '</td><td>' + cmpEsc(r.competitor) + cite(r.sources) + '</td></tr>').join('');
+  const faqHtml = (c.faq || []).map(f => '<h3>' + cmpEsc(f.q) + '</h3><p>' + cmpEsc(f.a) + cite(f.sources) + '</p>').join('');
+  const li = a => (a || []).map(x => '<li>' + cmpEsc(x) + '</li>').join('');
+  const srcHtml = used.map((id, i) => { const s = srcMap[id]; return '<li id="src' + (i + 1) + '"><a href="' + cmpEsc(s.url) + '" rel="noopener nofollow">' + cmpEsc(s.title || s.url) + '</a></li>'; }).join('');
+  const canon = String(c.canonicalUrl || '').trim();
+  const date = reviewedOn || new Date().toISOString().slice(0, 10);
+  const ld = [
+    { '@context': 'https://schema.org', '@type': 'WebPage', name: c.pageTitle, description: c.metaDescription, dateModified: date, url: canon || undefined, about: [{ '@type': 'Organization', name: co, url: account.websiteUrl || undefined }, { '@type': 'Organization', name: comp, url: row.websiteUrl || undefined }] },
+    { '@context': 'https://schema.org', '@type': 'FAQPage', mainEntity: (c.faq || []).map(f => ({ '@type': 'Question', name: f.q, acceptedAnswer: { '@type': 'Answer', text: f.a } })) }
+  ];
+  const ldJson = JSON.stringify(ld).replace(/</g, '\\u003c');
+  return '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
+    + '<title>' + cmpEsc(c.pageTitle) + '</title><meta name="description" content="' + cmpEsc(c.metaDescription) + '">'
+    + (canon ? '<link rel="canonical" href="' + cmpEsc(canon) + '">' : '')
+    + '<meta property="og:title" content="' + cmpEsc(c.pageTitle) + '"><meta property="og:description" content="' + cmpEsc(c.metaDescription) + '"><meta property="og:type" content="article">'
+    + '<script type="application/ld+json">' + ldJson + '</script>'
+    + '<style>:root{--p:' + prim + ';--a:' + acc + ';--ink:#1d2330;--mut:#5b6474;--line:#d9dde4;--bg:#fff;--soft:#f5f6f8}'
+    + '@media(prefers-color-scheme:dark){:root{--ink:#e8eaf0;--mut:#a5adbb;--line:#364055;--bg:#141923;--soft:#1c2330}}'
+    + 'body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.6 Georgia,"Times New Roman",serif}main{max-width:820px;margin:0 auto;padding:32px 16px 64px}'
+    + 'header.hero{background:var(--p);color:#fff}header.hero .in{max-width:820px;margin:0 auto;padding:36px 16px}h1{font:700 2rem/1.2 system-ui,sans-serif;margin:0 0 8px;text-wrap:balance}'
+    + 'h2{font:700 1.35rem/1.3 system-ui,sans-serif;margin:36px 0 10px;color:var(--p)}h3{font:600 1.05rem/1.4 system-ui,sans-serif;margin:22px 0 4px}'
+    + '@media(prefers-color-scheme:dark){h2{color:var(--a)}}'
+    + '.answer{background:var(--soft);border-left:4px solid var(--a);padding:14px 18px;border-radius:4px;font-size:1.05rem}'
+    + '.tw{overflow-x:auto}table{border-collapse:collapse;width:100%;font:15px/1.5 system-ui,sans-serif}th,td{border:1px solid var(--line);padding:9px 11px;text-align:left;vertical-align:top}thead th{background:var(--p);color:#fff}tbody th{background:var(--soft);width:22%}'
+    + '.two{display:grid;grid-template-columns:1fr 1fr;gap:18px}@media(max-width:640px){.two{grid-template-columns:1fr}}'
+    + 'small,.note{color:var(--mut);font:13px/1.5 system-ui,sans-serif}a{color:var(--p)}@media(prefers-color-scheme:dark){a{color:var(--a)}}ol{padding-left:20px}</style></head><body>'
+    + '<header class="hero"><div class="in"><h1>' + cmpEsc(c.h1) + '</h1><small style="color:#fff;opacity:.85">Last reviewed ' + cmpEsc(date) + '</small></div></header><main>'
+    + '<p class="answer">' + cmpEsc(c.directAnswer) + '</p>'
+    + '<h2>Who each one suits</h2><div class="two"><div><h3>' + cmpEsc(co) + '</h3><ul>' + li(c.whoItSuits && c.whoItSuits.client) + '</ul></div><div><h3>' + cmpEsc(comp) + '</h3><ul>' + li(c.whoItSuits && c.whoItSuits.competitor) + '</ul></div></div>'
+    + '<h2>' + cmpEsc(co) + ' and ' + cmpEsc(comp) + ' side by side</h2><div class="tw"><table><thead><tr><th scope="col">Topic</th><th scope="col">' + cmpEsc(co) + '</th><th scope="col">' + cmpEsc(comp) + '</th></tr></thead><tbody>' + rowsHtml + '</tbody></table></div>'
+    + (c.priceNote ? '<h2>Prices</h2><p>' + cmpEsc(c.priceNote) + '</p>' : '')
+    + '<h2>Common questions</h2>' + faqHtml
+    + (srcHtml ? '<h2>Sources</h2><ol>' + srcHtml + '</ol>' : '')
+    + '<p class="note">This page is published by ' + cmpEsc(co) + '. ' + cmpEsc(comp) + ' is a separate company and is not affiliated with or endorsing this page. Comparisons use publicly available information as of ' + cmpEsc(date) + ' and may have changed. Check each company\'s website for current details.</p>'
+    + '</main></body></html>';
+}
+function cmpPublic(r){
+  if (!r) return null;
+  let content = null; try { content = JSON.parse(aliasVal(r, 'contentJson')); } catch (e){}
+  return { competitorName: aliasVal(r, 'competitorName'), content, status: aliasVal(r, 'status') || 'draft', createdAt: aliasVal(r, 'createdAt'), updatedAt: aliasVal(r, 'updatedAt'), approvedAt: aliasVal(r, 'approvedAt') || null, approvedBy: aliasVal(r, 'approvedBy') || null, briefStamp: aliasVal(r, 'briefStamp') || null };
+}
+
 function ciBattleDoc(account, row){
   const b = row.battleBrief || {}, p = row.profile || {}; const P = ciDocParts(row); const co = account.company || 'the client'; const comp = row.competitorName || 'the competitor';
   const sections = [];
@@ -36652,7 +36954,8 @@ function redactCandidatesForClient(candidates){
     // 2026-09-23 — "option to expand to a long format." Populated by POST
     // .../copy-interview/:interviewId/candidate/:key/expand; null until a
     // client explicitly asks for the long-form version of this candidate.
-    longCopy: c.longCopy || null
+    longCopy: c.longCopy || null,
+    optimized: !!c.optimized, optimizedFrom: c.optimizedFrom || null, optimizedBefore: (typeof c.optimizedBefore === 'number') ? c.optimizedBefore : null, optimizedChanges: c.optimizedChanges || null, optimizedRounds: c.optimizedRounds || null
   }));
 }
 
@@ -37801,7 +38104,7 @@ async function handleRequestInner(req, res) {
         dbReachable, dbMs, ...(dbError ? { dbError } : {}),
         queues: { claude: aiQueues.anthropic.snapshot(), openai: aiQueues.openai.snapshot(), xai: aiQueues.xai.snapshot(), gemini: aiQueues.gemini.snapshot(), voice: voiceQueue.snapshot() },
         dbHost: (() => { try { return process.env.DATABASE_URL ? new URL(process.env.DATABASE_URL).hostname : null; } catch (e){ return 'unparseable DATABASE_URL'; } })(),
-        buildStamp: '2026-12-17-invite-status', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
+        buildStamp: '2026-12-30-comparison-page', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
         interviewWeeklyCap: INTERVIEW_WEEKLY_CAP,
         xaiPrModel: (process.env.XAI_PR_MODEL || '').trim() || null,
         // 2026-09-27 — which vendor integrations this running instance has
@@ -37820,7 +38123,7 @@ async function handleRequestInner(req, res) {
           postmark: !!(process.env.POSTMARK_SERVER_TOKEN && process.env.POSTMARK_FROM_EMAIL), // email codes (not implemented for the site yet)
           hubspot: !!process.env.HUBSPOT_ACCESS_TOKEN,           // CRM sync
           census: !!process.env.CENSUS_API_KEY,                  // demographics
-          cloudmersive: !!process.env.CLOUDMERSIVE_API_KEY,      // upload virus/PII scan
+          cloudmersive: !!process.env.CLOUDMERSIVE_API_KEY, clamav: (()=>{ try { return checkClamscanAvailable(); } catch(e){ return false; } })(),      // upload virus/PII scan
           ga4: !!process.env.GA4_SERVICE_ACCOUNT_KEY_JSON,       // Google Analytics inbound
           snowflake: !!(process.env.SNOWFLAKE_ACCOUNT_IDENTIFIER && process.env.SNOWFLAKE_USERNAME && process.env.SNOWFLAKE_PRIVATE_KEY),
           adminApiToken: !!process.env.ADMIN_API_TOKEN,          // ops endpoints
@@ -39767,7 +40070,46 @@ async function handleRequestInner(req, res) {
       const accountId = decodeURIComponent(parts[2]);
       if (!requireAccount(req, res, accountId)) return;
       if (req.method === 'GET' && parts.length === 4) return sendJson(res, 200, { products: listAccountProducts(accountId) });
-      if (req.method === 'POST' && parts.length === 5 && parts[4] === 'extract'){
+      if (req.method === 'GET' && parts.length === 5 && parts[4] === 'txn-stats'){
+        return sendJson(res, 200, productTxnStats(accountId));
+      }
+      if (req.method === 'POST' && parts.length === 5 && parts[4] === 'describe'){
+        const b = await readBody(req);
+        const title = String(b.title || '').trim().slice(0, 120);
+        if (!title) return sendJson(res, 400, { error: 'Add the product title first, so we know which product to look for in your samples.' });
+        const norm = v => String(v || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+        const nt = norm(title);
+        // Sales data tells us which product group this title is and the typical trip length.
+        let stat = null; try { const st = productTxnStats(accountId); const bc = norm(b.productCode); stat = (bc ? (st.groups || []).find(g => norm(g.group) === bc) : null) || (st.groups || []).find(g => { const ng = norm(g.group); return nt && (ng === nt || nt.indexOf(ng) >= 0 || ng.indexOf(nt) >= 0); }) || null; } catch (e){}
+        const focusNames = new Set((Array.isArray(b.focus) && b.focus.length ? b.focus.map(f => f && f.name) : (stat && stat.focus || []).map(f => f.name)).map(norm).filter(Boolean));
+        const list = await voiceSampleList(accountId);
+        let tags = {}; try { db.prepare('SELECT id, "productGroup", "creativeMarket" FROM brand_writing_samples WHERE accountId = ?').all(accountId).forEach(r => { tags[r.id] = { pg: norm(aliasVal(r, 'productGroup')), cm: norm(aliasVal(r, 'creativeMarket')) }; }); } catch (e){}
+        const stop = new Set(['the', 'and', 'for', 'with', 'from', 'your', 'tour', 'tours', 'trip', 'trips']);
+        const toks = Array.from(new Set(nt.split(' ').filter(t => t.length >= 4 && !stop.has(t))));
+        const scored = list.map(x => {
+          const tg = tags[x.id] || { pg: '', cm: '' };
+          const low = x.text.toLowerCase();
+          const tagPg = !!tg.pg && !!nt && (tg.pg === nt || nt.indexOf(tg.pg) >= 0 || tg.pg.indexOf(nt) >= 0 || (stat && norm(stat.group) === tg.pg));
+          const tagCm = !!tg.cm && Array.from(focusNames).some(f => tg.cm === f || tg.cm.indexOf(f) >= 0 || f.indexOf(tg.cm) >= 0);
+          const hit = toks.filter(t => low.includes(t));
+          const score = (tagPg ? 100 : 0) + (tagCm ? 60 : 0) + hit.length * 10 + x.weight;
+          return { x, hit, tagged: tagPg || tagCm, score };
+        }).filter(r => r.tagged || (!b.taggedOnly && r.hit.length >= Math.min(toks.length, 2))).sort((p, q) => q.score - p.score).slice(0, 6);
+        if (!scored.length) return sendJson(res, 200, { drafted: false, reason: b.taggedOnly ? 'No brochure is mapped to this product yet. Tag one to it in Sample writings, then refresh.' : 'None of your readable sample writings are tagged to "' + title + '" or mention it. Tag a brochure to this product in Sample writings, or write the description yourself.' });
+        const blocks = scored.map((r, i) => `SAMPLE ${i + 1}: "${r.x.title}" (${r.x.categoryLabel})\n${r.x.text.slice(0, 2400)}`).join('\n\n');
+        const facts = stat ? `Sales data, trailing 24 months: ${stat.avgTripDays ? 'guests travel an average of ' + stat.avgTripDays + ' days. ' : ''}${(stat.focus || []).length ? 'Destinations: ' + stat.focus.map(f => f.name).join(', ') + '.' : ''}` : '';
+        let out;
+        try {
+          out = await callClaudeForJSON({ model: ANTHROPIC_STANDARD_MODEL, maxTokens: 500, timeoutMs: 60000, toolName: 'submit_product_description', toolDescription: 'Submit the product description.',
+            schema: { type: 'object', properties: { description: { type: 'string', description: 'Plain prose, 95 words or fewer.' } }, required: ['description'] },
+            content: `Write a product description for "${title}" to sit at the top of product-specific media briefs. HARD LIMIT: 95 words. Cover, in this order of priority: (1) time of year, the seasons or months it sails; (2) length of trips, the range of days; (3) what it is and what sets it apart, using the descriptive language of the brochures. Use ONLY facts stated in the samples or the sales data below. Do not invent dates, itineraries, prices or claims. If something is not stated, leave it out. Plain prose, no headings, bullets or hype.\n\n${facts}\n\n${blocks}` });
+        } catch (e){ return sendJson(res, 502, { error: 'Could not draft the description right now. Try again in a moment.' }); }
+        let text = String((out && out.description) || '').trim().slice(0, 3000);
+        { const w = text.split(/\s+/); if (w.length > 100){ let cut = w.slice(0, 100).join(' '); const p = Math.max(cut.lastIndexOf('. '), cut.lastIndexOf('.')); text = p > 40 ? cut.slice(0, p + 1) : cut.replace(/[,;:]?$/, '.'); } }
+        if (!text) return sendJson(res, 200, { drafted: false, reason: 'The samples did not give enough to describe this product.' });
+        return sendJson(res, 200, { drafted: true, text, from: scored.map(r => r.x.title) });
+      }
+      if (req.method === 'POST' && parts.length === 6 && parts[5] === 'extract'){
         const body = await readBody(req);
         const decoded = body.dataUrl ? decodeDataUrlBuffer(body.dataUrl) : null;
         if (!decoded) return sendJson(res, 400, { error: 'dataUrl could not be decoded' });
@@ -39789,20 +40131,21 @@ async function handleRequestInner(req, res) {
         const clip = (v, n) => String(v == null ? '' : v).slice(0, n);
         const now = new Date().toISOString();
         const id = String(b.id || '').trim();
+        const focusJson = JSON.stringify((Array.isArray(b.focus) ? b.focus : []).slice(0, 12).map(f => ({ name: clip(f && f.name, 60), guests: Number(f && f.guests) || 0, perGuestDay: f && f.perGuestDay != null ? Number(f.perGuestDay) || null : null, avgAge: f && f.avgAge != null ? Number(f.avgAge) || null : null, ageN: Number(f && f.ageN) || 0, avgTripDays: f && f.avgTripDays != null ? Number(f.avgTripDays) || null : null })).filter(f => f.name));
         const dup = listAccountProducts(accountId).find(p => String(p.title).toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim() === key && p.id !== id);
         if (dup) return sendJson(res, 409, { error: 'A product with this title is already on file. Titles are used to pick the product in campaigns, so each one must be different.' });
         if (id){
           const ex = db.prepare('SELECT productId FROM account_products WHERE productId = ? AND accountId = ?').get(id, accountId);
           if (!ex) return sendJson(res, 404, { error: 'product not found' });
-          db.prepare('UPDATE account_products SET title = ?, titleKey = ?, description = ?, avgPrice = ?, demographicText = ?, demographicFile = ?, personaText = ?, personaFile = ?, updatedAt = ? WHERE productId = ? AND accountId = ?')
-            .run(title, key, clip(b.description, 3000), clip(b.avgPrice, 60), clip(b.demographicText, 6000), clip(b.demographicFile, 200), clip(b.personaText, 6000), clip(b.personaFile, 200), now, id, accountId);
+          db.prepare('UPDATE account_products SET title = ?, titleKey = ?, description = ?, avgPrice = ?, demographicText = ?, demographicFile = ?, personaText = ?, personaFile = ?, focusJson = ?, productCode = ?, updatedAt = ? WHERE productId = ? AND accountId = ?')
+            .run(title, key, clip(b.description, 3000), clip(b.avgPrice, 60), clip(b.demographicText, 6000), clip(b.demographicFile, 200), clip(b.personaText, 6000), clip(b.personaFile, 200), focusJson, clip(b.productCode, 80), now, id, accountId);
           return sendJson(res, 200, { ok: true, id });
         }
         const n = Number((db.prepare('SELECT COUNT(*) AS n FROM account_products WHERE accountId = ?').get(accountId) || {}).n || 0);
         if (n >= 30) return sendJson(res, 400, { error: 'This account already has 30 products. Remove one before adding another.' });
         const nid = generateId('PRD');
-        db.prepare('INSERT INTO account_products (productId, accountId, title, titleKey, description, avgPrice, demographicText, demographicFile, personaText, personaFile, sortOrder, createdAt, updatedAt) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)')
-          .run(nid, accountId, title, key, clip(b.description, 3000), clip(b.avgPrice, 60), clip(b.demographicText, 6000), clip(b.demographicFile, 200), clip(b.personaText, 6000), clip(b.personaFile, 200), n, now, now);
+        db.prepare('INSERT INTO account_products (productId, accountId, title, titleKey, description, avgPrice, demographicText, demographicFile, personaText, personaFile, focusJson, productCode, sortOrder, createdAt, updatedAt) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
+          .run(nid, accountId, title, key, clip(b.description, 3000), clip(b.avgPrice, 60), clip(b.demographicText, 6000), clip(b.demographicFile, 200), clip(b.personaText, 6000), clip(b.personaFile, 200), focusJson, clip(b.productCode, 80), n, now, now);
         return sendJson(res, 200, { ok: true, id: nid });
       }
       if (req.method === 'DELETE' && parts.length === 5){
@@ -40577,7 +40920,7 @@ async function handleRequestInner(req, res) {
       const smp = await brandSamplesForPrompt(accountId, 3);
       let web = false; try { web = !!websiteContextRollup(accountId); } catch (e){}
       let named = 0, briefs = 0; try { const names = db.prepare('SELECT competitorName FROM competitor_profiles WHERE accountId = ?').all(accountId).map(r => aliasVal(r, 'competitorName')).filter(Boolean); named = names.length; briefs = names.filter(n => { const r = ciReadRow(accountId, n); return r && r.battleBrief; }).length; } catch (e){}
-      return sendJson(res, 200, { products, styleGuide: !!(g('voiceGuideText') || g('styleNotes')), samples: { total: smp.total, usable: smp.usable }, website: web, competitors: { named, briefs }, ready: smp.usable >= BRAND_PROMPT_MIN_SAMPLES, minSamples: BRAND_PROMPT_MIN_SAMPLES });
+      return sendJson(res, 200, { products, styleGuide: !!(g('voiceGuideText') || g('styleNotes')), positioning: !!g('voiceGuideText'), contestWinner: !!(g('visionStatement') || g('longformVoiceExample')), samples: { total: smp.total, usable: smp.usable }, website: web, competitors: { named, briefs }, ready: smp.usable >= BRAND_PROMPT_MIN_SAMPLES, minSamples: BRAND_PROMPT_MIN_SAMPLES });
     }
     // POST /api/accounts/:id/brand-description/refresh { includeCompetitors?: boolean }: drafts the prompt (nothing is saved until the user keeps it).
     if (req.method === 'POST' && parts.length === 5 && parts[0] === 'api' && parts[1] === 'accounts' && parts[3] === 'brand-description' && parts[4] === 'refresh'){
@@ -40592,8 +40935,14 @@ async function handleRequestInner(req, res) {
       const used = [], blocks = [];
       const add = (label, text, max) => { const t = String(text || '').trim(); if (t){ used.push(label); blocks.push(`${label.toUpperCase()}:\n${t.slice(0, max || 1200)}`); } };
       const prods = productsPromptBlock(accountId); if (prods) add('Products', prods, 2200); else add('Products', g('productsServices'), 800);
-      add('Style guide', [g('voiceGuideText'), g('styleNotes')].filter(Boolean).join('\n'), 2200);
-      add('Sample writings', smp.blocks.join('\n\n'), 4800);
+      add('Brand positioning statement (the client\'s own words. Keep its facts and brand pillars)', g('voiceGuideText'), 2200);
+      add('Brand voice (drawn from the weighted samples and approved by the client)', g('brandVoiceText'), 2400);
+      add('Style guide', g('styleNotes'), 1600);
+      add('Voice contest winner (the voice the client chose)', [g('visionStatement') && ('Vision statement: ' + g('visionStatement')), g('longformVoiceExample') && ('Longform example: ' + g('longformVoiceExample'))].filter(Boolean).join('\n'), 2400);
+      let weighted = [];
+      try { weighted = (await voiceSampleList(accountId)).slice(0, 8); } catch (e){}
+      if (weighted.length >= 2) add('Sample writings, heaviest first (the weight shows how much each counts toward the voice)', weighted.map(x => `--- "${x.title}" (${x.categoryLabel}, ${x.docDate}, weight ${x.weight}${x.outcome === 'rejected' ? ', CLIENT-REJECTED: an example of what NOT to do' : ''}) ---\n${x.pattern ? 'Observed style: ' + x.pattern.slice(0, 450) + '\n' : ''}${x.text.slice(0, 800)}`).join('\n\n'), 6200);
+      else add('Sample writings', smp.blocks.join('\n\n'), 4800);
       let web = null; try { web = websiteContextRollup(accountId); } catch (e){}
       if (web) add('Website understanding', websiteSnapshotText(web), 1500);
       add('Company', [g('company'), g('industry') && ('Industry: ' + g('industry')), g('audience') && ('Audience: ' + g('audience')), g('wealth') && ('Wealth tier: ' + g('wealth'))].filter(Boolean).join('. '), 500);
@@ -40620,7 +40969,7 @@ async function handleRequestInner(req, res) {
             weAvoid: { type: 'array', items: { type: 'string' }, description: '3 to 5 words, claims or styles the brand avoids, from the style guide and what the samples never do.' },
             guardrails: { type: 'array', items: { type: 'string' }, description: '2 to 4 rules for any copy written from this prompt.' }
           }, required: ['whoWeAre', 'whoWeServe', 'whatSetsUsApart', 'howWeSound', 'weSay', 'weAvoid', 'guardrails'] },
-          content: `Write the brand description prompt for this company. It is a standing brief that sits at the top of every AI copywriting request for the brand (ads, email, PR, contest entries), so it must still be true a year from now.\n\nRules:\n- Describe identity, audience, what is distinctive and how the brand sounds. Match the voice shown in the sample writings.\n- Leave out anything that goes out of date or is internal: news, releases, dates, record results, prices, discounts, promotions, award counts, itinerary counts, ratings, scores, strengths and weaknesses of the team, and market commentary.\n- Never address the reader, ask for corrections, or describe the material as a first read. This is an instruction to a copywriter, not a report to the client.\n- Use only the material below. Do not invent facts.\n\n${blocks.join('\n\n')}${compBlock}\n\nSubmit via the brand_description_prompt tool.` });
+          content: `Write the brand description prompt for this company. It is a standing brief that sits at the top of every AI copywriting request for the brand (ads, email, PR, contest entries), so it must still be true a year from now.\n\nRules:\n- Describe identity, audience, what is distinctive and how the brand sounds. Match the voice shown in the sample writings and, when supplied, the voice contest winner. The samples are weighted: a trait shared across the heavier-weighted samples is a brand rule, while a quirk of one lighter sample is not. Anything marked rejected shows what to avoid.\n- When a brand positioning statement is supplied, it is the client\'s own wording: keep its facts, its brand pillars and its phrasing wherever they are timeless, and build the rest around it rather than rewriting it.\n- Leave out anything that goes out of date or is internal: news, releases, dates, record results, prices, discounts, promotions, award counts, itinerary counts, ratings, scores, strengths and weaknesses of the team, and market commentary.\n- Never address the reader, ask for corrections, or describe the material as a first read. This is an instruction to a copywriter, not a report to the client.\n- Use only the material below. Do not invent facts.\n\n${blocks.join('\n\n')}${compBlock}\n\nSubmit via the brand_description_prompt tool.` });
         const list = (arr) => (Array.isArray(arr) ? arr : []).map(x => String(x || '').trim().replace(/[.;]+$/, '')).filter(Boolean);
         const rules = list(out.guardrails); if (!rules.some(r => /price|promotion|date/i.test(r))) rules.push('State no prices, dates, promotions, awards or statistics unless they are supplied with the request');
         const text = [
@@ -44505,7 +44854,43 @@ Submit your response via the campaign_intake_turn tool.`;
         return sendJson(res, 200, { extracted: false, reason, mapped: {} });
       }
       const mapped = extractBrandGuideFields(rawText);
-      return sendJson(res, 200, { extracted: true, mapped, rawTextLength: rawText.length });
+      // 2026-12-18 — the pattern read above only finds labeled lines ("Primary color:") and a section literally titled Voice, so most brand
+      // standards came back empty. A reader model now maps the document to every field, using only what the document says; the pattern read fills any gap.
+      let aiUsed = false;
+      if (process.env.ANTHROPIC_API_KEY){
+        try {
+          const ai = await callClaudeForJSON({ model: ANTHROPIC_STANDARD_MODEL, maxTokens: 3000, timeoutMs: 60000, toolName: 'submit_brand_fields',
+            toolDescription: 'Submit the brand fields found in the document.',
+            schema: { type: 'object', properties: {
+              primaryColorName: { type: 'string' }, primaryColorHex: { type: 'string', description: 'A hex code such as #14213D, only if the document gives one for the primary color.' },
+              secondaryPaletteText: { type: 'string', description: 'Secondary and accent colors, one per line, name and hex when given.' },
+              colorHierarchyNotes: { type: 'string', description: 'How the document says colors are used and ordered.' },
+              headingFontName: { type: 'string' }, bodyFontName: { type: 'string' },
+              typographyHierarchyNotes: { type: 'string', description: 'Type scale, weights and usage rules from the document.' },
+              styleNotes: { type: 'string', description: 'Imagery, layout, logo and other visual style rules from the document.' },
+              voiceGuideText: { type: 'string', description: 'A usable brand voice guide in the document\'s own terms: personality, tone, point of view, do and don\'t, words to use and avoid. Written from the document only, 120 to 400 words.' },
+              brandKeywords: { type: 'array', items: { type: 'string' }, description: 'Up to 12 emotional, voice and style words the document uses for the brand.' },
+              productKeywords: { type: 'array', items: { type: 'string' }, description: 'Up to 12 products or services the document names.' },
+              exactPhrases: { type: 'array', description: 'Taglines, program names or signature lines the document says must be used exactly.', items: { type: 'string' } }
+            } },
+            content: 'Read this brand document and map it to the fields of the submit_brand_fields tool. Use ONLY what the document says. Leave out any field the document does not cover; never invent colors, fonts, phrases or rules. Keep the document\'s own wording where it matters.\n\nDOCUMENT:\n' + rawText.slice(0, 30000) });
+          const clean = v => typeof v === 'string' ? v.trim() : '';
+          const hex = clean(ai.primaryColorHex);
+          const pick = (k, v) => { if (v) mapped[k] = v; };
+          pick('primaryColorName', clean(ai.primaryColorName).slice(0, 80)); if (/^#([0-9a-fA-F]{3}){1,2}$/.test(hex)) mapped.primaryColorHex = hex;
+          pick('secondaryPaletteText', clean(ai.secondaryPaletteText).slice(0, 1200)); pick('colorHierarchyNotes', clean(ai.colorHierarchyNotes).slice(0, 1500));
+          pick('headingFontName', clean(ai.headingFontName).slice(0, 80)); pick('bodyFontName', clean(ai.bodyFontName).slice(0, 80));
+          pick('typographyHierarchyNotes', clean(ai.typographyHierarchyNotes).slice(0, 1500)); pick('styleNotes', clean(ai.styleNotes).slice(0, 2000));
+          pick('voiceGuideText', clean(ai.voiceGuideText).slice(0, 4000));
+          const list = (a, n, len) => (Array.isArray(a) ? a : []).map(x => String(x || '').replace(/\s+/g, ' ').trim().slice(0, len)).filter(Boolean).slice(0, n);
+          const bk = list(ai.brandKeywords, 12, 40), pk = list(ai.productKeywords, 12, 40), ep = list(ai.exactPhrases, 10, 120);
+          if (bk.length) mapped.brandKeywords = bk;
+          if (pk.length) mapped.productKeywords = pk;
+          if (ep.length) mapped.exactPhrases = ep;
+          aiUsed = true;
+        } catch (e){ console.warn('[brand guide extract] AI read failed:', String(e && e.message || e).slice(0, 160)); }
+      }
+      return sendJson(res, 200, { extracted: true, mapped, rawTextLength: rawText.length, aiUsed });
     }
 
     // POST /api/accounts/:id/positioning — round 22, Brand Foundations
@@ -44681,6 +45066,64 @@ Submit your response via the campaign_intake_turn tool.`;
       res.writeHead(200, { 'Content-Type': 'application/pdf', 'Content-Disposition': `attachment; filename="battle-brief-${slug}.pdf"`, 'X-VL-Layout': layoutNote ? 'basic: ' + layoutNote.replace(/[^\x20-\x7e]/g, ' ') : 'branded', 'Access-Control-Expose-Headers': 'X-VL-Layout' });
       return res.end(pdf);
     }
+    if (parts.length === 4 && parts[0] === 'api' && parts[1] === 'accounts' && parts[3] === 'comparison-page'){
+      const accountId = decodeURIComponent(parts[2]);
+      if (!requireAccount(req, res, accountId)) return;
+      const account = db.prepare('SELECT * FROM accounts WHERE accountId = ?').get(accountId);
+      if (!account) return sendJson(res, 404, { error: 'account not found' });
+      const urlq = new URL(req.url, 'http://x');
+      if (req.method === 'GET'){
+        const name = String(urlq.searchParams.get('competitor') || '').trim();
+        const r = db.prepare('SELECT * FROM account_comparison_pages WHERE accountId = ? AND competitorKey = ?').get(accountId, ciKey(name));
+        return sendJson(res, 200, { ok: true, page: cmpPublic(r) });
+      }
+      if (req.method !== 'POST') return sendJson(res, 405, { error: 'method not allowed' });
+      const body = await readBody(req);
+      const name = String(body.competitorName || '').trim();
+      const row = ciReadRow(accountId, name);
+      if (!row || !row.battleBrief) return sendJson(res, 400, { ok: false, error: 'Generate the Battle Brief for this competitor first.' });
+      const action = String(body.action || 'generate');
+      const key = ciKey(row.competitorName); const now = new Date().toISOString();
+      const existing = db.prepare('SELECT * FROM account_comparison_pages WHERE accountId = ? AND competitorKey = ?').get(accountId, key);
+      if (action === 'generate'){
+        let content; try { content = await ciBuildComparisonPage(account, row, accountId); }
+        catch (e){ return sendJson(res, 502, { ok: false, error: 'Comparison page generation failed: ' + String(e && e.message || e).slice(0, 200) }); }
+        if (existing){ try { content.canonicalUrl = (JSON.parse(aliasVal(existing, 'contentJson')) || {}).canonicalUrl || ''; } catch (e){} }
+        db.prepare('INSERT INTO account_comparison_pages (accountId, competitorKey, competitorName, contentJson, status, briefStamp, createdAt, updatedAt) VALUES (?,?,?,?,?,?,?,?) ON CONFLICT (accountId, competitorKey) DO UPDATE SET contentJson = excluded.contentJson, status = excluded.status, briefStamp = excluded.briefStamp, updatedAt = excluded.updatedAt, approvedAt = NULL, approvedBy = NULL, competitorName = excluded.competitorName')
+          .run(accountId, key, row.competitorName, JSON.stringify(content), 'draft', row.battleGeneratedAt || '', now, now);
+      } else if (action === 'save'){
+        const c = body.content; if (!c || typeof c !== 'object') return sendJson(res, 400, { ok: false, error: 'Nothing to save.' });
+        const clean = { pageTitle: String(c.pageTitle || '').slice(0, 200), metaDescription: String(c.metaDescription || '').slice(0, 320), h1: String(c.h1 || '').slice(0, 200), directAnswer: String(c.directAnswer || '').slice(0, 1200),
+          whoItSuits: { client: ((c.whoItSuits || {}).client || []).map(x => String(x).slice(0, 300)).slice(0, 8), competitor: ((c.whoItSuits || {}).competitor || []).map(x => String(x).slice(0, 300)).slice(0, 8) },
+          rows: (c.rows || []).slice(0, 14).map(r => ({ topic: String(r.topic || '').slice(0, 120), client: String(r.client || '').slice(0, 600), competitor: String(r.competitor || '').slice(0, 600), sources: (r.sources || []).map(String).slice(0, 6), checked: !!r.checked })),
+          priceNote: String(c.priceNote || '').slice(0, 800),
+          faq: (c.faq || []).slice(0, 12).map(f => ({ q: String(f.q || '').slice(0, 240), a: String(f.a || '').slice(0, 900), sources: (f.sources || []).map(String).slice(0, 6), checked: !!f.checked })),
+          reviewNotes: (c.reviewNotes || []).map(x => String(x).slice(0, 400)).slice(0, 10),
+          canonicalUrl: ciPublicUrl(c.canonicalUrl) || '' };
+        if (!existing) return sendJson(res, 400, { ok: false, error: 'Create the comparison page first.' });
+        db.prepare('UPDATE account_comparison_pages SET contentJson = ?, status = ?, updatedAt = ?, approvedAt = NULL, approvedBy = NULL WHERE accountId = ? AND competitorKey = ?').run(JSON.stringify(clean), 'draft', now, accountId, key);
+      } else if (action === 'approve'){
+        if (!existing) return sendJson(res, 400, { ok: false, error: 'Create the comparison page first.' });
+        let c = null; try { c = JSON.parse(aliasVal(existing, 'contentJson')); } catch (e){}
+        const open = c ? cmpUnsupported(c) : ['content'];
+        if (open.length) return sendJson(res, 400, { ok: false, error: 'These still need a source or a check mark before approval: ' + open.join(', ') + '.' });
+        const session = authenticate(req) || {};
+        db.prepare('UPDATE account_comparison_pages SET status = ?, approvedAt = ?, approvedBy = ?, updatedAt = ? WHERE accountId = ? AND competitorKey = ?').run('approved', now, String(session.email || session.name || session.userId || 'account user').slice(0, 120), now, accountId, key);
+      } else if (action === 'html'){
+        if (!existing) return sendJson(res, 400, { ok: false, error: 'Create the comparison page first.' });
+        let c = null; try { c = JSON.parse(aliasVal(existing, 'contentJson')); } catch (e){}
+        if (!c) return sendJson(res, 400, { ok: false, error: 'The saved page could not be read.' });
+        const approved = aliasVal(existing, 'status') === 'approved';
+        if (!approved && !body.draft) return sendJson(res, 400, { ok: false, error: 'Approve the page before downloading it for publishing.' });
+        let html = cmpRenderHtml(account, row, c, body.brand || {}, (aliasVal(existing, 'approvedAt') || now).slice(0, 10));
+        if (!approved) html = html.replace('<head>', '<head><meta name="robots" content="noindex,nofollow">');
+        const slug = ciKey(account.company || 'client').replace(/\s+/g, '-') + '-vs-' + key.replace(/\s+/g, '-');
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Content-Disposition': `attachment; filename="${slug}.html"`, 'Access-Control-Expose-Headers': 'Content-Disposition' });
+        return res.end(html);
+      } else return sendJson(res, 400, { ok: false, error: 'Unknown action.' });
+      const r2 = db.prepare('SELECT * FROM account_comparison_pages WHERE accountId = ? AND competitorKey = ?').get(accountId, key);
+      return sendJson(res, 200, { ok: true, page: cmpPublic(r2) });
+    }
     if (req.method === 'POST' && parts.length === 4 && parts[0] === 'api' && parts[1] === 'accounts' && parts[3] === 'competitor-profile-pdf'){
       const accountId = decodeURIComponent(parts[2]);
       if (!requireAccount(req, res, accountId)) return;
@@ -44745,6 +45188,15 @@ Submit your response via the campaign_intake_turn tool.`;
       const now = new Date().toISOString();
       db.prepare('UPDATE accounts SET industryTrendsText = ?, industryTrendsUpdatedAt = ? WHERE accountId = ?').run(text, now, accountId);
       return sendJson(res, 200, { ok: true, savedAt: now });
+    }
+    if (req.method === 'DELETE' && parts.length === 5 && parts[0] === 'api' && parts[1] === 'accounts' && parts[3] === 'documents'){
+      const accountId = decodeURIComponent(parts[2]);
+      if (!requireAccount(req, res, accountId)) return;
+      const docId = decodeURIComponent(parts[4]);
+      const ex = db.prepare('SELECT docId FROM account_documents WHERE accountId = ? AND docId = ?').get(accountId, docId);
+      if (!ex) return sendJson(res, 404, { error: 'document not found' });
+      db.prepare('DELETE FROM account_documents WHERE accountId = ? AND docId = ?').run(accountId, docId);
+      return sendJson(res, 200, { ok: true });
     }
     if (req.method === 'GET' && parts.length === 4 && parts[0] === 'api' && parts[1] === 'accounts' && parts[3] === 'documents'){
       const accountId = decodeURIComponent(parts[2]);
@@ -50749,6 +51201,104 @@ Write 2-4 sentences telling the Copywriter team the shape of this campaign — w
       return sendJson(res, 200, { interviewId, candidate: redactCandidatesForClient([candidate])[0] });
     }
 
+    // POST /api/campaigns/:id/copy-interview/:interviewId/candidate/:key/optimize — 2026-12-17.
+    // "Raise the scores": takes one draft and the auditor's own findings on it (Campaign Fit breakdown and note, Brand Fit note, the
+    // points deducted, and the compliance flags), rewrites it to fix every finding, re-scores it with the same auditor, and repeats
+    // (up to 3 rounds) until it reaches 98 or stops improving. The best version is added as one more draft; the original is never changed.
+    if (req.method === 'POST' && parts.length === 8 && parts[0] === 'api' && parts[1] === 'campaigns' && parts[3] === 'copy-interview' && parts[5] === 'candidate' && parts[7] === 'optimize'){
+      const campaignId = decodeURIComponent(parts[2]);
+      const interviewId = decodeURIComponent(parts[4]);
+      const candidateKey = decodeURIComponent(parts[6]);
+      const campaign = db.prepare('SELECT * FROM campaigns WHERE id = ?').get(campaignId);
+      if (!campaign) return sendJson(res, 404, { error: 'campaign not found' });
+      if (!requireAccount(req, res, campaign.accountId)) return;
+      const account = db.prepare('SELECT * FROM accounts WHERE accountId = ?').get(campaign.accountId);
+      if (!account) return sendJson(res, 404, { error: 'account not found' });
+      const interview = db.prepare('SELECT * FROM campaign_copy_interviews WHERE id = ? AND campaignId = ?').get(interviewId, campaignId);
+      if (!interview) return sendJson(res, 404, { error: 'copy contest not found for this campaign' });
+      if (interview.selectedCandidateKey) return sendJson(res, 409, { error: 'A draft is already chosen for this contest. Raise the scores before choosing one.' });
+      if (!process.env.ANTHROPIC_API_KEY) return sendJson(res, 200, { available: false, note: 'Raising the scores needs ANTHROPIC_API_KEY to be configured.' });
+      let candidates = [];
+      try { candidates = JSON.parse(interview.candidatesJson) || []; } catch (e){ candidates = []; }
+      const base = candidates.find(c => c.key === candidateKey);
+      if (!base || !base.copy) return sendJson(res, 404, { error: 'That draft has no copy to improve.' });
+      if (typeof base.combinedScore !== 'number') return sendJson(res, 400, { error: 'That draft has not been scored yet, so there is nothing to fix. Try again once it is scored.' });
+      const already = candidates.filter(c => c.optimized).length;
+      if (already >= 3) return sendJson(res, 200, { available: true, improved: false, note: 'Three optimized drafts is the limit for one contest.', candidates: redactCandidatesForClient(candidates), recommendedKey: pickRecommendedCopyInterviewCandidate(candidates) });
+      if (base.combinedScore >= 98) return sendJson(res, 200, { available: true, improved: false, skipped: true, before: base.combinedScore, note: 'This draft already scores ' + base.combinedScore + ', so there is nothing worth fixing.', candidates: redactCandidatesForClient(candidates), recommendedKey: pickRecommendedCopyInterviewCandidate(candidates) });
+      const plc = PLACEMENT_BY_INTERVIEW.get(interviewId) || null;
+      const campaignOpt = plc ? Object.assign({}, campaign, { channels: plc.channel, mediaMixJson: null, __placement: plc }) : campaign;
+      const audienceLabel = interview.audience || null;
+      const sampleContext = (await brandWritingSampleContext(account.accountId, { creativeMarket: campaignCreativeMarketScope(campaign) })) + (await creativeJobDecisionContext(account.accountId)) + (await exactPhraseContextForAccount(account.accountId));
+      const OPT_SCHEMA = { type: 'object', properties: {
+        copy: { type: 'string', description: 'The complete rewritten copy, ready to run.' },
+        approach: { type: 'string', description: 'One short sentence naming the approach.' },
+        changes: { type: 'array', description: 'The 3 to 8 most important changes you made.', items: { type: 'object', properties: { fix: { type: 'string', description: 'What was changed and why, one plain sentence.' } }, required: ['fix'] } }
+      }, required: ['copy', 'changes'] };
+      const findingsFor = c => {
+        const L = [];
+        const b = c.breakdown || {};
+        L.push(`Campaign Fit ${c.relevanceScore}/100` + (b.objectiveFit != null ? ` (objective fit ${b.objectiveFit}/40, audience fit ${b.audienceFit}/30, key message use ${b.keyMessageUse}/20, call to action ${b.ctaClarity}/10)` : '') + (c.note ? `: ${c.note}` : ''));
+        L.push(`Brand Fit ${c.complianceScore}/100` + (c.brandNote ? `: ${c.brandNote}` : ''));
+        (c.brandDeductions || []).forEach(d => L.push(`- Lost ${d.points} Brand Fit point${d.points === 1 ? '' : 's'}: ${d.reason}`));
+        (c.flags || []).forEach(f => L.push(`- Flag: ${f}`));
+        return L.join('\n');
+      };
+      const started = Date.now();
+      let best = { copy: base.copy, relevanceScore: base.relevanceScore, complianceScore: base.complianceScore, combinedScore: base.combinedScore, note: base.note, brandNote: base.brandNote, brandDeductions: base.brandDeductions, breakdown: base.breakdown, flags: base.flags || [], scoreMode: base.scoreMode, approach: base.approach };
+      let improvedOnce = false, rounds = 0, changes = [], lastApproach = null, failNote = '';
+      for (let round = 0; round < 3; round++){
+        if (best.combinedScore >= 98) break;
+        if (Date.now() - started > 95000) break;
+        rounds = round + 1;
+        const prompt = buildInterviewPrompt(campaignOpt, account, sampleContext, audienceLabel, {}).replace(/\n*Submit your draft via the submit_copy tool[\s\S]*$/, '') + `
+
+YOU ARE NOW REWRITING AN EXISTING DRAFT, NOT WRITING FROM SCRATCH.
+An independent auditor scored the draft below ${best.combinedScore} out of 100 (the average of Campaign Fit and Brand Fit). Rewrite it so a re-score comes out as close to 100 as possible: fix every finding, keep what already scores well, and do not break any rule in the brief above.
+
+DRAFT TO IMPROVE:
+${String(best.copy).slice(0, 5000)}
+
+WHAT THE AUDITOR FOUND:
+${findingsFor(best)}
+
+RULES:
+- Fix each finding directly. Use the brand voice guide, the key message, the audience and the call to action the brief gives.
+- Use only facts, offers, prices and dates that appear in the brief above. Never invent any to raise a score.
+- Keep the same format, shape and length limits the brief and placement spec require, and any exact headline or mandatory phrase word for word.
+- In "changes", name the main fixes in plain sentences.
+
+Submit the rewritten copy with the submit_copy tool.`;
+        let parsed;
+        try { parsed = await callClaudeForJSON({ model: INTERVIEW_ANTHROPIC_SLOT.model, maxTokens: 1500, content: prompt, toolName: 'submit_copy', toolDescription: 'Submit the rewritten copy and the list of changes.', schema: OPT_SCHEMA, timeoutMs: 50000 }); }
+        catch (e){ failNote = 'The rewrite could not be written right now.'; break; }
+        const newCopy = enforcePlacementHeadline(typeof parsed.copy === 'string' ? parsed.copy.trim() : '', campaignOpt);
+        if (!newCopy) { failNote = 'The rewrite came back empty.'; break; }
+        let sc = null;
+        try { sc = await scoreDraftCopy(newCopy, campaign, account, sampleContext); } catch (e){ sc = null; }
+        if (!sc || sc.mode !== 'ai' || typeof sc.relevanceScore !== 'number' || typeof sc.complianceScore !== 'number'){ failNote = 'The rewrite could not be scored right now.'; break; }
+        const comb = Math.round((sc.relevanceScore + sc.complianceScore) / 2);
+        if (comb <= best.combinedScore){ failNote = failNote || 'A further rewrite did not score higher.'; break; }
+        best = { copy: newCopy, relevanceScore: sc.relevanceScore, complianceScore: sc.complianceScore, combinedScore: comb, note: sc.note, brandNote: sc.brandNote || null, brandDeductions: sc.brandDeductions || null, breakdown: sc.breakdown || null, flags: sc.flags || [], scoreMode: sc.mode, approach: typeof parsed.approach === 'string' ? parsed.approach : base.approach };
+        improvedOnce = true; lastApproach = best.approach;
+        changes = changes.concat((Array.isArray(parsed.changes) ? parsed.changes : []).map(c => String(c && c.fix || '').trim().slice(0, 220)).filter(Boolean));
+      }
+      if (!improvedOnce){
+        return sendJson(res, 200, { available: true, improved: false, before: base.combinedScore, after: best.combinedScore, note: failNote ? (failNote + ' Your drafts are unchanged.') : 'No rewrite scored higher than this draft, so nothing was added.', candidates: redactCandidatesForClient(candidates), recommendedKey: pickRecommendedCopyInterviewCandidate(candidates) });
+      }
+      const maxN = candidates.reduce((m, c) => Math.max(m, parseInt(String(c.blindLabel || '').replace(/\D/g, ''), 10) || 0), 0);
+      const baseLabel = base.blindLabel || base.label;
+      candidates.push({
+        key: 'optimized-' + (already + 1), label: 'Optimized draft', vendor: null, model: null, configured: true, optimized: true,
+        copy: best.copy, approach: lastApproach || null, error: null, pending: false,
+        relevanceScore: best.relevanceScore, complianceScore: best.complianceScore, combinedScore: best.combinedScore,
+        note: best.note, brandNote: best.brandNote, brandDeductions: best.brandDeductions, breakdown: best.breakdown, flags: best.flags, scoreMode: best.scoreMode,
+        longCopy: null, blindLabel: 'Option ' + (maxN + 1) + ' (optimized)', optimizedFrom: baseLabel, optimizedBefore: base.combinedScore, optimizedChanges: changes.slice(0, 8), optimizedRounds: rounds
+      });
+      db.prepare('UPDATE campaign_copy_interviews SET candidatesJson = ? WHERE id = ?').run(JSON.stringify(candidates), interviewId);
+      return sendJson(res, 200, { available: true, improved: true, before: base.combinedScore, after: best.combinedScore, rounds, newKey: 'optimized-' + (already + 1), candidates: redactCandidatesForClient(candidates), recommendedKey: pickRecommendedCopyInterviewCandidate(candidates) });
+    }
+
     // POST /api/campaigns/:id/copy-interview/:interviewId/entry — 2026-10-04, Ask Verilume dock
     // slice 7 ("Add my own entry"). A person's own draft joins the contest as one more blind
     // option: scored by the same scoreDraftCopy() judge as the AI drafts, labeled like the
@@ -50863,7 +51413,8 @@ Write 2-4 sentences telling the Copywriter team the shape of this campaign — w
       // "Launch" label the AI Brain prompt and the Campaign Type picker
       // both use, not a second, independently-set value that could
       // disagree with it.
-      recordContestResult(campaign.accountId, 'Campaign', campaignTypeCompleteness(campaign).label || 'General', chosen, candidates, 'campaign_copy_interviews', interviewId, selectedBy, campaignId);
+      // An optimized draft has no single author, so choosing it does not credit any partner in the win ledger.
+      if (!chosen.optimized) recordContestResult(campaign.accountId, 'Campaign', campaignTypeCompleteness(campaign).label || 'General', chosen, candidates.filter(c => !c.optimized), 'campaign_copy_interviews', interviewId, selectedBy, campaignId);
       logContestScore(campaign, audienceForApply, chosen, 'selected');
       return sendJson(res, 200, { interviewId, selectedCandidateKey: body.candidateKey, selectedAt: now, copy: (audienceApplied && typeof body.editedCopy === 'string' && body.editedCopy.trim()) ? body.editedCopy.trim().slice(0, 20000) : chosen.copy, audienceApplied });
     }
@@ -51887,7 +52438,7 @@ Write 2-4 sentences telling the Copywriter team the shape of this campaign — w
     if (req.method === 'POST' && parts.length === 4 && parts[0] === 'api' && parts[1] === 'accounts' && parts[3] === 'uploads'){
       const accountId = decodeURIComponent(parts[2]);
       if (!requireAccount(req, res, accountId)) return;
-      const body = await readBody(req);
+      const body = await readBody(req, 110_000_000);
       if (!body.dataUrl || typeof body.dataUrl !== 'string') return sendJson(res, 400, { error: 'dataUrl (base64 data URI) is required' });
       const match = body.dataUrl.match(/^data:([^;]+);base64,(.+)$/);
       if (!match) return sendJson(res, 400, { error: 'dataUrl must be a base64 data URI, e.g. "data:text/csv;base64,..."' });
@@ -51921,7 +52472,7 @@ Write 2-4 sentences telling the Copywriter team the shape of this campaign — w
         db.prepare(`INSERT INTO uploaded_files (id, accountId, purpose, originalFilename, mimeType, sizeBytes, sha256, dataUrl, status, piiScanFindings, virusScanStatus, virusScanProvider, virusScanDetail, uploadedBy, createdAt)
           VALUES (?,?,?,?,?,?,?,NULL,?,?,?,?,?,?,?)`)
           .run(id, accountId, purpose, body.filename || null, mimeType, sizeBytes, sha256, status, JSON.stringify([]), effectiveScan.status, effectiveScan.provider, effectiveScan.detail, uploadedBy, now);
-        return sendJson(res, 422, { id, status, virusScan: effectiveScan });
+        return sendJson(res, 422, { id, status, virusScan: effectiveScan, error: status === 'rejected_scan_unavailable' ? (effectiveScan.detail || 'The virus scan could not run.') : undefined });
       }
 
       db.prepare(`INSERT INTO uploaded_files (id, accountId, purpose, originalFilename, mimeType, sizeBytes, sha256, dataUrl, status, piiScanFindings, virusScanStatus, virusScanProvider, virusScanDetail, uploadedBy, createdAt)
@@ -51963,7 +52514,7 @@ Write 2-4 sentences telling the Copywriter team the shape of this campaign — w
     if (req.method === 'POST' && parts.length === 4 && parts[0] === 'api' && parts[1] === 'accounts' && parts[3] === 'brand-writing-samples'){
       const accountId = decodeURIComponent(parts[2]);
       if (!requireAccount(req, res, accountId)) return;
-      const body = await readBody(req);
+      const body = await readBody(req, 110_000_000);
       const category = (body.category || '').trim();
       const validCategory = BRAND_WRITING_SAMPLE_CATEGORIES.find(c => c.id === category);
       if (!validCategory) return sendJson(res, 400, { error: `category must be one of: ${BRAND_WRITING_SAMPLE_CATEGORIES.map(c => c.id).join(', ')}` });
@@ -51976,13 +52527,13 @@ Write 2-4 sentences telling the Copywriter team the shape of this campaign — w
       // account's taxonomy list server-side — same permissiveness as
       // campaign.productGroups elsewhere in this file — the client sources
       // its options from GET /api/accounts/:id/taxonomies/productGroup.
-      const productGroup = (body.productGroup || '').trim() || null;
+      const productGroup = sampleTagValue(body.productGroup);
       // Round "creative-focus-tagging": destination/ship tag, independent
       // of productGroup above — see the schema comment on
       // brand_writing_samples.creativeMarket. Same permissiveness: not
       // validated server-side against the taxonomy list, client sources
       // options from GET /api/accounts/:id/taxonomies/creativeMarket.
-      const creativeMarket = (body.creativeMarket || '').trim() || null;
+      const creativeMarket = sampleTagValue(body.creativeMarket);
       // Round 142: outcome ('approved'/'rejected') is required for the
       // Approvals & Rejections category (that's the whole point of the
       // category), optional elsewhere — an account may want to tag e.g. a
@@ -52030,7 +52581,97 @@ Write 2-4 sentences telling the Copywriter team the shape of this campaign — w
       db.prepare(`INSERT INTO brand_writing_samples (id, accountId, uploadedFileId, sourceType, sourceUrl, title, category, docDate, notes, uploadedBy, createdAt, outcome, productGroup, extractedText, creativeMarket)
         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
         .run(id, accountId, uploadedFileId, sourceType, (sourceType === 'link' || sourceType === 'url_fetch') ? body.sourceUrl.trim() : null, body.title.trim(), category, body.docDate.trim(), (body.notes || '').trim() || null, (body.uploadedBy || '').trim() || null, now, outcome, productGroup, sourceType === 'url_fetch' ? body.extractedText.trim() : null, creativeMarket);
-      return sendJson(res, 201, { id, status: 'saved' });
+      // Read the file's text once, keep it on the sample, then (unless the
+      // client asked to keep it) drop the stored original to save database
+      // space. A file whose text cannot be read is always kept.
+      let fileRemoved = false, analyzing = false, textKept = false;
+      if (sourceType === 'file' && uploadedFileId){
+        try {
+          const ufile = db.prepare('SELECT * FROM uploaded_files WHERE id = ?').get(uploadedFileId);
+          const raw = await extractSampleText(ufile);
+          const txt = String(raw || '').replace(/\s+/g, ' ').trim().slice(0, 40000);
+          if (txt.length >= 80){
+            db.prepare('UPDATE brand_writing_samples SET extractedText = ? WHERE id = ?').run(txt, id);
+            textKept = true;
+            if (body.keepOriginal !== true){
+              db.prepare('UPDATE uploaded_files SET dataUrl = NULL, fileRemovedAt = ? WHERE id = ?').run(now, uploadedFileId);
+              fileRemoved = true;
+            }
+            if (body.analyzeStyle !== false && process.env.ANTHROPIC_API_KEY){
+              analyzing = true;
+              const sampleRow = { id, title: body.title.trim(), category };
+              analyzeSampleStyleText(accountId, sampleRow, txt).catch(e => console.warn('auto style analysis failed:', e.message));
+            }
+          }
+        } catch (e){ console.warn('sample text extraction failed:', e.message); }
+      }
+      return sendJson(res, 201, { id, status: 'saved', textKept, fileRemoved, analyzing });
+    }
+
+    // GET /api/accounts/:id/brand-writing-samples/storage — how much space stored sample files take.
+    if (req.method === 'GET' && parts.length === 5 && parts[0] === 'api' && parts[1] === 'accounts' && parts[3] === 'brand-writing-samples' && parts[4] === 'storage'){
+      const accountId = decodeURIComponent(parts[2]);
+      if (!requireAccount(req, res, accountId)) return;
+      const rows = db.prepare('SELECT f.id AS "fid", f.sizeBytes AS "sizeBytes", f.dataUrl AS "dataUrl" FROM brand_writing_samples s JOIN uploaded_files f ON f.id = s.uploadedFileId WHERE s.accountId = ?').all(accountId);
+      let stored = 0, bytes = 0;
+      rows.forEach(r => { const du = aliasVal(r, 'dataUrl'); if (du){ stored++; bytes += String(du).length; } });
+      return sendJson(res, 200, { samplesWithFiles: rows.length, storedFiles: stored, storedMB: Math.round(bytes / 1048576 * 10) / 10 });
+    }
+    // POST /api/accounts/:id/brand-writing-samples/clear-files — keeps each sample's text, metadata and style patterns; removes the stored originals.
+    if (req.method === 'POST' && parts.length === 5 && parts[0] === 'api' && parts[1] === 'accounts' && parts[3] === 'brand-writing-samples' && parts[4] === 'clear-files'){
+      const accountId = decodeURIComponent(parts[2]);
+      if (!requireAccount(req, res, accountId)) return;
+      const samples = db.prepare('SELECT * FROM brand_writing_samples WHERE accountId = ? AND uploadedFileId IS NOT NULL').all(accountId);
+      let cleared = 0, kept = 0, freed = 0;
+      const now = new Date().toISOString();
+      for (const sm of samples){
+        const fid = aliasVal(sm, 'uploadedFileId');
+        const file = db.prepare('SELECT * FROM uploaded_files WHERE id = ?').get(fid);
+        const du = file && aliasVal(file, 'dataUrl');
+        if (!du) continue;
+        let txt = String(aliasVal(sm, 'extractedText') || '').trim();
+        if (txt.length < 80){
+          const raw = await extractSampleText(file);
+          txt = String(raw || '').replace(/\s+/g, ' ').trim().slice(0, 40000);
+          if (txt.length >= 80) db.prepare('UPDATE brand_writing_samples SET extractedText = ? WHERE id = ?').run(txt, aliasVal(sm, 'id'));
+        }
+        if (txt.length < 80){ kept++; continue; }
+        db.prepare('UPDATE uploaded_files SET dataUrl = NULL, fileRemovedAt = ? WHERE id = ?').run(now, fid);
+        cleared++; freed += String(du).length;
+      }
+      return sendJson(res, 200, { cleared, keptBecauseTextUnreadable: kept, freedMB: Math.round(freed / 1048576 * 10) / 10 });
+    }
+
+    // GET/POST /api/accounts/:id/brand-voice, POST .../brand-voice/draft — the voice drawn from the weighted samples. A draft is stored but never used until the client approves it.
+    if (parts.length >= 4 && parts[0] === 'api' && parts[1] === 'accounts' && parts[3] === 'brand-voice' && (parts.length === 4 || (parts.length === 5 && parts[4] === 'draft'))){
+      const accountId = decodeURIComponent(parts[2]);
+      if (!requireAccount(req, res, accountId)) return;
+      const a = db.prepare('SELECT * FROM accounts WHERE accountId = ?').get(accountId);
+      if (!a) return sendJson(res, 404, { error: 'account not found' });
+      const g = (k) => { const v = aliasVal(a, k); return v == null ? '' : String(v); };
+      if (req.method === 'GET' && parts.length === 4){
+        const list = await voiceSampleList(accountId);
+        const built = Number(aliasVal(a, 'brandVoiceBuiltCount')) || 0;
+        const added = Math.max(0, list.length - built);
+        const refreshSuggested = !!g('brandVoiceText') && built > 0 && added >= Math.max(3, Math.ceil(built * 0.5));
+        return sendJson(res, 200, { text: g('brandVoiceText'), draft: g('brandVoiceDraft'), approvedAt: g('brandVoiceApprovedAt') || null, samples: list.map(x => ({ title: x.title, category: x.categoryLabel, weight: x.weight, docDate: x.docDate })), addedSinceApproval: built ? added : 0, refreshSuggested });
+      }
+      if (req.method === 'POST' && parts.length === 5){
+        try {
+          const r = await buildBrandVoiceDraft(accountId);
+          db.prepare('UPDATE accounts SET brandVoiceDraft = ? WHERE accountId = ?').run(r.text, accountId);
+          return sendJson(res, 200, { draft: r.text, used: r.used, considered: r.considered });
+        } catch (e){ return sendJson(res, e.statusCode || 502, { error: e.message }); }
+      }
+      if (req.method === 'POST' && parts.length === 4){
+        const body = await readBody(req).catch(() => ({})) || {};
+        const text = String(body.text || '').trim().slice(0, 6000);
+        if (!text) return sendJson(res, 400, { error: 'Add the brand voice text before saving.' });
+        const list = await voiceSampleList(accountId);
+        const now = new Date().toISOString();
+        db.prepare('UPDATE accounts SET brandVoiceText = ?, brandVoiceDraft = NULL, brandVoiceApprovedAt = ?, brandVoiceBuiltCount = ? WHERE accountId = ?').run(text, now, list.length, accountId);
+        return sendJson(res, 200, { saved: true, approvedAt: now });
+      }
     }
 
     // POST /api/accounts/:id/brand-writing-samples/fetch-url (round
@@ -52163,8 +52804,8 @@ Write 2-4 sentences telling the Copywriter team the shape of this campaign — w
       const existing = db.prepare('SELECT * FROM brand_writing_samples WHERE id = ? AND accountId = ?').get(sampleId, accountId);
       if (!existing) return sendJson(res, 404, { error: 'brand writing sample not found' });
       const body = await readBody(req);
-      const productGroup = body.productGroup !== undefined ? ((body.productGroup || '').trim() || null) : existing.productGroup;
-      const creativeMarket = body.creativeMarket !== undefined ? ((body.creativeMarket || '').trim() || null) : existing.creativeMarket;
+      const productGroup = body.productGroup !== undefined ? sampleTagValue(body.productGroup) : existing.productGroup;
+      const creativeMarket = body.creativeMarket !== undefined ? sampleTagValue(body.creativeMarket) : existing.creativeMarket;
       db.prepare('UPDATE brand_writing_samples SET productGroup = ?, creativeMarket = ? WHERE id = ?').run(productGroup, creativeMarket, sampleId);
       return sendJson(res, 200, { id: sampleId, productGroup, creativeMarket });
     }
@@ -52201,25 +52842,9 @@ Write 2-4 sentences telling the Copywriter team the shape of this campaign — w
       const text = await extractSampleText(uploadedFile);
       if (!text || !text.trim()) return sendJson(res, 422, { error: 'Could not extract readable text from this file (unsupported format, or the file is a legacy .doc/.ppt not yet supported by extraction).' });
       if (!process.env.ANTHROPIC_API_KEY) return sendJson(res, 422, { error: 'Style analysis requires ANTHROPIC_API_KEY to be configured.' });
-      let parsed;
-      try {
-        parsed = await callClaudeForJSON({
-          model: ANTHROPIC_STANDARD_MODEL,
-          maxTokens: 500,
-          content: `Read this real writing sample (category: ${categoryLabel(sample.category)}, from ${sample.title}) and describe the concrete style patterns it shows — tone, vocabulary choices, sentence rhythm/length, and structural habits (how it opens, how it closes, how it uses numbers/lists/questions). Ground everything in what's actually on the page — never a generic description that could apply to any brand's writing.
-
-Sample text:
-${text.slice(0, 12000)}
-
-Write 1-3 concrete, specific observations as a single short paragraph (this is a bonus specificity layer on top of the account's Voice Guide, not a replacement for it — keep it factual, not prescriptive). Submit via the submit_style_patterns tool.`,
-          toolName: 'submit_style_patterns',
-          toolDescription: 'Submit the observed style patterns for this sample.',
-          schema: { type: 'object', properties: { summary: { type: 'string' } }, required: ['summary'] }
-        });
-      } catch (e){ return sendJson(res, 502, { error: 'Style analysis failed: ' + e.message }); }
-      const summary = (parsed.summary || '').trim();
-      if (!summary) return sendJson(res, 422, { error: 'Style analysis returned nothing usable.' });
-      const contributionId = createBrandWritingSampleStyleContribution(accountId, sampleId, sample.category, { summary, analyzedAt: new Date().toISOString() });
+      let contributionId, summary;
+      try { ({ contributionId, summary } = await analyzeSampleStyleText(accountId, sample, text)); }
+      catch (e){ return sendJson(res, e.statusCode || 502, { error: e.message }); }
       return sendJson(res, 200, { contributionId, status: 'reference', summary });
     }
 
