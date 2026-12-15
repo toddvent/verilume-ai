@@ -10154,6 +10154,7 @@ function prodCard(p){
    +'<div>'+fld(id,"Demographic profile",'<textarea id="prodDemo_'+id+'" rows="6" placeholder="Age, household income, where they live, how they book." oninput="prodChanged(\''+id+'\')">'+d("demographicText")+'</textarea>')+up("demo",p.demographicFile)+'</div>'
    +'<div>'+fld(id,"Persona",'<textarea id="prodPers_'+id+'" rows="4" placeholder="Who they are, what they want, what holds them back." oninput="prodChanged(\''+id+'\')">'+d("personaText")+'</textarea>')+up("pers",p.personaFile)+'</div>'
    +'</div>'
+   +'<div id="prodLead_'+id+'"></div>'
    +'<div id="prodAud_'+id+'">'+prodAudHtml(p)+'</div>'
    +'<div style="display:flex;justify-content:space-between;align-items:center;margin-top:10px;"><span class="hint" id="prodFlag_'+id+'" style="margin:0;"></span><span><a class="flink" style="cursor:pointer;font-size:0.8125rem;margin-right:16px;" onclick="prodInfographic(\''+id+'\')">Create infographic →</a><a class="flink" style="cursor:pointer;font-size:0.8125rem;" onclick="prodRemove(\''+id+'\')">Remove this product</a></span></div></div>';
 }
@@ -10248,6 +10249,7 @@ function prodCodeOpts(p){
 }
 function prodNorm(s){return String(s||"").toLowerCase().replace(/[^a-z0-9]+/g," ").trim()}
 function prodApplyTxn(id,g,info,auto){
+  try{prodLeadRender(id,g)}catch(e){}
   var pp=P.list.find(function(x){return x.id===id});if(pp){pp.focus=g.focus||[];pp.productCode=g.group;var ce=document.getElementById("prodCode_"+id);if(ce){ce.innerHTML=prodCodeOpts(pp)}}var fe=document.getElementById("prodFocus_"+id);if(fe)fe.innerHTML=prodFocusHtml(pp&&pp.focus);
   var price=document.getElementById("prodPrice_"+id),demo=document.getElementById("prodDemo_"+id),note=document.getElementById("prodTxn_"+id);
   var money=function(n){return"$"+Number(n).toLocaleString()};
@@ -10359,6 +10361,17 @@ async function igBuild(p,g,info){
     note.forEach(function(l,i){o.push('<text x="'+(pad+30)+'" y="'+(y+168+i*36)+'" font-size="24" fill="'+pal.ink+'" font-family="'+FONT+'">'+igX(l)+'</text>')});
     y+=ph+40;
   }
+  // days booked before sailing
+  var ldg=g.leadDays;
+  if(ldg&&ldg.n>0){
+    var lsvg=leadSvg(ldg,pad+10,0,W-2*pad-20,230,{line:pal.primary,grid:"#00000018",ink:pal.ink,dot:pal.soft}),lh=lsvg?150+230+20:150;
+    o.push('<rect x="'+pad+'" y="'+y+'" width="'+(W-2*pad)+'" height="'+lh+'" rx="16" fill="'+pal.soft+'"/>');
+    o.push('<text x="'+(pad+30)+'" y="'+(y+46)+'" font-size="22" font-weight="700" letter-spacing="3" fill="'+pal.accentDark+'" font-family="'+FONT+'">WHEN THEY BOOK</text>');
+    o.push('<text x="'+(pad+30)+'" y="'+(y+112)+'" font-size="64" font-weight="700" fill="'+pal.primary+'" font-family="'+FONT+'">'+igX(ldg.avg)+'</text><text x="'+(pad+30+String(ldg.avg).length*38+16)+'" y="'+(y+112)+'" font-size="24" fill="'+pal.ink+'" font-family="'+FONT+'">days before sailing, on average</text>');
+    o.push('<text x="'+(pad+30)+'" y="'+(y+140)+'" font-size="20" fill="'+pal.ink+'" opacity="0.8" font-family="'+FONT+'">Half of guests book at least '+igX(ldg.median)+' days ahead. Based on '+igX(ldg.n.toLocaleString())+' guests.</text>');
+    if(lsvg){var tmp=leadSvg(ldg,pad+10,y+160,W-2*pad-20,230,{line:pal.primary,grid:"#00000018",ink:pal.ink,dot:pal.soft});o.push(tmp)}
+    y+=lh+40;
+  }
   // modeled audience (approved only)
   var am=p.audienceModel&&p.audienceModel.status==="approved"?p.audienceModel:null,amLine="";
   if(am){
@@ -10420,6 +10433,27 @@ window.prodRemove=async function(id){
   if(p&&p.sid&&Xo==="backend"){try{await zo(api("/products/"+encodeURIComponent(p.sid)),{method:"DELETE"})}catch(e){}}
   P.list=P.list.filter(function(x){return x.id!==id});prodRender();
 };
+/* ---- Days booked before sailing (event start date minus booking date) ---- */
+function leadSvg(ld,x,y,w,h,c){
+  // ld = {avg,median,n,series:[{label,avg,n}]}; c = {line,grid,ink,dot}
+  var S=(ld&&ld.series)||[];if(S.length<3)return"";
+  var mx=Math.max.apply(null,S.map(function(p){return p.avg}).concat([ld.avg])),top=Math.ceil(mx*1.15/10)*10||10,L=46,R=70,T=14,B=34,pw=w-L-R,ph=h-T-B;
+  var X=function(i){return x+L+(S.length===1?pw/2:pw*i/(S.length-1))},Y=function(v){return y+T+ph-ph*v/top};
+  var o=[],F="font-family=\"'Söhne','Helvetica Neue',Helvetica,Arial,sans-serif\"";
+  [0,.5,1].forEach(function(f){var v=Math.round(top*f),yy=Y(v);o.push('<line x1="'+(x+L)+'" x2="'+(x+L+pw)+'" y1="'+yy+'" y2="'+yy+'" stroke="'+c.grid+'" stroke-width="1"/><text x="'+(x+L-8)+'" y="'+(yy+4)+'" text-anchor="end" font-size="12" fill="'+c.ink+'" opacity="0.7" '+F+'>'+v+'</text>')});
+  o.push('<line x1="'+(x+L)+'" x2="'+(x+L+pw)+'" y1="'+Y(ld.avg)+'" y2="'+Y(ld.avg)+'" stroke="'+c.ink+'" stroke-width="1" stroke-dasharray="4 4" opacity="0.5"/><text x="'+(x+L+pw+6)+'" y="'+(Y(ld.avg)+4)+'" font-size="12" fill="'+c.ink+'" '+F+'>avg '+ld.avg+'</text>');
+  o.push('<polyline fill="none" stroke="'+c.line+'" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round" points="'+S.map(function(p,i){return X(i).toFixed(1)+","+Y(p.avg).toFixed(1)}).join(" ")+'"/>');
+  S.forEach(function(p,i){var last=i===S.length-1;o.push('<circle cx="'+X(i).toFixed(1)+'" cy="'+Y(p.avg).toFixed(1)+'" r="'+(last?5:2.5)+'" fill="'+c.line+'" stroke="'+(last?c.dot:"none")+'" stroke-width="'+(last?2:0)+'"><title>'+igX(p.label+": "+p.avg+" days on average, "+p.n+" guests")+'</title></circle>')});
+  o.push('<text x="'+(X(S.length-1)+8)+'" y="'+(Y(S[S.length-1].avg)-8)+'" font-size="13" font-weight="700" fill="'+c.line+'" '+F+'>'+S[S.length-1].avg+'</text>');
+  var step=Math.max(1,Math.ceil(S.length/6));S.forEach(function(p,i){if(i%step===0||i===S.length-1)o.push('<text x="'+X(i).toFixed(1)+'" y="'+(y+h-10)+'" text-anchor="middle" font-size="12" fill="'+c.ink+'" opacity="0.7" '+F+'>'+igX(p.label)+'</text>')});
+  return o.join("");
+}
+function prodLeadRender(id,g){
+  var el=document.getElementById("prodLead_"+id);if(!el)return;var ld=g&&g.leadDays;
+  if(!ld){el.innerHTML='<div style="margin-top:14px;padding:12px;border:1px solid var(--line);border-radius:10px;"><b style="font-size:0.9rem;">Days booked before sailing</b><div class="hint" style="margin:6px 0 0;">Needs both a booking date and a sail date in your transaction file for this product.</div></div>';return}
+  var svg=leadSvg(ld,0,0,760,220,{line:"#2F0D4D",grid:"#E4E0D6",ink:"#1D1D1F",dot:"#FFFFFF"});
+  el.innerHTML='<div style="margin-top:14px;padding:12px;border:1px solid var(--line);border-radius:10px;"><div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;align-items:baseline;"><b style="font-size:0.9rem;">Days booked before sailing</b><span class="hint" style="margin:0;">Sail date minus booking date, per guest, by booking month. Months with fewer than 3 guests are left out.</span></div><div style="display:flex;gap:24px;flex-wrap:wrap;margin:8px 0;"><div><div style="font-size:1.6rem;font-weight:700;">'+ld.avg+'</div><div class="hint" style="margin:0;">days on average</div></div><div><div style="font-size:1.6rem;font-weight:700;">'+ld.median+'</div><div class="hint" style="margin:0;">days, middle guest</div></div><div><div style="font-size:1.6rem;font-weight:700;">'+ld.n.toLocaleString()+'</div><div class="hint" style="margin:0;">guests with both dates</div></div></div>'+(svg?'<svg viewBox="0 0 760 220" width="100%" role="img" aria-label="Average days booked before sailing, by booking month">'+svg+'</svg>':'<div class="hint">Fewer than three booking months have enough guests to draw a line.</div>')+'</div>';
+}
 /* ---- Modeled audience (vendor model report) ---- */
 function prodAudTop(am,key,n){var sec=((am&&am.sections)||[]).find(function(x){return x.key===key});if(!sec)return[];return sec.items.filter(function(i){return i.model!=null}).sort(function(a,b){return b.model-a.model}).slice(0,n||1)}
 function prodAudHtml(p){
