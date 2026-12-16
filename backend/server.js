@@ -22779,14 +22779,30 @@ function buildMediaScience(accountId, opts){
     if (dd != null && b > 0){ lead.weightedDays += Number(dd) * b; lead.dayN += b; }
   });
   const leadToBooking = lead.leads ? { leads: lead.leads, bookings: lead.bookings, ratePct: Math.round((lead.bookings / lead.leads) * 1000) / 10, avgDaysToConvert: lead.dayN ? Math.round(lead.weightedDays / lead.dayN) : null, byType: Object.values(byType).map(t => Object.assign(t, { ratePct: t.leads ? Math.round((t.bookings / t.leads) * 1000) / 10 : null })) } : null;
+  // Call center calls (RingCentral) by category over the same window; a category counts in the demand figures only when the client chose it.
+  let callCenter = null;
+  try {
+    const use = callUseSettings(accountId).demand; const byC = {}; const byM = {};
+    db.prepare("SELECT * FROM account_call_counts WHERE account_id = ? AND provider = 'ringcentral'").all(accountId).forEach(r => {
+      if (!wset.has(key(r.year, r.month))) return; const cl = r.channel_class || callChannelClass(r.skill);
+      const x = byC[cl] = byC[cl] || { class: cl, label: CALL_CLASS_LABELS[cl] || cl, calls: 0, bookings: 0, used: use.indexOf(cl) >= 0, skills: {} };
+      x.calls += Number(r.calls) || 0; x.bookings += Number(r.bookings) || 0;
+      const sk = x.skills[r.skill] = x.skills[r.skill] || { skill: r.skill, calls: 0, bookings: 0 }; sk.calls += Number(r.calls) || 0; sk.bookings += Number(r.bookings) || 0;
+      const mk2 = key(r.year, r.month); const mm = byM[mk2] = byM[mk2] || { month: mk2, calls: 0, bookings: 0 }; mm.calls += Number(r.calls) || 0; mm.bookings += Number(r.bookings) || 0;
+    });
+    const rate = x => x.calls > 0 ? Math.round(x.bookings / x.calls * 1000) / 10 : null;
+    const arr = Object.values(byC).map(x => Object.assign(x, { skills: Object.values(x.skills).map(k => Object.assign(k, { ratePct: rate(k) })), ratePct: rate(x) }));
+    const tot = arr.reduce((o, x) => ({ calls: o.calls + x.calls, bookings: o.bookings + x.bookings }), { calls: 0, bookings: 0 });
+    if (arr.length) callCenter = { byCategory: arr, total: Object.assign(tot, { ratePct: rate(tot) }), byMonth: Object.values(byM).sort((a, b) => a.month < b.month ? -1 : 1).map(m => Object.assign(m, { ratePct: rate(m) })) };
+  } catch (e){ callCenter = null; }
   // Reach / frequency across campaigns that have both on file.
   const rf = analyzed.filter(r => r.impressions != null && r.reach);
   const rfTot = rf.length ? { campaigns: rf.length, impressions: rf.reduce((n, r) => n + r.impressions, 0), reach: rf.reduce((n, r) => n + r.reach, 0) } : null;
   if (rfTot) rfTot.frequency = Math.round((rfTot.impressions / rfTot.reach) * 10) / 10;
   return { asOf: asOfDate.toISOString().slice(0, 10), attributionDays: MS_ATTRIBUTION_DAYS, window: { from: win[0], to: win[win.length - 1], months: win.length },
     analysisDue: { total: due.length, rules: Object.keys(MS_KPI_RULES).map(k => ({ kpi: k, days: MS_KPI_RULES[k].days, tier: MS_KPI_RULES[k].tier })), top: due.slice(0, 5), maturing: maturing.length, nextMaturing: maturing.slice(0, 3) },
-    core: { totals: curTot, priorYear: priTot, currentMatched: curMatched, comparedMonths: useCmp ? mIdx.length : 0, channels, leadToBooking, reachFrequency: rfTot, campaigns: analyzed.slice(0, 10) },
-    coverage: { campaigns: rowsC.length, withHitDate: rowsC.filter(r => r.hitDate).length, withActuals: analyzed.length, digitalPerformance: { rows: dp.length, latest }, leadCounts: lead.leads > 0 } };
+    core: { totals: curTot, priorYear: priTot, currentMatched: curMatched, comparedMonths: useCmp ? mIdx.length : 0, channels, leadToBooking, callCenter, reachFrequency: rfTot, campaigns: analyzed.slice(0, 10) },
+    coverage: { campaigns: rowsC.length, withHitDate: rowsC.filter(r => r.hitDate).length, withActuals: analyzed.length, digitalPerformance: { rows: dp.length, latest }, leadCounts: lead.leads > 0, callCounts: !!callCenter } };
 }
 
 
@@ -23055,6 +23071,7 @@ function buildGrowthOutlook(accountId, asOfDate, totals, leadToBooking, dpRows){
   O.rates = { impressionsToLeadPct: i2l != null ? Math.round(i2l * 100000) / 1000 : null, leadToBookingPct: l2b != null ? Math.round(l2b * 1000) / 10 : null, revenuePerTransaction: rps != null ? Math.round(rps) : null };
   O.expectedTransactions = (O.leads.expected != null && l2b != null) ? Math.round(O.leads.expected * l2b) : null;
   O.expectedRevenue = (O.expectedTransactions != null && rps != null) ? Math.round(O.expectedTransactions * rps) : null;
+  try { const cb = callConversionBasis(accountId, buildForecastSeries(accountId), asOfDate); const cf = callForecastFor(cb, O.pending.impressions, rps); if (cf){ O.expectedCalls = cf.calls; O.expectedCallBookings = cf.bookings[1]; O.callConversionPct = cf.conversionPct.mid; O.expectedTransactionsWithCalls = (O.expectedTransactions || 0) + cf.bookings[1]; O.callNote = CALL_OVERLAP_NOTE; } } catch (e){ /* no call data */ }
   O.cpl = totals && totals.cpl != null ? { value: totals.cpl } : null;
   O.roas = roas; O.cac = cac; O.roasDeltaPct = roasDelta; O.cacDeltaPct = cacDelta;
   return O;
@@ -23143,10 +23160,11 @@ function buildAnnualPlanRecommendation(accountId, year, asOfDate, basisIn){
     directCalls: bCalls != null ? (haveDtc ? scaled('Direct calls (RingCentral DTC)', bCalls, calls) : Math.round(bCalls * g)) : null, bookings: tBookings, directBookings: (bDirect != null && leadRatio != null) ? Math.round(bDirect * leadRatio) : null, grossRevenue: (tBookings != null && rpb != null) ? Math.round(tBookings * rpb) : null };
   const tWm = tBudget ? tBudget.workingMedia : null;
   const mixShare = {}; Object.keys(mixSpend).forEach(ch => { mixShare[ch] = mixSpend[ch] / mixTotal; });
-  baseline.details = { channelMix: Object.keys(mixSpend).reduce((o, ch) => { o[ch] = Math.round(mixSpend[ch]); return o; }, {}), directCallSource: haveDtc ? 'ringcentral' : 'digital', dtcCallBookings: haveDtc ? Math.round(yearTotal(dtc.bookings, py) || 0) : null, callCategories: haveDtc ? dtc.classes.map(c => CALL_CLASS_LABELS[c]) : null };
+  baseline.details = { channelMix: Object.keys(mixSpend).reduce((o, ch) => { o[ch] = Math.round(mixSpend[ch]); return o; }, {}), directCallSource: haveDtc ? 'ringcentral' : 'digital', callOverlapNote: haveDtc ? CALL_OVERLAP_NOTE : null, dtcCallBookings: haveDtc ? Math.round(yearTotal(dtc.bookings, py) || 0) : null, callCategories: haveDtc ? dtc.classes.map(c => CALL_CLASS_LABELS[c]) : null };
   target.details = { channelMix: Object.keys(mixShare).reduce((o, ch) => { o[ch] = Math.round(mixShare[ch] * (tWm != null ? tWm : mixTotal * g)); return o; }, {}) };
   if (mixTotal > 0) used.push('Media mix: the baseline channel spend; the target keeps the same shares of the plan-year working media (change them to run a different mix).');
   if (mixImps > 0) used.push('Impressions: all channels, print and digital, from the media totals.');
+  if (haveDtc) used.push('Call conversions: forecasts add estimated bookings from calls (' + dtc.classes.map(c => CALL_CLASS_LABELS[c]).join(', ') + ') to those from form leads. ' + CALL_OVERLAP_NOTE);
   const missing = []; if (!tBudget) missing.push(`confirmed ${year} marketing budget with working media`); if (!bBudget) missing.push(W ? 'media spend or confirmed budgets covering the last 12 months' : `confirmed ${py} marketing budget`); if (bRevenue == null) missing.push(`${periodTxt} gross revenue (${W ? 'transactions' : 'Annual results or transactions'})`); if (bUsers == null) missing.push(`${periodTxt} website users`); if (bL === 0) missing.push(`${periodTxt} lead counts`);
   let testFindings = []; try { testFindings = confirmedTestFindings(accountId).filter(x => x.accepted.length).slice(0, 6).map(x => ({ test: x.name, decision: x.decision, confirmedAt: x.confirmedAt, lift: x.result && x.result.lift, changes: x.accepted.map(a => ({ title: a.title, detail: a.detail, markets: a.markets, estCost: a.estCost, estIncremental: a.estIncremental })) })); } catch (e){}
   return { year, basis, window: win, baseline, target, testFindings, method: (W ? ['Basis: the last 12 months of loaded actuals (' + W[0] + ' to ' + W[11] + '), so run-rate comparisons with last year are not used; the target follows the media budget change.'].concat(budgetNote ? [budgetNote] : []) : []).concat(used).concat(['Impressions and direct calls scale with the media budget.']), budget: { target: tBudget, baseline: bBudget }, missing, recommended: true };
@@ -24157,6 +24175,29 @@ const REPORT_CARD_CATALOG = [
 // ---- Growth & Performance four-card story (2026-10-01) -------------------------
 // Plan versus target, run through the forecast engine (impressions to website visits to leads to bookings to
 // revenue). Print and digital impressions count the same. Prior year = the same months one year earlier.
+// 2026-12-16 (Todd): estimated call conversions in the forecasts. Calls scale with impressions at the rate seen over the last 12
+// finished months (calls per 1,000 impressions), and convert at the measured call-to-booking rate of the categories the client chose
+// for forecasts. Forecast separately from form leads and added; overlap between a caller who also submits a form is NOT removed.
+const CALL_OVERLAP_NOTE = 'Calls and form leads are forecast separately and added together. We do not account for overlap between someone who calls and also submits a form lead, so combined bookings can be somewhat overstated.';
+function callConversionBasis(accountId, S, asOf){
+  let dtc; try { dtc = dtcCallsMonthly(accountId); } catch (e){ return null; }
+  const ks = Object.keys(dtc.calls || {}); if (!ks.length) return null;
+  const cur = `${asOf.getUTCFullYear()}-${String(asOf.getUTCMonth() + 1).padStart(2, '0')}`;
+  const done = ks.filter(k => k < cur).sort().slice(-12); if (!done.length) return null;
+  let calls = 0, bookings = 0, imps = 0, callsWithImps = 0; const rates = [];
+  done.forEach(k => { const c = dtc.calls[k] || 0, b = dtc.bookings[k] || 0; calls += c; bookings += b; if (c > 0) rates.push(b / c); const i = Number(S.impressions[k]) || 0; if (i > 0){ imps += i; callsWithImps += c; } });
+  if (!(calls > 0) || !rates.length) return null;
+  return { classes: dtc.classes, categories: dtc.classes.map(c => CALL_CLASS_LABELS[c]), months: done.length, from: done[0], to: done[done.length - 1], calls: Math.round(calls), bookings: Math.round(bookings),
+    callsPerKImp: imps > 0 ? Math.round(callsWithImps / imps * 1e6) / 1000 : null, callsPerImp: imps > 0 ? callsWithImps / imps : null,
+    rate: { low: Math.min.apply(null, rates), mid: bookings / calls, high: Math.max.apply(null, rates) } };
+}
+function callForecastFor(basis, impressions, revenuePerBooking){
+  if (!basis || !(basis.callsPerImp > 0) || !(impressions > 0)) return null;
+  const calls = impressions * basis.callsPerImp;
+  const b = [calls * basis.rate.low, calls * basis.rate.mid, calls * basis.rate.high].map(Math.round);
+  return { categories: basis.categories, calls: Math.round(calls), conversionPct: { low: Math.round(basis.rate.low * 1000) / 10, mid: Math.round(basis.rate.mid * 1000) / 10, high: Math.round(basis.rate.high * 1000) / 10 }, bookings: b,
+    revenue: revenuePerBooking > 0 ? Math.round(b[1] * revenuePerBooking) : null, basis: `${basis.months} finished months (${basis.from} to ${basis.to}): ${basis.calls.toLocaleString('en-US')} calls, ${basis.bookings.toLocaleString('en-US')} bookings; ${basis.callsPerKImp} calls per 1,000 impressions`, note: CALL_OVERLAP_NOTE };
+}
 function buildGrowthStory(accountId, asOfDate){
   const asOf = asOfDate; const curYear = asOf.getUTCFullYear(); const mi = asOf.getUTCMonth();
   const mk = (y, m) => `${y}-${String(m).padStart(2, '0')}`; const cur = mk(curYear, mi + 1);
@@ -24217,13 +24258,16 @@ function buildGrowthStory(accountId, asOfDate){
       campaignPlan = { lines: n, undatedLines: undated, impressions: Math.round(imps), budget: Math.round(bud), budgetPct: (target && target.workingMedia) ? cover(bud, target.workingMedia) : null, impressionsNeeded: need, impressionsPct: cover(imps, need) }; }
   } catch (e){ campaignPlan = null; }
   const pyPlan = months.length ? prior(planKeys) : null;
-  return { asOf: asOf.toISOString().slice(0, 10), confidence: cal.confidence, planSpan: months.length ? { from: months[0].month, to: months[months.length - 1].month, months: months.length } : null,
+  let callForecast = null;
+  try { const cb = callConversionBasis(accountId, S, asOf); if (cb && have) callForecast = callForecastFor(cb, have.impressions, cal.bookingsToRevenue.mid); } catch (e){ callForecast = null; }
+  if (callForecast && have){ callForecast.combinedBookings = Math.round((have.bookings || 0) + callForecast.bookings[1]); callForecast.combinedRevenue = (have.revenue != null && callForecast.revenue != null) ? Math.round(have.revenue + callForecast.revenue) : null; }
+  return { asOf: asOf.toISOString().slice(0, 10), confidence: cal.confidence, callForecast, planSpan: months.length ? { from: months[0].month, to: months[months.length - 1].month, months: months.length } : null,
     targetStatus, target, method: rec ? rec.method : [], missing: rec ? rec.missing : [], seasonality: months.length ? { share: Math.round(sh * 1000) / 10, basis: full ? `${curYear - 1} monthly leads` : 'even months (last year incomplete)' } : null,
     ytd, plan: have && { impressions: have.impressions, spend: ft.spend, visits: ft.visits, leads: ft.leads, bookings: ft.bookings, revenue: ft.revenue, roas: ft.roas, costPerLead: ft.costPerLead },
     required, coverage, pace, campaignPlan,
     rates: { impressionsToVisitsPer1k: cal.impressionsToVisits.visitsPerImp != null ? Math.round(cal.impressionsToVisits.visitsPerImp * 100000) / 100 : null, visitsToLeadsPct: Math.round(cal.visitsToLeads.mid * 1000) / 10, leadsToBookingsPct: Math.round(cal.leadsToBookings.mid * 1000) / 10, revenuePerBooking: cal.bookingsToRevenue.mid != null ? Math.round(cal.bookingsToRevenue.mid) : null, sources: { visits: cal.impressionsToVisits.source || null, leads: cal.visitsToLeads.source || null, bookings: cal.leadsToBookings.source || null } },
     priorYear: { ytd: ytdKeys.length ? { current: ytd, prior: prior(ytdKeys) } : null, planMonths: pyPlan, planMonthsLabel: months.length ? `${storyShiftYear(months[0].month, -1)} to ${storyShiftYear(months[months.length - 1].month, -1)}` : null },
-    notes: cal.notes || [] };
+    notes: (cal.notes || []).concat(callForecast ? [CALL_OVERLAP_NOTE] : []) };
 }
 
 function buildGrowthPerformance(accountId, opts){
@@ -38426,7 +38470,7 @@ async function handleRequestInner(req, res) {
         dbReachable, dbMs, ...(dbError ? { dbError } : {}),
         queues: { claude: aiQueues.anthropic.snapshot(), openai: aiQueues.openai.snapshot(), xai: aiQueues.xai.snapshot(), gemini: aiQueues.gemini.snapshot(), voice: voiceQueue.snapshot() },
         dbHost: (() => { try { return process.env.DATABASE_URL ? new URL(process.env.DATABASE_URL).hostname : null; } catch (e){ return 'unparseable DATABASE_URL'; } })(),
-        buildStamp: '2026-12-31-call-categories-1', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
+        buildStamp: '2026-12-31-call-card-1', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
         interviewWeeklyCap: INTERVIEW_WEEKLY_CAP,
         xaiPrModel: (process.env.XAI_PR_MODEL || '').trim() || null,
         // 2026-09-27 — which vendor integrations this running instance has
