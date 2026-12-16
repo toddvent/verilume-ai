@@ -20284,6 +20284,7 @@ function fdInfer(text, card){
 }
 // Reports that already exist. Checked first so the portal does not fill with near-duplicates.
 const FD_REGISTRY = [
+  { key: 'call-center-calls', mount: 'ms-call-card', functions: ['Performance Marketing','Media Science'], roles: ['Analyst','Marketer'], title: 'Call center calls', tab: 'dataScientist', tabLabel: 'Media Science', subjects: ['channel'], needs: ['list', 'compare', 'number', 'trend'], words: ['call center', 'calls', 'call volume', 'call counts', 'inbound calls', 'direct calls', 'trade calls', 'group calls', 'service calls'] },
   { key: 'web-engagement', mount: 'web-engagement', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], title: 'Website engagement by channel group', tab: 'dataScientist', tabLabel: 'Media Science', subjects: ['channel'], needs: ['list', 'compare', 'number'], words: ['website engagement', 'engagement rate', 'sessions by channel', 'channel group', 'engaged sessions'] },
   { key: 'strategy-kpis', mount: null, functions: ['Strategy','Performance Marketing'], roles: ['Executive'], title: 'Spend, gross revenue, ROAS and CAC', tab: 'strategy', tabLabel: 'Strategy', subjects: ['account'], needs: ['number', 'compare', 'trend'], words: ['spend', 'revenue', 'roas', 'cac', 'acquisition'] },
   { key: 'price-volume', mount: 'strat-price', functions: ['Strategy'], roles: ['Executive'], title: 'Price and volume by product group', tab: 'strategy', tabLabel: 'Strategy', subjects: ['productGroup'], needs: ['trend', 'compare', 'list'], words: ['price', 'volume', 'product group', 'average price'] },
@@ -43620,6 +43621,8 @@ async function handleRequestInner(req, res) {
             const view = vizDefaultView(data, b.title, text); if (b.suggestType && view.alternatives && view.alternatives.includes(b.suggestType)) view.type = b.suggestType;
             return { status: 'ok', request: text, title: b.title, sentence: b.sentence, period: b.period, assumptions: [], notes: b.notes || [], tables: [], data, view, chart: vizApply(data, view), spec: { budget: bKey }, matches };
           }
+          // 2026-12-16: recipe and Train the Brain chart specs arrive with period 'all', which made the date window do nothing. When the person has a window selected, month-based data sets follow it (an empty window still falls back to all periods with a note, in dqSetRun). Year-based sets keep every year.
+          try { if (spec && spec.period && spec.period.kind === 'all' && rangeIn && typeof rangeIn === 'object' && (rangeIn.from || rangeIn.preset) && DQ_SETS[spec.set] && DQ_SETS[spec.set].unit !== 'year') spec = Object.assign({}, spec, { period: { kind: 'range' } }); } catch (e){}
           const p = await dqAnswerPayload(accountId, { text, spec }, range, { allowModel: true });
           if (p.needMore) return { status: 'needs_more', message: p.message, suggestions: (p.suggestions || []).map(s => ({ title: s.title, spec: s.spec })), matches };
           if (p.notOnFile) return { status: 'not_on_file', what: p.notOnFile, matches };
