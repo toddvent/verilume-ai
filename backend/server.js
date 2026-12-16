@@ -20284,6 +20284,7 @@ function fdInfer(text, card){
 }
 // Reports that already exist. Checked first so the portal does not fill with near-duplicates.
 const FD_REGISTRY = [
+  { key: 'web-engagement', mount: 'web-engagement', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], title: 'Website engagement by channel group', tab: 'dataScientist', tabLabel: 'Media Science', subjects: ['channel'], needs: ['list', 'compare', 'number'], words: ['website engagement', 'engagement rate', 'sessions by channel', 'channel group', 'engaged sessions'] },
   { key: 'strategy-kpis', mount: null, functions: ['Strategy','Performance Marketing'], roles: ['Executive'], title: 'Spend, gross revenue, ROAS and CAC', tab: 'strategy', tabLabel: 'Strategy', subjects: ['account'], needs: ['number', 'compare', 'trend'], words: ['spend', 'revenue', 'roas', 'cac', 'acquisition'] },
   { key: 'price-volume', mount: 'strat-price', functions: ['Strategy'], roles: ['Executive'], title: 'Price and volume by product group', tab: 'strategy', tabLabel: 'Strategy', subjects: ['productGroup'], needs: ['trend', 'compare', 'list'], words: ['price', 'volume', 'product group', 'average price'] },
   { key: 'audience-growth', mount: 'strat-audience', functions: ['Strategy','Creative'], roles: ['Executive','Marketer'], title: 'Audience growth by lead type', tab: 'strategy', tabLabel: 'Strategy', subjects: ['audience'], needs: ['trend', 'compare', 'number'], words: ['audience', 'growth', 'leads', 'prospects'] },
