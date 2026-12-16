@@ -8313,6 +8313,7 @@ input[id^="ttbTaxIn-"]:focus{outline:none;border-color:var(--cx);box-shadow:0 0 
       </div>
     </div>
 
+    <div class="hint" id="mpTtbPointer" style="margin:18px 0 0;">Website users, engagement, leads, transactions, GA4 and mail costs are entered in Train the Brain, so they are not repeated here. <a class="flink" onclick="goToStep('manageAccount')">Open Train the Brain</a></div>
     <div class="sk-card" id="mbuWebsiteUsersCard" style="margin-top:18px;">
       <div class="sk-card-head ink">
         <div class="htext"><div class="kicker">Account setting — manual reach input</div><h3>Website users by month</h3></div>
@@ -11295,6 +11296,23 @@ function mpSkOpen(el){try{let c=el&&el.closest?el.closest(".sk-card.collapsed"):
 .mp-sk-bar{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 14px;}
 #step-mediaplan .sk-card.collapsible > .sk-card-head{min-height:44px;-webkit-tap-highlight-color:transparent;}
 #step-mediaplan .sk-card.collapsible > .sk-card-head:focus-visible{outline:2px solid var(--hdr-amber);outline-offset:-2px;}
+.sk-card-head{justify-content:flex-start;}
+.sk-card-head .hicon{order:-1;}
+.sk-card-head .htext{flex:1 1 auto;min-width:0;overflow-wrap:anywhere;}
+.sk-card-head::after{margin-left:auto;flex-shrink:0;}
+.sk-card{min-width:0;max-width:100%;}
+/* Data-entry cards live in Train the Brain; not repeated on the Annual Media Plan page */
+#step-mediaplan #mbuWebsiteUsersCard,
+#step-mediaplan #mbuMarketableSizesCard,
+#step-mediaplan #mbuDmCostPerPieceCard,
+#step-mediaplan #mbuDmFormatCostCard,
+#step-mediaplan #mbuMagazineCostCard,
+#step-mediaplan #mbuEngagementCard,
+#step-mediaplan #mbuGa4SourcesCard,
+#step-mediaplan #mbuGa4SearchCard,
+#step-mediaplan #mbuLeadCountsCard,
+#step-mediaplan #mbuTransactionsCard,
+#step-mediaplan #mbuDigitalCard{display:none!important;}
 .ttb-slot .sk-card.collapsed > .sk-card-body{display:block!important;}
 .ttb-slot .sk-card.collapsible > .sk-card-head{cursor:default;}
 .ttb-slot .sk-card.collapsible > .sk-card-head::after{display:none;}
