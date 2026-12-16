@@ -11258,10 +11258,11 @@ if(document.readyState==="loading")document.addEventListener("DOMContentLoaded",
 })();
 </script>
 <script>
-/* Annual Media Plan: every section collapses and expands; on a phone all but the first start collapsed */
+/* Annual Media Plan: every section collapses and expands; every section starts collapsed (opens when selected or linked to) */
 function mpSkOpen(el){try{let c=el&&el.closest?el.closest(".sk-card.collapsed"):null;while(c){c.classList.remove("collapsed");c=c.parentElement?c.parentElement.closest(".sk-card.collapsed"):null}}catch(e){}}
 (function(){
-  var KEEP_OPEN={mbuPlanSetupCard:1};
+  var KEEP_OPEN={mbuUploadCard:1,mbuResultsCard:1,mpResultsCard:1};
+  try{var _sv=Element.prototype.scrollIntoView;Element.prototype.scrollIntoView=function(){try{if(this.closest&&this.closest("#step-mediaplan"))mpSkOpen(this)}catch(e){}return _sv.apply(this,arguments)}}catch(e){}
   function narrow(){try{return window.matchMedia("(max-width:760px)").matches}catch(e){return false}}
   function setAll(collapse){var st=document.getElementById("step-mediaplan");if(!st)return;st.querySelectorAll(".sk-card.collapsible").forEach(function(c){c.classList.toggle("collapsed",collapse)})}
   window.mpSkAll=setAll;
@@ -11271,7 +11272,7 @@ function mpSkOpen(el){try{let c=el&&el.closest?el.closest(".sk-card.collapsed"):
       var h=c.querySelector(":scope > .sk-card-head");if(!h||c.dataset.skc)return;
       c.dataset.skc="1";c.classList.add("collapsible");
       h.setAttribute("role","button");h.setAttribute("tabindex","0");
-      if(narrow()&&!KEEP_OPEN[c.id])c.classList.add("collapsed");
+      if(!KEEP_OPEN[c.id])c.classList.add("collapsed");
     });
     if(!document.getElementById("mpSkBar")){
       var lede=st.querySelector("p.lede");
@@ -11286,7 +11287,7 @@ function mpSkOpen(el){try{let c=el&&el.closest?el.closest(".sk-card.collapsed"):
     if(e.key!=="Enter"&&e.key!==" ")return;
     var h=e.target&&e.target.closest?e.target.closest("#step-mediaplan .sk-card.collapsible > .sk-card-head"):null;
     if(!h||e.target!==h)return;e.preventDefault();h.parentElement.classList.toggle("collapsed");init()});
-  function boot(){init();var st=document.getElementById("step-mediaplan");if(st&&window.MutationObserver){var raf=0;new MutationObserver(function(){if(raf)return;raf=requestAnimationFrame(function(){raf=0;init()})}).observe(st,{childList:true,subtree:true})}}
+  function boot(){init();var st=document.getElementById("step-mediaplan");if(st&&window.MutationObserver){var wasOn=st.classList.contains("active");new MutationObserver(function(){var on=st.classList.contains("active");if(on&&!wasOn)setAll(true);wasOn=on}).observe(st,{attributes:true,attributeFilter:["class"]})}if(st&&window.MutationObserver){var raf=0;new MutationObserver(function(){if(raf)return;raf=requestAnimationFrame(function(){raf=0;init()})}).observe(st,{childList:true,subtree:true})}}
   if(document.readyState==="loading")document.addEventListener("DOMContentLoaded",boot);else boot();
 })();
 </script>
