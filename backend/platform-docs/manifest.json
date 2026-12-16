@@ -4,9 +4,9 @@
     "type": "html",
     "title": "Company Profile & Team",
     "category": "Product",
-    "summary": "Company Overview and the Verilume Wealth Index; lists the sub-areas still undocumented.",
+    "summary": "Company Overview and the Verilume Wealth Index; Competitor monitoring (price compare, events watch, gaps read); lists the sub-areas still undocumented.",
     "audience": "Product and engineering",
-    "updated": "2026-11-25"
+    "updated": "2026-12-16"
   },
   {
     "id": "product-docs-home",
@@ -15,7 +15,7 @@
     "category": "Product",
     "summary": "Index of the six Product groups, each Product doc, and the client training guides.",
     "audience": "Product and engineering",
-    "updated": "2026-11-25"
+    "updated": "2026-12-16"
   },
   {
     "id": "product-data-uploads",
@@ -42,7 +42,7 @@
     "category": "Product",
     "summary": "Every third-party vendor: LLMs, Twilio, Postmark, HubSpot, GA4, Snowflake, voice; setup procedures.",
     "audience": "Product and engineering",
-    "updated": "2026-11-27"
+    "updated": "2026-12-16"
   },
   {
     "id": "product-media-plan-budget",
@@ -51,7 +51,7 @@
     "category": "Product",
     "summary": "Plan setup, budget upload and mapping, manual media plan wizard, International scope, reporting.",
     "audience": "Product and engineering",
-    "updated": "2026-10-12"
+    "updated": "2026-12-16"
   },
   {
     "id": "product-pr",
@@ -60,7 +60,7 @@
     "category": "Product",
     "summary": "Press releases, pitches, corporate comms, reputation sweep, PR Contest.",
     "audience": "Product and engineering",
-    "updated": "2026-10-12"
+    "updated": "2026-12-16"
   },
   {
     "id": "product-copywriting",
@@ -305,7 +305,7 @@
     "category": "Database",
     "summary": "Every table by area, where sensitive data sits, how it is protected, and what is kept for how long.",
     "audience": "Staff",
-    "updated": "2026-11-25"
+    "updated": "2026-12-16"
   },
   {
     "id": "security-overview",
@@ -411,7 +411,7 @@
     "file": "Verilume-Campaign-Management-Training.pdf",
     "title": "Campaign Management training",
     "category": "Training",
-    "summary": "The seven stages, building a campaign, finding and filtering campaigns, tracking links and trafficking, and cancelling. 8 pages.",
+    "summary": "Setup first, the seven stages, building and finding campaigns, the Marketing Calendar, what analytics receives, the Ad Copy Library and creative handoff, tracking, and cancelling. 12 pages.",
     "audience": "Staff and clients",
     "updated": "2026-12-08"
   },
@@ -421,7 +421,7 @@
     "file": "Verilume-Campaign-Management-Training.pptx",
     "title": "Campaign Management training session (slides)",
     "category": "Training",
-    "summary": "The same session as a PowerPoint deck. 8 slides.",
+    "summary": "The same session as a PowerPoint deck. 12 slides.",
     "audience": "Staff and clients",
     "updated": "2026-12-08"
   }

@@ -637,6 +637,10 @@ hr.rule{border:none;border-top:1px solid var(--line);margin:40px 0;}
     <section id="gaps">
       <h2><span>Known gaps &amp; open items</span><span class="num">&sect; 08 — for product awareness</span></h2>
       <div class="card card--warning">
+        <div class="card-title">&#9888; Competitor monitoring depends on these vendors (added 2026-12-16)</div>
+        <p>Competitor research, the events watch, price reading from pasted text and the across-competitors read use the Anthropic and Perplexity keys already listed above. AI answer checks (Search Everywhere, the Verilume Battle tab) use Perplexity, OpenAI, Claude and Gemini; Claude and Gemini parsing is untested live. The team-console Battle tab reads SEC EDGAR for annual figures and filings, which needs <code>SEC_USER_AGENT</code> set to a contact string. Competitor price pages are fetched directly from the server with no licensed price-data vendor; large retail catalogs would need one (not evaluated). Placeholder partners considered but not connected: iSpot.tv, Vivvix, Samba TV. Weekly AI-answer runs need <code>AIC_WEEKLY=1</code>.</p>
+      </div>
+      <div class="card card--warning">
         <div class="card-title">&#9888; No automated alerting on vendor-model deprecation</div>
         <p>The Gemini retirement this cycle was caught by reading a live 404
         response body during unrelated work, not by monitoring. A vendor
