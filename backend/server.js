@@ -2698,11 +2698,30 @@ function callChannelClass(skill){
   if (/existing/.test(k)) return 'service';
   return 'other';
 }
-// Official DTC calls by month ({ 'YYYY-MM': n }) for the models; Invoca rows are never read here.
+// 2026-12-16 (Todd): the client chooses which call categories count in demand reports and which feed the KPI forecasts.
+// Defaults keep the old forecast behaviour (direct consumer calls only) and leave service calls (existing reservations) out of demand.
+createTableIfNeeded(`
+  CREATE TABLE IF NOT EXISTS account_call_settings (
+    account_id TEXT PRIMARY KEY,
+    settings_json TEXT,
+    updated_at TEXT NOT NULL
+  );
+`);
+const CALL_CLASS_LABELS = { dtc: 'Direct consumer reservations', trade: 'Trade and travel-agent reservations', groups: 'Group reservations', service: 'Existing reservation service', other: 'Other skills' };
+const CALL_CLASS_FORM = { dtc: 'Direct Calls', trade: 'Trade Calls', groups: 'Group Calls', service: 'Service Calls', other: 'Other Calls' };
+const CALL_USE_DEFAULTS = { demand: ['dtc', 'trade', 'groups'], forecast: ['dtc'] };
+function callUseSettings(accountId){
+  let s = null;
+  try { const r = db.prepare('SELECT settings_json FROM account_call_settings WHERE account_id = ?').get(accountId); if (r) s = JSON.parse(r.settings_json); } catch (e){ /* table not ready */ }
+  const ok = a => Array.isArray(a) ? a.filter(c => CALL_CLASS_LABELS[c]) : null;
+  return { demand: (s && ok(s.demand)) || CALL_USE_DEFAULTS.demand.slice(), forecast: (s && ok(s.forecast)) || CALL_USE_DEFAULTS.forecast.slice(), saved: !!s };
+}
+// Official calls by month ({ 'YYYY-MM': n }) for the models, limited to the categories the client chose for forecasts; Invoca rows are never read here.
 function dtcCallsMonthly(accountId){
-  const out = { calls: {}, bookings: {} };
+  const out = { calls: {}, bookings: {}, classes: [] };
   try {
-    db.prepare("SELECT * FROM account_call_counts WHERE account_id = ? AND provider = 'ringcentral' AND channel_class = 'dtc'").all(accountId).forEach(r => {
+    const use = callUseSettings(accountId).forecast; out.classes = use;
+    db.prepare("SELECT * FROM account_call_counts WHERE account_id = ? AND provider = 'ringcentral'").all(accountId).filter(r => use.indexOf(r.channel_class || callChannelClass(r.skill)) >= 0).forEach(r => {
       const k = `${r.year}-${String(r.month).padStart(2, '0')}`;
       out.calls[k] = (out.calls[k] || 0) + (Number(r.calls) || 0); out.bookings[k] = (out.bookings[k] || 0) + (Number(r.bookings) || 0);
     });
@@ -21371,15 +21390,17 @@ const DQ_SETS = {
       // 2026-12-08 (Todd): Direct Calls are treated as a form here so a lead report by form includes them. They come from the
       // call center call counts (RingCentral, the official call data) and stay a High Value line; the lead counts file itself is not changed.
       try {
+        const demandUse = callUseSettings(id).demand;
         dqSelect('SELECT * FROM account_call_counts WHERE account_id = ?', id).filter(c => String(c.provider || 'ringcentral') === 'ringcentral').forEach(c => {
           const y = dqNum(c.year), m = dqNum(c.month), calls = dqNum(c.calls);
           if (!y || !m || calls === null || calls === undefined) return;
-          rows.push({ year: y, month: m, source: 'Direct', leadType: 'High Value', formName: 'Direct Calls', count: calls, bookings: dqNum(c.bookings), avgDaysToConvert: null });
+          const cls = c.channel_class || callChannelClass(c.skill); if (demandUse.indexOf(cls) < 0) return;
+          rows.push({ year: y, month: m, source: 'Direct', leadType: 'High Value', formName: CALL_CLASS_FORM[cls] || 'Direct Calls', count: calls, bookings: dqNum(c.bookings), avgDaysToConvert: null });
         });
       } catch (e){ /* no call file on this account: forms only */ }
       return rows;
     },
-    note: 'Leads come from the monthly lead counts file by source, lead type and form. Direct Calls from the call center file are counted as a form called Direct Calls.'
+    note: 'Leads come from the monthly lead counts file by source, lead type and form. Call center calls in the categories the client chose for demand reports are counted as forms: Direct Calls, Trade Calls, Group Calls, Service Calls, Other Calls.'
   },
   digital: {
     label: 'Digital performance', table: 'account_digital_performance', unit: 'month', need: 'the digital performance file (Train the Brain, Digital actuals card)',
@@ -23122,7 +23143,7 @@ function buildAnnualPlanRecommendation(accountId, year, asOfDate, basisIn){
     directCalls: bCalls != null ? (haveDtc ? scaled('Direct calls (RingCentral DTC)', bCalls, calls) : Math.round(bCalls * g)) : null, bookings: tBookings, directBookings: (bDirect != null && leadRatio != null) ? Math.round(bDirect * leadRatio) : null, grossRevenue: (tBookings != null && rpb != null) ? Math.round(tBookings * rpb) : null };
   const tWm = tBudget ? tBudget.workingMedia : null;
   const mixShare = {}; Object.keys(mixSpend).forEach(ch => { mixShare[ch] = mixSpend[ch] / mixTotal; });
-  baseline.details = { channelMix: Object.keys(mixSpend).reduce((o, ch) => { o[ch] = Math.round(mixSpend[ch]); return o; }, {}), directCallSource: haveDtc ? 'ringcentral' : 'digital', dtcCallBookings: haveDtc ? Math.round(yearTotal(dtc.bookings, py) || 0) : null };
+  baseline.details = { channelMix: Object.keys(mixSpend).reduce((o, ch) => { o[ch] = Math.round(mixSpend[ch]); return o; }, {}), directCallSource: haveDtc ? 'ringcentral' : 'digital', dtcCallBookings: haveDtc ? Math.round(yearTotal(dtc.bookings, py) || 0) : null, callCategories: haveDtc ? dtc.classes.map(c => CALL_CLASS_LABELS[c]) : null };
   target.details = { channelMix: Object.keys(mixShare).reduce((o, ch) => { o[ch] = Math.round(mixShare[ch] * (tWm != null ? tWm : mixTotal * g)); return o; }, {}) };
   if (mixTotal > 0) used.push('Media mix: the baseline channel spend; the target keeps the same shares of the plan-year working media (change them to run a different mix).');
   if (mixImps > 0) used.push('Impressions: all channels, print and digital, from the media totals.');
@@ -23268,7 +23289,7 @@ function planBaselineBuild(accountId, year, basis){
     prospectLeads: { src: `Leads by type, Prospect, ${per}`, need: 'Load leads by type' },
     growthLeads: { src: `Leads by type, Registration, ${per}`, need: 'Load leads by type' },
     valueLeads: { src: `Leads by type, High Value, ${per}`, need: 'Load leads by type' },
-    directCalls: { src: (b.details && b.details.directCallSource === 'ringcentral') ? `Inbound Consumer Reservation calls (RingCentral call data), ${per}${b.details.dtcCallBookings != null ? '; they converted ' + Number(b.details.dtcCallBookings).toLocaleString('en-US') + ' bookings' : ''}` : `Calls from digital performance, ${per}`, need: 'Upload the RingCentral call file, or load digital performance with calls' },
+    directCalls: { src: (b.details && b.details.directCallSource === 'ringcentral') ? `${(b.details.callCategories && b.details.callCategories.length) ? b.details.callCategories.join(', ') : 'Inbound Consumer Reservation'} calls (RingCentral call data), ${per}${b.details.dtcCallBookings != null ? '; they converted ' + Number(b.details.dtcCallBookings).toLocaleString('en-US') + ' bookings' : ''}` : `Calls from digital performance, ${per}`, need: 'Upload the RingCentral call file, or load digital performance with calls' },
     bookings: { src: audited ? `Audited ${rec.year - 1} result` : `Transactions by month, ${per}`, need: 'Load transactions by month, or enter the audited year result' },
     directBookings: { src: 'Calculated: transactions minus the bookings tied to leads', need: 'Needs transactions and leads with bookings', calc: true },
     grossRevenue: { src: audited ? `Audited ${rec.year - 1} result` : `Transactions by month (gross revenue), ${per}`, need: 'Load transactions with revenue, or enter the audited year result' }
@@ -38405,7 +38426,7 @@ async function handleRequestInner(req, res) {
         dbReachable, dbMs, ...(dbError ? { dbError } : {}),
         queues: { claude: aiQueues.anthropic.snapshot(), openai: aiQueues.openai.snapshot(), xai: aiQueues.xai.snapshot(), gemini: aiQueues.gemini.snapshot(), voice: voiceQueue.snapshot() },
         dbHost: (() => { try { return process.env.DATABASE_URL ? new URL(process.env.DATABASE_URL).hostname : null; } catch (e){ return 'unparseable DATABASE_URL'; } })(),
-        buildStamp: '2026-12-31-optimize-budget-1', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
+        buildStamp: '2026-12-31-call-categories-1', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
         interviewWeeklyCap: INTERVIEW_WEEKLY_CAP,
         xaiPrModel: (process.env.XAI_PR_MODEL || '').trim() || null,
         // 2026-09-27 — which vendor integrations this running instance has
@@ -57334,7 +57355,25 @@ Submit the rewritten copy with the submit_copy tool.`;
       const dtcRows = rows.filter(r => r.provider === 'ringcentral' && r.channelClass === 'dtc');
       const calls = dtcRows.reduce((n, r) => n + (Number(r.calls) || 0), 0), bookings = dtcRows.reduce((n, r) => n + (Number(r.bookings) || 0), 0);
       const locations = [...new Set(rows.map(r => r.location).filter(Boolean))].sort();
-      return sendJson(res, 200, { accountId, rows, locations, dtc: { calls, bookings, conversionRate: calls > 0 ? bookings / calls : null, months: new Set(dtcRows.map(r => r.year + '-' + r.month)).size } });
+      const settings = callUseSettings(accountId);
+      const byClass = Object.keys(CALL_CLASS_LABELS).map(cl => {
+        const rr = rows.filter(r => r.provider === 'ringcentral' && (r.channelClass || callChannelClass(r.skill)) === cl);
+        const c = rr.reduce((n, r) => n + (Number(r.calls) || 0), 0), b = rr.reduce((n, r) => n + (Number(r.bookings) || 0), 0);
+        return { class: cl, label: CALL_CLASS_LABELS[cl], skills: [...new Set(rr.map(r => r.skill))].sort(), calls: c, bookings: b, conversionRate: c > 0 ? b / c : null, months: new Set(rr.map(r => r.year + '-' + r.month)).size, demand: settings.demand.indexOf(cl) >= 0, forecast: settings.forecast.indexOf(cl) >= 0 };
+      }).filter(x => x.skills.length || x.class === 'dtc');
+      return sendJson(res, 200, { accountId, rows, locations, byClass, settings, dtc: { calls, bookings, conversionRate: calls > 0 ? bookings / calls : null, months: new Set(dtcRows.map(r => r.year + '-' + r.month)).size } });
+    }
+    // PUT /api/accounts/:id/call-counts/settings { demand: ['dtc', ...], forecast: ['dtc', ...] } — which call categories count in demand reports and feed the KPI forecasts.
+    if ((req.method === 'PUT' || req.method === 'POST') && parts.length === 5 && parts[0] === 'api' && parts[1] === 'accounts' && parts[3] === 'call-counts' && parts[4] === 'settings'){
+      const accountId = decodeURIComponent(parts[2]);
+      if (!requireAccount(req, res, accountId)) return;
+      const body = await readBody(req);
+      const clean = a => Array.isArray(a) ? [...new Set(a.map(String).filter(c => CALL_CLASS_LABELS[c]))] : null;
+      const demand = clean(body.demand), forecast = clean(body.forecast);
+      if (!demand || !forecast) return sendJson(res, 400, { error: 'demand and forecast must each be a list of call categories' });
+      db.prepare('INSERT INTO account_call_settings (account_id, settings_json, updated_at) VALUES (?, ?, ?) ON CONFLICT(account_id) DO UPDATE SET settings_json = excluded.settings_json, updated_at = excluded.updated_at').run(accountId, JSON.stringify({ demand, forecast }), new Date().toISOString());
+      try { sotCache.clear(); } catch (e){}
+      return sendJson(res, 200, { accountId, settings: { demand, forecast, saved: true } });
     }
     if (req.method === 'POST' && parts.length === 4 && parts[0] === 'api' && parts[1] === 'accounts' && parts[3] === 'call-counts'){
       const accountId = decodeURIComponent(parts[2]);
