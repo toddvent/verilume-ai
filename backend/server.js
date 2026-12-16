@@ -20286,6 +20286,9 @@ function fdInfer(text, card){
 const FD_REGISTRY = [
   { key: 'call-center-calls', mount: 'ms-call-card', functions: ['Performance Marketing','Media Science'], roles: ['Analyst','Marketer'], title: 'Call center calls', tab: 'dataScientist', tabLabel: 'Media Science', subjects: ['channel'], needs: ['list', 'compare', 'number', 'trend'], words: ['call center', 'calls', 'call volume', 'call counts', 'inbound calls', 'direct calls', 'trade calls', 'group calls', 'service calls'] },
   { key: 'web-engagement', mount: 'web-engagement', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], title: 'Website engagement by channel group', tab: 'dataScientist', tabLabel: 'Media Science', subjects: ['channel'], needs: ['list', 'compare', 'number'], words: ['website engagement', 'engagement rate', 'sessions by channel', 'channel group', 'engaged sessions'] },
+  { key: 'test-results', mount: 'test-results', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], title: 'Test results', tab: 'dataScientist', tabLabel: 'Tests', subjects: ['campaign'], needs: ['list', 'compare'], words: ['test results','ab test','a/b test','test lift','test winner','experiment','truth lab test'] },
+  { key: 'test-learning-log', mount: 'test-learning-log', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], title: 'Test learning log', tab: 'dataScientist', tabLabel: 'Tests', subjects: ['campaign'], needs: ['list', 'compare'], words: ['learning log','test lessons','testing habits','what we learned','test process'] },
+  { key: 'test-campaign-history', mount: 'test-campaign-history', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], title: 'Tests by campaign', tab: 'dataScientist', tabLabel: 'Tests', subjects: ['campaign'], needs: ['list', 'compare'], words: ['tests by campaign','campaign tests','test history','tests per campaign'] },
   { key: 'strategy-kpis', mount: null, functions: ['Strategy','Performance Marketing'], roles: ['Executive'], title: 'Spend, gross revenue, ROAS and CAC', tab: 'strategy', tabLabel: 'Strategy', subjects: ['account'], needs: ['number', 'compare', 'trend'], words: ['spend', 'revenue', 'roas', 'cac', 'acquisition'] },
   { key: 'price-volume', mount: 'strat-price', functions: ['Strategy'], roles: ['Executive'], title: 'Price and volume by product group', tab: 'strategy', tabLabel: 'Strategy', subjects: ['productGroup'], needs: ['trend', 'compare', 'list'], words: ['price', 'volume', 'product group', 'average price'] },
   { key: 'audience-growth', mount: 'strat-audience', functions: ['Strategy','Creative'], roles: ['Executive','Marketer'], title: 'Audience growth by lead type', tab: 'strategy', tabLabel: 'Strategy', subjects: ['audience'], needs: ['trend', 'compare', 'number'], words: ['audience', 'growth', 'leads', 'prospects'] },
@@ -38472,7 +38475,7 @@ async function handleRequestInner(req, res) {
         dbReachable, dbMs, ...(dbError ? { dbError } : {}),
         queues: { claude: aiQueues.anthropic.snapshot(), openai: aiQueues.openai.snapshot(), xai: aiQueues.xai.snapshot(), gemini: aiQueues.gemini.snapshot(), voice: voiceQueue.snapshot() },
         dbHost: (() => { try { return process.env.DATABASE_URL ? new URL(process.env.DATABASE_URL).hostname : null; } catch (e){ return 'unparseable DATABASE_URL'; } })(),
-        buildStamp: '2026-12-31-viz-window-1', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
+        buildStamp: '2026-12-31-viz-tests-1', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
         interviewWeeklyCap: INTERVIEW_WEEKLY_CAP,
         xaiPrModel: (process.env.XAI_PR_MODEL || '').trim() || null,
         // 2026-09-27 — which vendor integrations this running instance has
@@ -38698,7 +38701,7 @@ async function handleRequestInner(req, res) {
           detail: 'Same demo-only gate — no live SEO/AEO/GEO or press-monitoring vendor is connected yet.'
         }
       ];
-      return sendJson(res, 200, { integrations, notBuilt, buildStamp: '132c17-2026-08-17-campaign-job-id-mailclass' });
+      return sendJson(res, 200, { integrations, notBuilt, buildStamp: '2026-12-31-viz-tests-1' });
     }
 
     // GET /api/ops/docs-search?q=... — 2026-09-12, per direct instruction
