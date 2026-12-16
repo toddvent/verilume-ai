@@ -43612,7 +43612,9 @@ async function handleRequestInner(req, res) {
           } catch (e){}
           const bKey = (spec && spec.budget) || vizBudgetIntent(text);
           if (bKey){
-            const b = vizBudgetBuild(accountId, bKey, text);
+            // 2026-12-16: the date window picks the plan year unless the words name a year themselves (a range inside one year uses that year; a longer range uses the year it ends in)
+            let winYear; try { if (!/\b20\d\d\b|last year|prior year/i.test(String(text || '')) && rangeIn && typeof rangeIn === 'object' && (rangeIn.from || rangeIn.preset)) winYear = Number(String(range.through || range.to || range.from).slice(0, 4)) || undefined; } catch (e){}
+            const b = vizBudgetBuild(accountId, bKey, text, winYear ? { year: winYear } : undefined);
             if (b.notOnFile) return { status: 'not_on_file', what: b.notOnFile, matches };
             const data = { labels: b.labels, series: b.series, kind: 'money', labelName: b.labelName, additive: b.additive, matrix: false, dims: [] };
             const view = vizDefaultView(data, b.title, text); if (b.suggestType && view.alternatives && view.alternatives.includes(b.suggestType)) view.type = b.suggestType;
