@@ -26643,7 +26643,8 @@ const PRODUCT_DOCS_SOURCES = [
   { key: 'media-plan-budget', title: 'Marketing Budgets, Campaigns & Analysis', file: 'product-media-plan-budget.html', urlPath: '/platform.html#lib=product-media-plan-budget' },
   { key: 'registration-account-management', title: 'Registration & Account Management', file: 'product-registration-account-management.html', urlPath: '/platform.html#lib=product-registration-account-management' },
   { key: 'company-profile-team', title: 'Company Profile & Team', file: 'product-company-profile-team.html', urlPath: '/platform.html#lib=product-company-profile-team' },
-  { key: 'data-uploads', title: 'Data Uploads & Integrity', file: 'product-data-uploads.html', urlPath: '/platform.html#lib=product-data-uploads' }
+  { key: 'data-uploads', title: 'Data Uploads & Integrity', file: 'product-data-uploads.html', urlPath: '/platform.html#lib=product-data-uploads' },
+  { key: 'meta', title: 'Meta (Facebook and Instagram)', file: 'product-meta.html', urlPath: '/platform.html#lib=product-meta' }
 ];
 
 let productDocsSearchIndexCache = null; // { builtAt, entries }
