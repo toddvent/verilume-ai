@@ -20286,6 +20286,10 @@ function fdInfer(text, card){
 const FD_REGISTRY = [
   { key: 'call-center-calls', mount: 'ms-call-card', functions: ['Performance Marketing','Media Science'], roles: ['Analyst','Marketer'], title: 'Call center calls', tab: 'dataScientist', tabLabel: 'Media Science', subjects: ['channel'], needs: ['list', 'compare', 'number', 'trend'], words: ['call center', 'calls', 'call volume', 'call counts', 'inbound calls', 'direct calls', 'trade calls', 'group calls', 'service calls'] },
   { key: 'web-engagement', mount: 'web-engagement', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], title: 'Website engagement by channel group', tab: 'dataScientist', tabLabel: 'Media Science', subjects: ['channel'], needs: ['list', 'compare', 'number'], words: ['website engagement', 'engagement rate', 'sessions by channel', 'channel group', 'engaged sessions'] },
+  { key: 'meta-performance', mount: 'meta-performance', functions: ['Performance Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], title: 'Meta performance by campaign, ad set and ad', tab: 'dataScientist', tabLabel: 'Meta', subjects: ['campaign','channel'], needs: ['list', 'compare', 'number'], words: ['meta performance','meta campaigns','facebook performance','instagram performance','meta ads report','cost per result','meta ad sets'] },
+  { key: 'meta-trend', mount: 'meta-trend', functions: ['Performance Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], title: 'Meta trend and commentary', tab: 'dataScientist', tabLabel: 'Meta', subjects: ['channel'], needs: ['trend', 'compare', 'number'], words: ['meta trend','meta spend trend','facebook trend','paid social trend','meta commentary'] },
+  { key: 'meta-creative', mount: 'meta-creative', functions: ['Creative','Performance Marketing'], roles: ['Analyst','Marketer'], title: 'Meta creative: hook and hold', tab: 'dataScientist', tabLabel: 'Meta', subjects: ['campaign'], needs: ['list', 'compare'], words: ['hook rate','hold rate','meta creative','video thruplay','creative fatigue','quality ranking'] },
+  { key: 'meta-geo', mount: 'meta-geo', functions: ['Performance Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], title: 'Meta by state and metro', tab: 'dataScientist', tabLabel: 'Meta', subjects: ['channel'], needs: ['list', 'compare'], words: ['meta geo','meta by state','meta by metro','meta dma','facebook by market','geo performance'] },
   { key: 'test-results', mount: 'test-results', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], title: 'Test results', tab: 'dataScientist', tabLabel: 'Tests', subjects: ['campaign'], needs: ['list', 'compare'], words: ['test results','ab test','a/b test','test lift','test winner','experiment','truth lab test'] },
   { key: 'test-learning-log', mount: 'test-learning-log', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], title: 'Test learning log', tab: 'dataScientist', tabLabel: 'Tests', subjects: ['campaign'], needs: ['list', 'compare'], words: ['learning log','test lessons','testing habits','what we learned','test process'] },
   { key: 'test-campaign-history', mount: 'test-campaign-history', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], title: 'Tests by campaign', tab: 'dataScientist', tabLabel: 'Tests', subjects: ['campaign'], needs: ['list', 'compare'], words: ['tests by campaign','campaign tests','test history','tests per campaign'] },
@@ -27914,6 +27918,315 @@ function metaStoreRows(accountId, rows){
   return n;
 }
 
+// ===== Meta reports (2026-12-31): wider daily fields, ad details, geo by month, report numbers and plain-language trend notes =====
+createTableIfNeeded(`
+  CREATE TABLE IF NOT EXISTS account_meta_ads (
+    accountid TEXT NOT NULL,
+    adid TEXT NOT NULL,
+    adname TEXT,
+    adsetid TEXT,
+    adsetname TEXT,
+    campaignid TEXT,
+    campaignname TEXT,
+    status TEXT,
+    objective TEXT,
+    optgoal TEXT,
+    customevent TEXT,
+    bidstrategy TEXT,
+    budgetamt REAL,
+    budgettype TEXT,
+    starttime TEXT,
+    endtime TEXT,
+    quality TEXT,
+    engagement TEXT,
+    conversion TEXT,
+    reach30 REAL,
+    freq30 REAL,
+    updatedat TEXT,
+    PRIMARY KEY (accountid, adid)
+  );
+`);
+createTableIfNeeded(`
+  CREATE TABLE IF NOT EXISTS account_meta_geo_month (
+    accountid TEXT NOT NULL,
+    month TEXT NOT NULL,
+    geotype TEXT NOT NULL,
+    geo TEXT NOT NULL,
+    campaignid TEXT NOT NULL DEFAULT '',
+    campaignname TEXT,
+    impressions REAL,
+    reach REAL,
+    spend REAL,
+    linkclicks REAL,
+    thruplays REAL,
+    actionsjson TEXT,
+    pulledat TEXT,
+    PRIMARY KEY (accountid, month, geotype, geo, campaignid)
+  );
+`);
+ensureColumn('account_meta_daily', 'linkclicks', 'REAL');
+ensureColumn('account_meta_daily', 'views3s', 'REAL');
+ensureColumn('account_meta_daily', 'thruplays', 'REAL');
+ensureColumn('account_meta_daily', 'actionsjson', 'TEXT');
+ensureColumn('account_meta_connections', 'extrasdoneat', 'TEXT');
+ensureColumn('account_meta_connections', 'geodoneat', 'TEXT');
+
+function metaActs(arr){ const o = {}; (arr || []).forEach(a => { if (a && a.action_type) o[a.action_type] = (o[a.action_type] || 0) + (Number(a.value) || 0); }); return o; }
+function metaActsKeep(acts){
+  const keep = {}; let n = 0;
+  Object.keys(acts).forEach(k => { if (n < 24 && /^(video_view|lead|leadgen_grouped|landing_page_view|link_click|onsite_conversion\.lead_grouped|offsite_conversion\..+|omni_.+)$/.test(k)){ keep[k] = acts[k]; n++; } });
+  return keep;
+}
+function metaSumArr(arr){ return (arr || []).reduce((s, a) => s + (Number(a && a.value) || 0), 0); }
+async function metaPaged(path, params, token, maxPages){
+  let page = await metaGraph(path, params, token); const rows = [];
+  for (let n = 0; n < (maxPages || 200); n++){ (page.data || []).forEach(r => rows.push(r)); if (!(page.paging && page.paging.next)) break; page = await metaGraph(page.paging.next, null, token); }
+  return rows;
+}
+// Extra daily fields for each ad. A separate call, so a problem here can never stop the main numbers.
+async function metaFetchExtras(adAccountId, since, until, token){
+  return metaPaged('act_' + adAccountId + '/insights', { level: 'ad', time_increment: '1', limit: '500',
+    fields: 'ad_id,date_start,inline_link_clicks,actions,video_thruplay_watched_actions', time_range: JSON.stringify({ since, until }) }, token, 400);
+}
+function metaStoreExtras(accountId, rows){
+  const up = db.prepare('UPDATE account_meta_daily SET linkclicks = ?, views3s = ?, thruplays = ?, actionsjson = ? WHERE accountid = ? AND day = ? AND adid = ?');
+  let n = 0;
+  rows.forEach(r => {
+    if (!r.ad_id || !pdDay(r.date_start)) return;
+    const acts = metaActs(r.actions);
+    up.run(Number(r.inline_link_clicks) || 0, acts.video_view || 0, metaSumArr(r.video_thruplay_watched_actions), JSON.stringify(metaActsKeep(acts)), accountId, r.date_start, r.ad_id);
+    n++;
+  });
+  return n;
+}
+// Ad details that are a snapshot, not a daily number: delivery status, budget, bid, end date, goal, quality rankings.
+async function metaPullAdDetails(conn, token){
+  const accountId = conn.accountid, id = conn.adaccountid;
+  const ads = await metaPaged('act_' + id + '/ads', { limit: '200',
+    fields: 'id,name,effective_status,adset{id,name,optimization_goal,bid_strategy,daily_budget,lifetime_budget,end_time,start_time,promoted_object},campaign{id,name,objective,daily_budget,lifetime_budget}' }, token, 80);
+  let ranks = [];
+  try { ranks = await metaPaged('act_' + id + '/insights', { level: 'ad', date_preset: 'last_30d', limit: '500', fields: 'ad_id,quality_ranking,engagement_rate_ranking,conversion_rate_ranking,reach,frequency' }, token, 80); } catch (e) {}
+  const rk = {}; ranks.forEach(r => { if (r.ad_id) rk[r.ad_id] = r; });
+  const up = db.prepare(`INSERT INTO account_meta_ads (accountid, adid, adname, adsetid, adsetname, campaignid, campaignname, status, objective, optgoal, customevent, bidstrategy, budgetamt, budgettype, starttime, endtime, quality, engagement, conversion, reach30, freq30, updatedat)
+    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+    ON CONFLICT(accountid, adid) DO UPDATE SET adname=excluded.adname, adsetid=excluded.adsetid, adsetname=excluded.adsetname, campaignid=excluded.campaignid, campaignname=excluded.campaignname, status=excluded.status, objective=excluded.objective, optgoal=excluded.optgoal, customevent=excluded.customevent, bidstrategy=excluded.bidstrategy, budgetamt=excluded.budgetamt, budgettype=excluded.budgettype, starttime=excluded.starttime, endtime=excluded.endtime, quality=excluded.quality, engagement=excluded.engagement, conversion=excluded.conversion, reach30=excluded.reach30, freq30=excluded.freq30, updatedat=excluded.updatedat`);
+  const stamp = new Date().toISOString(); let n = 0;
+  const money = v => (v === undefined || v === null || v === '') ? null : Number(v) / 100;
+  ads.forEach(a => {
+    if (!a.id) return;
+    const s = a.adset || {}, c = a.campaign || {}, r = rk[a.id] || {};
+    let budget = null, btype = 'Campaign budget';
+    if (money(s.daily_budget)){ budget = money(s.daily_budget); btype = 'Daily'; }
+    else if (money(s.lifetime_budget)){ budget = money(s.lifetime_budget); btype = 'Lifetime'; }
+    else if (money(c.daily_budget)){ budget = money(c.daily_budget); btype = 'Campaign daily'; }
+    else if (money(c.lifetime_budget)){ budget = money(c.lifetime_budget); btype = 'Campaign lifetime'; }
+    const po = s.promoted_object || {};
+    up.run(accountId, a.id, a.name || null, s.id || '', s.name || null, c.id || '', c.name || null, String(a.effective_status || '').toLowerCase(), c.objective || null, s.optimization_goal || null,
+      po.custom_event_type || null, s.bid_strategy || null, budget, btype, (s.start_time || '').slice(0, 10) || null, (s.end_time || '').slice(0, 10) || null,
+      r.quality_ranking || null, r.engagement_rate_ranking || null, r.conversion_rate_ranking || null, r.reach != null ? Number(r.reach) : null, r.frequency != null ? Number(r.frequency) : null, stamp);
+    n++;
+  });
+  return n;
+}
+function metaMonthsBetween(fromDay, toDay){
+  const out = []; let y = Number(fromDay.slice(0, 4)), m = Number(fromDay.slice(5, 7));
+  const ey = Number(toDay.slice(0, 4)), em = Number(toDay.slice(5, 7));
+  while (y < ey || (y === ey && m <= em)){ out.push(y + '-' + String(m).padStart(2, '0')); m++; if (m > 12){ m = 1; y++; } }
+  return out;
+}
+function metaMonthEnd(mo){ const y = Number(mo.slice(0, 4)), m = Number(mo.slice(5, 7)); return new Date(Date.UTC(y, m, 0)).toISOString().slice(0, 10); }
+// State and metro delivery, one row per campaign and market for each calendar month (not daily, to keep it light).
+async function metaPullGeo(conn, token, months, toDay){
+  const accountId = conn.accountid; let stored = 0;
+  const up = db.prepare(`INSERT INTO account_meta_geo_month (accountid, month, geotype, geo, campaignid, campaignname, impressions, reach, spend, linkclicks, thruplays, actionsjson, pulledat)
+    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
+    ON CONFLICT(accountid, month, geotype, geo, campaignid) DO UPDATE SET campaignname=excluded.campaignname, impressions=excluded.impressions, reach=excluded.reach, spend=excluded.spend, linkclicks=excluded.linkclicks, thruplays=excluded.thruplays, actionsjson=excluded.actionsjson, pulledat=excluded.pulledat`);
+  const stamp = new Date().toISOString();
+  for (const mo of months){
+    const since = mo + '-01', until = metaMonthEnd(mo) < toDay ? metaMonthEnd(mo) : toDay;
+    if (since > until) continue;
+    for (const bd of ['region', 'dma']){
+      const rows = await metaPaged('act_' + conn.adaccountid + '/insights', { level: 'campaign', breakdowns: bd, limit: '500',
+        fields: 'campaign_id,campaign_name,impressions,reach,spend,inline_link_clicks,actions,video_thruplay_watched_actions', time_range: JSON.stringify({ since, until }) }, token, 200);
+      rows.forEach(r => {
+        const g = String(r[bd] || '').trim(); if (!g) return;
+        up.run(accountId, mo, bd, g.slice(0, 120), r.campaign_id || '', r.campaign_name || null, Number(r.impressions) || 0, Number(r.reach) || 0, Number(r.spend) || 0,
+          Number(r.inline_link_clicks) || 0, metaSumArr(r.video_thruplay_watched_actions), JSON.stringify(metaActsKeep(metaActs(r.actions))), stamp);
+        stored++;
+      });
+    }
+  }
+  return stored;
+}
+// What counts as a "result" follows the ad set's goal, the way Ads Manager does it. Closest match, not identical in every case.
+function metaResultOf(m, ad){
+  const goal = String((ad && ad.optgoal) || '').toUpperCase(); let acts = {};
+  if (m.acts) acts = m.acts; else { try { acts = m.actionsjson ? JSON.parse(m.actionsjson) : {}; } catch (e) {} }
+  const first = ks => { for (const k of ks){ if (acts[k]) return acts[k]; } return 0; };
+  const conv = () => { const ev = String((ad && ad.customevent) || '').toLowerCase(); let t = 0, hit = 0;
+    Object.keys(acts).forEach(k => { if (k.indexOf('offsite_conversion.') !== 0) return; t += acts[k]; if (ev && k.toLowerCase().indexOf(ev) >= 0) hit += acts[k]; }); return hit || t; };
+  if (goal === 'THRUPLAY') return { n: m.thruplays || 0, label: 'ThruPlays' };
+  if (goal === 'LEAD_GENERATION' || goal === 'QUALITY_LEAD') return { n: first(['leadgen_grouped', 'lead', 'onsite_conversion.lead_grouped']), label: 'Leads' };
+  if (goal === 'LANDING_PAGE_VIEWS') return { n: first(['landing_page_view']), label: 'Landing page views' };
+  if (goal === 'LINK_CLICKS') return { n: m.linkclicks || 0, label: 'Link clicks' };
+  if (goal === 'REACH') return { n: m.reach || 0, label: 'Reach' };
+  if (goal === 'IMPRESSIONS') return { n: m.impressions || 0, label: 'Impressions' };
+  if (goal === 'OFFSITE_CONVERSIONS' || goal === 'VALUE' || goal === 'CONVERSIONS') return { n: conv(), label: 'Conversions' };
+  return { n: 0, label: '' };
+}
+const META_FIELD_CATALOG = [
+  { key: 'results', label: 'Results', fmt: 'int', def: true }, { key: 'costPerResult', label: 'Cost per result', fmt: 'money2', def: true },
+  { key: 'spend', label: 'Amount spent', fmt: 'money', def: true }, { key: 'impressions', label: 'Impressions', fmt: 'int', def: true },
+  { key: 'reach', label: 'Reach (daily, summed)', fmt: 'int', def: true }, { key: 'frequency', label: 'Frequency (average per day)', fmt: 'dec2', def: true },
+  { key: 'cpm', label: 'CPM', fmt: 'money2', def: true }, { key: 'hookRate', label: 'Hook rate', fmt: 'pct', def: true }, { key: 'holdRate', label: 'Hold rate', fmt: 'pct', def: true },
+  { key: 'linkClicks', label: 'Link clicks', fmt: 'int', def: true },
+  { key: 'delivery', label: 'Delivery', fmt: 'text', def: true, levels: ['campaign', 'adset', 'ad'] }, { key: 'ends', label: 'Ends', fmt: 'text', def: true, levels: ['campaign', 'adset', 'ad'] },
+  { key: 'budget', label: 'Budget', fmt: 'money', def: true, levels: ['campaign', 'adset', 'ad'] }, { key: 'budgetType', label: 'Budget type', fmt: 'text', def: true, levels: ['campaign', 'adset', 'ad'] },
+  { key: 'bid', label: 'Bid strategy', fmt: 'text', def: true, levels: ['campaign', 'adset', 'ad'] },
+  { key: 'quality', label: 'Quality ranking', fmt: 'text', def: true, levels: ['ad'] }, { key: 'engagementRank', label: 'Engagement rate ranking', fmt: 'text', def: true, levels: ['ad'] }, { key: 'conversionRank', label: 'Conversion rate ranking', fmt: 'text', def: true, levels: ['ad'] },
+  { key: 'ctr', label: 'Link click-through rate', fmt: 'pct', def: false }, { key: 'cpc', label: 'Cost per link click', fmt: 'money2', def: false },
+  { key: 'clicksAll', label: 'Clicks (all)', fmt: 'int', def: false }, { key: 'plays3s', label: '3-second video plays', fmt: 'int', def: false }, { key: 'thruplays', label: 'ThruPlays', fmt: 'int', def: false },
+  { key: 'costPerThruplay', label: 'Cost per ThruPlay', fmt: 'money2', def: false }, { key: 'leads', label: 'Leads', fmt: 'int', def: false }, { key: 'landingViews', label: 'Landing page views', fmt: 'int', def: false },
+  { key: 'conversions', label: 'Website conversions', fmt: 'int', def: false }, { key: 'reach30', label: 'Reach, last 30 days (unique)', fmt: 'int', def: false, levels: ['ad'] }, { key: 'freq30', label: 'Frequency, last 30 days', fmt: 'dec2', def: false, levels: ['ad'] },
+  { key: 'days', label: 'Days with delivery', fmt: 'int', def: false }
+];
+function metaAcc(){ return { spend: 0, impressions: 0, reach: 0, clicks: 0, linkClicks: 0, views3s: 0, thruplays: 0, results: 0, leads: 0, landing: 0, conv: 0, labels: {}, days: {}, withExtras: 0, rows: 0 }; }
+function metaAdd(a, r, ad){
+  a.rows++; a.spend += r.spend || 0; a.impressions += r.impressions || 0; a.reach += r.reach || 0; a.clicks += r.clicks || 0;
+  a.linkClicks += r.linkclicks || 0; a.views3s += r.views3s || 0; a.thruplays += r.thruplays || 0; if (r.day) a.days[r.day] = 1;
+  if (r.linkclicks != null || r.actionsjson) a.withExtras++;
+  let acts = {}; try { acts = r.actionsjson ? JSON.parse(r.actionsjson) : {}; } catch (e) {}
+  a.leads += acts.leadgen_grouped || acts.lead || 0; a.landing += acts.landing_page_view || 0;
+  Object.keys(acts).forEach(k => { if (k.indexOf('offsite_conversion.') === 0) a.conv += acts[k]; });
+  const res = metaResultOf(Object.assign({}, r, { acts }), ad); if (res.label){ a.results += res.n; a.labels[res.label] = (a.labels[res.label] || 0) + (res.n > 0 ? 1 : 0.001); }
+}
+function metaFinish(a){
+  const div = (x, y) => y > 0 ? x / y : null; const labels = Object.keys(a.labels).sort((p, q) => a.labels[q] - a.labels[p]);
+  return { spend: a.spend, impressions: a.impressions, reach: a.reach, frequency: div(a.impressions, a.reach), cpm: div(a.spend * 1000, a.impressions), clicksAll: a.clicks, linkClicks: a.linkClicks,
+    ctr: div(a.linkClicks, a.impressions), cpc: div(a.spend, a.linkClicks), plays3s: a.views3s, thruplays: a.thruplays, hookRate: a.views3s > 0 ? div(a.views3s, a.impressions) : null,
+    holdRate: div(a.thruplays, a.views3s), costPerThruplay: div(a.spend, a.thruplays), results: labels.length > 1 ? null : (a.results || null), costPerResult: labels.length > 1 ? null : div(a.spend, a.results), resultLabel: labels.length > 1 ? 'Mixed' : (labels[0] || ''),
+    leads: a.leads || null, landingViews: a.landing || null, conversions: a.conv || null, days: Object.keys(a.days).length, extras: a.withExtras > 0 };
+}
+function metaPct(cur, prev){ return (prev && prev > 0 && cur != null) ? (cur - prev) / prev : null; }
+function metaFmtMoney(v){ return v == null ? '' : '$' + (v >= 100 ? Math.round(v).toLocaleString('en-US') : v.toFixed(2)); }
+function metaFmtNum(v){ return v == null ? '' : Math.round(v).toLocaleString('en-US'); }
+function metaFmtPct(v){ return v == null ? '' : (Math.abs(v) < 0.1 ? (v * 100).toFixed(1) : Math.round(v * 100)) + '%'; }
+function metaDeltaWord(p){ return p == null ? '' : (p >= 0 ? 'up ' : 'down ') + Math.round(Math.abs(p) * 100) + '%'; }
+function metaTotals(rows, adMap){ const a = metaAcc(); rows.forEach(r => metaAdd(a, r, adMap[r.adid])); return metaFinish(a); }
+function metaCommentary(rows, prevRows, adMap, from, to, nDays){
+  const out = []; const cur = metaTotals(rows, adMap), prv = metaTotals(prevRows, adMap);
+  if (!rows.length) return [{ tone: 'note', text: 'No Meta delivery is stored for these dates. Change the date window, or check that the ad account is connected.' }];
+  let h = 'Meta spent ' + metaFmtMoney(cur.spend) + ' over ' + nDays + ' days';
+  const sp = metaPct(cur.spend, prv.spend); if (sp != null) h += ', ' + metaDeltaWord(sp) + ' on the ' + nDays + ' days before';
+  h += '. It delivered ' + metaFmtNum(cur.impressions) + ' impressions' + (cur.cpm != null ? ' at a ' + metaFmtMoney(cur.cpm) + ' CPM' : '');
+  const cp = metaPct(cur.cpm, prv.cpm); if (cp != null && Math.abs(cp) >= 0.05) h += ' (CPM ' + metaDeltaWord(cp) + ')';
+  out.push({ tone: 'headline', text: h + '.' });
+  if (cur.results && cur.resultLabel && cur.resultLabel !== 'Mixed'){
+    let t = cur.resultLabel + ': ' + metaFmtNum(cur.results) + ' at ' + metaFmtMoney(cur.costPerResult) + ' each';
+    const rp = metaPct(cur.costPerResult, prv.costPerResult); if (rp != null && Math.abs(rp) >= 0.05) t += ', ' + (rp < 0 ? 'cheaper' : 'more expensive') + ' than the prior ' + nDays + ' days (' + metaDeltaWord(rp) + ')';
+    out.push({ tone: rp != null && rp > 0.15 ? 'flag' : 'up', text: t + '.' });
+  } else if (cur.results){
+    out.push({ tone: 'note', text: 'Results mix different goals (video views, leads, conversions), so a single cost per result would mislead. Read it by campaign.' });
+  }
+  // Weekly direction, newest 4 weeks against the 4 before
+  const byWeek = {}; rows.forEach(r => { const d = new Date(r.day + 'T00:00:00Z'); const dow = (d.getUTCDay() + 6) % 7; d.setUTCDate(d.getUTCDate() - dow); const k = d.toISOString().slice(0, 10); (byWeek[k] = byWeek[k] || []).push(r); });
+  const wk = Object.keys(byWeek).sort();
+  if (wk.length >= 6){
+    const last = wk.slice(-4), before = wk.slice(-8, -4); const sum = ks => ks.reduce((s, k) => s + byWeek[k].reduce((x, r) => x + (r.spend || 0), 0), 0);
+    const a = sum(last), b = sum(before); const d = metaPct(a, b);
+    if (d != null && Math.abs(d) >= 0.1) out.push({ tone: d > 0 ? 'up' : 'down', text: 'Weekly spend is trending ' + (d > 0 ? 'up' : 'down') + ': the latest four weeks total ' + metaFmtMoney(a) + ' against ' + metaFmtMoney(b) + ' for the four before.' });
+  }
+  // Concentration by campaign
+  const byC = {}; rows.forEach(r => { const k = r.campaignname || r.campaignid || '(unnamed)'; byC[k] = (byC[k] || 0) + (r.spend || 0); });
+  const cs = Object.entries(byC).sort((x, y) => y[1] - x[1]);
+  if (cs.length && cur.spend > 0){ const sh = cs[0][1] / cur.spend; if (sh >= 0.5 && cs.length > 1) out.push({ tone: 'note', text: metaClip(cs[0][0]) + ' takes ' + metaFmtPct(sh) + ' of spend. Anything you learn from this account is mostly learning about that campaign.' }); }
+  // Creative: hook and hold on ads with enough video delivery
+  const byAd = {}; rows.forEach(r => { const a = byAd[r.adid] = byAd[r.adid] || metaAcc(); metaAdd(a, r, adMap[r.adid]); a.name = r.adname; });
+  const ads = Object.values(byAd).map(a => Object.assign({ name: a.name }, metaFinish(a))).filter(a => a.hookRate != null && a.impressions >= 10000);
+  if (ads.length >= 2){
+    const bh = ads.slice().sort((x, y) => y.hookRate - x.hookRate)[0], wh = ads.slice().sort((x, y) => x.holdRate - y.holdRate)[0];
+    out.push({ tone: 'note', text: 'Creative: ' + metaClip(bh.name) + ' hooks best (' + metaFmtPct(bh.hookRate) + ' watch past 3 seconds).' + (wh && wh.holdRate != null && wh !== bh ? ' ' + metaClip(wh.name) + ' loses the most viewers after the hook (' + metaFmtPct(wh.holdRate) + ' watch to the end of the video).' : '') });
+  } else if (cur.extras === false){
+    out.push({ tone: 'note', text: 'Results, video and link-click fields are filling in as the history reloads from Meta. Check back after the next daily refresh.' });
+  }
+  // Ending soon
+  const soon = []; const todayIso = pdToday(); Object.values(adMap).forEach(a => { if (a.endtime && a.status === 'active' && a.endtime >= todayIso && pdDaysBetween(todayIso, a.endtime) <= 14 && soon.indexOf(a.campaignname) < 0) soon.push(a.campaignname); });
+  if (soon.length) out.push({ tone: 'flag', text: 'Ending within 14 days: ' + soon.slice(0, 3).map(metaClip).join('; ') + '. Confirm the renewal or the hand-off before delivery stops.' });
+  const covered = cur.days; if (covered < nDays * 0.8) out.push({ tone: 'note', text: 'Meta delivered on ' + covered + ' of these ' + nDays + ' days. Gaps usually mean paused campaigns, not missing data.' });
+  out.push({ tone: 'note', text: 'Reach and frequency here sum daily reach, so they overstate people reached. Use Reach, last 30 days (unique) on the ad view for true reach.' });
+  return out;
+}
+function metaClip(s){ s = String(s || ''); return s.length > 70 ? s.slice(0, 67) + '...' : s; }
+function metaAdMap(accountId){ const m = {}; try { db.prepare('SELECT * FROM account_meta_ads WHERE accountid = ?').all(accountId).forEach(a => { m[a.adid] = a; }); } catch (e) {} return m; }
+function metaReportRange(u){
+  const to = pdDay(u.searchParams.get('to')) || pdAddDays(pdToday(), -1); const from = pdDay(u.searchParams.get('from')) || pdAddDays(to, -29);
+  return { from, to, nDays: pdDaysBetween(from, to) + 1 };
+}
+function metaBuildReport(accountId, u){
+  const R = metaReportRange(u);
+  if (R.nDays > 800 || R.nDays < 1) return { error: 'range is limited to 800 days' };
+  const level = ['campaign', 'adset', 'ad', 'day', 'week'].includes(u.searchParams.get('level')) ? u.searchParams.get('level') : 'campaign';
+  const q = 'SELECT * FROM account_meta_daily WHERE accountid = ? AND day >= ? AND day <= ?';
+  const rows = db.prepare(q).all(accountId, R.from, R.to);
+  const pTo = pdAddDays(R.from, -1), pFrom = pdAddDays(pTo, -(R.nDays - 1));
+  const prevRows = db.prepare(q).all(accountId, pFrom, pTo);
+  const adMap = metaAdMap(accountId);
+  const keyOf = r => level === 'campaign' ? (r.campaignid || r.campaignname || '') : level === 'adset' ? (r.adsetid || r.adsetname || '') : level === 'ad' ? r.adid
+    : level === 'day' ? r.day : (() => { const d = new Date(r.day + 'T00:00:00Z'); d.setUTCDate(d.getUTCDate() - ((d.getUTCDay() + 6) % 7)); return d.toISOString().slice(0, 10); })();
+  const groups = {};
+  rows.forEach(r => { const k = keyOf(r); const g = groups[k] = groups[k] || { acc: metaAcc(), name: '', ids: {}, ads: {} }; metaAdd(g.acc, r, adMap[r.adid]); g.ads[r.adid] = 1;
+    g.name = level === 'campaign' ? r.campaignname : level === 'adset' ? r.adsetname : level === 'ad' ? r.adname : k; g.campaign = r.campaignname; g.adset = r.adsetname; g.adid = r.adid; });
+  const out = Object.keys(groups).map(k => { const g = groups[k]; const f = metaFinish(g.acc); const ids = Object.keys(g.ads); const ads = ids.map(i => adMap[i]).filter(Boolean);
+    const row = Object.assign({ key: k, name: g.name || '(unnamed)', campaign: g.campaign || '', adset: g.adset || '' }, f);
+    if (['campaign', 'adset', 'ad'].includes(level) && ads.length){
+      const act = ads.some(a => a.status === 'active'); row.delivery = act ? 'active' : (ads[0].status || 'inactive').replace('_', ' ');
+      const ends = ads.map(a => a.endtime).filter(Boolean).sort(); row.ends = ends.length ? ends[ends.length - 1] : '';
+      const first = ads[0]; row.budget = first.budgetamt; row.budgetType = first.budgettype || ''; row.bid = (first.bidstrategy || '').replace(/_/g, ' ').toLowerCase();
+      if (level === 'ad'){ row.quality = first.quality || ''; row.engagementRank = first.engagement || ''; row.conversionRank = first.conversion || ''; row.reach30 = first.reach30; row.freq30 = first.freq30; }
+    }
+    return row; });
+  out.sort((a, b) => (level === 'day' || level === 'week') ? (a.key < b.key ? -1 : 1) : (b.spend || 0) - (a.spend || 0));
+  const totals = metaTotals(rows, adMap), prevTotals = metaTotals(prevRows, adMap);
+  const fields = META_FIELD_CATALOG.filter(f => !f.levels || f.levels.includes(level));
+  const series = (() => { const m = {}; rows.forEach(r => { const d = new Date(r.day + 'T00:00:00Z'); d.setUTCDate(d.getUTCDate() - ((d.getUTCDay() + 6) % 7)); const k = d.toISOString().slice(0, 10); const g = m[k] = m[k] || metaAcc(); metaAdd(g, r, adMap[r.adid]); });
+    return Object.keys(m).sort().map(k => { const f = metaFinish(m[k]); return { week: k, spend: f.spend, impressions: f.impressions, results: f.results, costPerResult: f.costPerResult, cpm: f.cpm, hookRate: f.hookRate, holdRate: f.holdRate }; }); })();
+  return { level, from: R.from, to: R.to, days: R.nDays, prevFrom: pFrom, prevTo: pTo, fields, rows: out.slice(0, 2000), totals, prevTotals, series,
+    commentary: metaCommentary(rows, prevRows, adMap, R.from, R.to, R.nDays), covered: { days: totals.days, extras: totals.extras } };
+}
+function metaBuildGeo(accountId, u){
+  const R = metaReportRange(u); const gt = u.searchParams.get('geo') === 'dma' ? 'dma' : 'region'; const camp = String(u.searchParams.get('campaign') || '');
+  const m0 = R.from.slice(0, 7), m1 = R.to.slice(0, 7);
+  let rows = db.prepare('SELECT * FROM account_meta_geo_month WHERE accountid = ? AND geotype = ? AND month >= ? AND month <= ?').all(accountId, gt, m0, m1);
+  if (camp) rows = rows.filter(r => r.campaignid === camp);
+  const adMap = metaAdMap(accountId); const goalByCamp = {};
+  Object.values(adMap).forEach(a => { if (a.campaignid && a.optgoal) { const c = goalByCamp[a.campaignid] = goalByCamp[a.campaignid] || {}; c[a.optgoal] = (c[a.optgoal] || 0) + 1; } });
+  const adOf = cid => { const c = goalByCamp[cid]; if (!c) return null; const g = Object.keys(c).sort((x, y) => c[y] - c[x])[0]; const ad = Object.values(adMap).find(a => a.campaignid === cid && a.optgoal === g); return ad || { optgoal: g }; };
+  const by = {}; let total = 0, tResults = 0, labels = {};
+  rows.forEach(r => { const g = by[r.geo] = by[r.geo] || { geo: r.geo, spend: 0, impressions: 0, reach: 0, linkClicks: 0, results: 0, thruplays: 0, camps: {} };
+    g.spend += r.spend || 0; g.impressions += r.impressions || 0; g.reach += r.reach || 0; g.linkClicks += r.linkclicks || 0; g.thruplays += r.thruplays || 0;
+    const res = metaResultOf(r, adOf(r.campaignid)); if (res.label){ g.results += res.n; labels[res.label] = (labels[res.label] || 0) + 1; } g.camps[r.campaignname || r.campaignid] = 1; total += r.spend || 0; tResults += res.label ? res.n : 0; });
+  const list = Object.values(by).map(g => ({ geo: g.geo, spend: g.spend, share: total > 0 ? g.spend / total : null, impressions: g.impressions, reach: g.reach, frequency: g.reach > 0 ? g.impressions / g.reach : null,
+    cpm: g.impressions > 0 ? g.spend * 1000 / g.impressions : null, linkClicks: g.linkClicks, ctr: g.impressions > 0 ? g.linkClicks / g.impressions : null, results: g.results || null, costPerResult: g.results > 0 ? g.spend / g.results : null, campaigns: Object.keys(g.camps).length }))
+    .sort((a, b) => b.spend - a.spend);
+  const avgCpr = tResults > 0 ? total / tResults : null; const labelKeys = Object.keys(labels);
+  const notes = [];
+  if (!list.length){ notes.push({ tone: 'note', text: 'No ' + (gt === 'dma' ? 'metro' : 'state') + ' delivery is stored for these months yet. Geo fills in on the next daily refresh after the Meta history reload.' }); }
+  else {
+    const top = list.slice(0, 3); const topShare = top.reduce((s, x) => s + (x.share || 0), 0);
+    notes.push({ tone: 'headline', text: top.map(x => x.geo).join(', ') + ' account for ' + metaFmtPct(topShare) + ' of Meta spend across ' + list.length + ' ' + (gt === 'dma' ? 'metros' : 'states') + ' (monthly data, ' + m0 + ' to ' + m1 + ').' });
+    if (avgCpr && labelKeys.length === 1){
+      const solid = list.filter(x => x.results && (x.share || 0) >= 0.02);
+      if (solid.length >= 3){ const best = solid.slice().sort((a, b) => a.costPerResult - b.costPerResult)[0], worst = solid.slice().sort((a, b) => b.costPerResult - a.costPerResult)[0];
+        notes.push({ tone: 'up', text: best.geo + ' is the cheapest source of ' + labelKeys[0].toLowerCase() + ' at ' + metaFmtMoney(best.costPerResult) + ' each, against ' + metaFmtMoney(avgCpr) + ' overall.' });
+        notes.push({ tone: 'flag', text: worst.geo + ' costs the most at ' + metaFmtMoney(worst.costPerResult) + ' each with ' + metaFmtPct(worst.share) + ' of spend. It is the first place to test moving budget.' }); }
+    } else if (labelKeys.length > 1) notes.push({ tone: 'note', text: 'Results mix different goals, so cost per result is hidden here. Pick one campaign to compare markets fairly.' });
+    const thin = list.filter(x => (x.share || 0) < 0.01).length; if (thin > 5) notes.push({ tone: 'note', text: thin + ' markets each get under 1% of spend. They are too small to read on their own; group them or use them as control markets.' });
+    notes.push({ tone: 'note', text: 'Use the biggest and the most similar mid-size markets as test and control pairs in the Truth Lab market test.' });
+  }
+  return { geo: gt, from: R.from, to: R.to, months: [m0, m1], campaign: camp, rows: list.slice(0, 400), total, commentary: notes,
+    campaigns: Array.from(new Set(rows.map(r => r.campaignid + '|' + (r.campaignname || '')))).map(s => { const p = s.split('|'); return { id: p[0], name: p.slice(1).join('|') }; }) };
+}
+
 // Pull one account. First pull reads 25 months in 30-day slices; later pulls re-read the last 28 days, because Meta revises
 // recent delivery numbers. Today is never pulled (a partial day reads as a drop).
 async function metaPullAccount(accountId, forceBackfill){
@@ -27930,7 +28243,7 @@ async function metaPullAccount(accountId, forceBackfill){
   const backfill = !!forceBackfill || !conn.backfilldoneat;
   const fromDay = pdAddDays(today, backfill ? -META_BACKFILL_DAYS : -META_REPULL_DAYS);
   db.prepare('INSERT INTO meta_pull_runs (id, accountid, startedat, status, fromday, today) VALUES (?,?,?,?,?,?)').run(id, accountId, new Date().toISOString(), 'running', fromDay, toDay);
-  let stored = 0, failed = null;
+  let stored = 0, failed = null, extraNote = '';
   try {
     let a = fromDay;
     while (a <= toDay){
@@ -27939,6 +28252,18 @@ async function metaPullAccount(accountId, forceBackfill){
       a = pdAddDays(b, 1);
     }
     if (backfill) db.prepare('UPDATE account_meta_connections SET backfilldoneat = ? WHERE accountid = ?').run(new Date().toISOString(), accountId);
+    // Extra fields, ad details and geo. Each step is separate and never fails the pull: the main numbers above are already stored.
+    try {
+      const exBack = !conn.extrasdoneat; const exFrom = pdAddDays(today, exBack ? -META_BACKFILL_DAYS : -META_REPULL_DAYS);
+      let x = exFrom; while (x <= toDay){ const y = pdAddDays(x, 29) < toDay ? pdAddDays(x, 29) : toDay; metaStoreExtras(accountId, await metaFetchExtras(conn.adaccountid, x, y, token)); x = pdAddDays(y, 1); }
+      db.prepare('UPDATE account_meta_connections SET extrasdoneat = ? WHERE accountid = ?').run(new Date().toISOString(), accountId);
+    } catch (e){ extraNote += ' | extra fields: ' + String(e.message).slice(0, 120); }
+    try { await metaPullAdDetails(conn, token); } catch (e){ extraNote += ' | ad details: ' + String(e.message).slice(0, 120); }
+    try {
+      const geoBack = !conn.geodoneat; const gFrom = pdAddDays(today, geoBack ? -400 : -45);
+      await metaPullGeo(conn, token, metaMonthsBetween(gFrom, toDay), toDay);
+      db.prepare('UPDATE account_meta_connections SET geodoneat = ? WHERE accountid = ?').run(new Date().toISOString(), accountId);
+    } catch (e){ extraNote += ' | geo: ' + String(e.message).slice(0, 120); }
     db.prepare("UPDATE account_meta_connections SET status = 'connected', lasterror = NULL, updatedat = ? WHERE accountid = ?").run(new Date().toISOString(), accountId);
   } catch (e){
     failed = e;
@@ -27954,7 +28279,7 @@ async function metaPullAccount(accountId, forceBackfill){
     okMsg = hasCampaigns === false ? 'no_campaigns: this ad account has no campaigns' : 'no_delivery: Meta returned no ad delivery for this period';
   }
   db.prepare('UPDATE meta_pull_runs SET status=?, finishedat=?, rowsstored=?, message=? WHERE id=?')
-    .run(status, new Date().toISOString(), stored, failed ? String(failed.message).slice(0, 300) : okMsg, id);
+    .run(status, new Date().toISOString(), stored, failed ? String(failed.message).slice(0, 300) : (okMsg + extraNote).slice(0, 300), id);
   return failed ? { ok: false, stored, reason: 'error', message: failed.message } : { ok: true, stored };
 }
 
@@ -38475,7 +38800,7 @@ async function handleRequestInner(req, res) {
         dbReachable, dbMs, ...(dbError ? { dbError } : {}),
         queues: { claude: aiQueues.anthropic.snapshot(), openai: aiQueues.openai.snapshot(), xai: aiQueues.xai.snapshot(), gemini: aiQueues.gemini.snapshot(), voice: voiceQueue.snapshot() },
         dbHost: (() => { try { return process.env.DATABASE_URL ? new URL(process.env.DATABASE_URL).hostname : null; } catch (e){ return 'unparseable DATABASE_URL'; } })(),
-        buildStamp: '2026-12-31-viz-tests-1', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
+        buildStamp: '2026-12-31-meta-reports-1', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
         interviewWeeklyCap: INTERVIEW_WEEKLY_CAP,
         xaiPrModel: (process.env.XAI_PR_MODEL || '').trim() || null,
         // 2026-09-27 — which vendor integrations this running instance has
@@ -38701,7 +39026,7 @@ async function handleRequestInner(req, res) {
           detail: 'Same demo-only gate — no live SEO/AEO/GEO or press-monitoring vendor is connected yet.'
         }
       ];
-      return sendJson(res, 200, { integrations, notBuilt, buildStamp: '2026-12-31-viz-tests-1' });
+      return sendJson(res, 200, { integrations, notBuilt, buildStamp: '2026-12-31-meta-reports-1' });
     }
 
     // GET /api/ops/docs-search?q=... — 2026-09-12, per direct instruction
@@ -44567,6 +44892,19 @@ Submit your response via the campaign_intake_turn tool.`;
       const sql = 'SELECT ' + sel.replace(/ (GROUP BY|ORDER BY)/, ' FROM account_meta_daily WHERE accountid = ? AND day >= ? AND day <= ? $1') + (by === 'ad' ? ' LIMIT 20000' : ' LIMIT 5000');
       const rows = db.prepare(sql).all(accountId, from, to);
       return sendJson(res, 200, { by, from, to, view: metaConnectionView(accountId), rows });
+    }
+    if (parts.length === 4 && parts[0] === 'api' && parts[1] === 'accounts' && parts[3] === 'meta-report' && req.method === 'GET'){
+      const accountId = decodeURIComponent(parts[2]);
+      if (!requireAccount(req, res, accountId)) return;
+      const rep = metaBuildReport(accountId, new URL(req.url, 'http://x'));
+      if (rep.error) return sendJson(res, 400, rep);
+      rep.view = metaConnectionView(accountId);
+      return sendJson(res, 200, rep);
+    }
+    if (parts.length === 4 && parts[0] === 'api' && parts[1] === 'accounts' && parts[3] === 'meta-geo' && req.method === 'GET'){
+      const accountId = decodeURIComponent(parts[2]);
+      if (!requireAccount(req, res, accountId)) return;
+      return sendJson(res, 200, metaBuildGeo(accountId, new URL(req.url, 'http://x')));
     }
     if (parts.length === 5 && parts[0] === 'api' && parts[1] === 'ops' && parts[2] === 'accounts' && parts[4] === 'meta-demo-seed' && req.method === 'POST'){
       if (!adminTokenOk(req)) return sendJson(res, 401, { error: 'unauthorized' });
