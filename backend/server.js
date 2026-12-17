@@ -24650,17 +24650,15 @@ function buildBrainDumpFacts(accountId, now, prevFacts){
     const lines = [next.length ? `${next.length} campaign${next.length === 1 ? '' : 's'} hit${next.length === 1 ? 's' : ''} market in the next 30 days: ${ready} cleared QA and approval, ${pendQa} still waiting on it, and ${pendAssets} without approved asset selections.` : 'No campaigns are scheduled to start in the next 30 days.'];
     F.growth = { metric: { label: 'Campaign readiness (next 30 days)', value: pct, display: pct != null ? `${pct}% cleared` : 'Nothing scheduled' }, lines, outliers: [], links: [{ label: 'Growth & Performance', tab: 'marketer' }, { label: 'Marketing calendar', step: 'marketingCalendar' }] };
   } catch (e){ F.growth = { metric: { label: 'Campaign readiness (next 30 days)', value: null, display: 'Unavailable' }, lines: ['The campaign pipeline could not be read this week.'], outliers: [], links: [{ label: 'Growth & Performance', tab: 'marketer' }] }; }
-  // Meta: the same executive bullets the Meta cards show, so the weekly edition carries the most significant ones.
+  // Meta in the Brain Dump: at most ONE line, and only when it is an account-level theme (a material efficiency or spend shift, cost pressure, a flight ending).
+  // Creative, audience and geo detail stays on the Meta cards and the Optimizer; the edition is about the integrated approach.
   try {
     const mc = db.prepare("SELECT status FROM account_meta_connections WHERE accountid = ?").get(accountId);
     if (F.growth && mc && mc.status === 'connected'){
-      const rep = metaBuildReport(accountId, new URL('http://x/?level=campaign'));
-      if (rep && rep.rows && rep.rows.length && rep.executive && rep.executive.length){
-        rep.executive.slice(0, 3).forEach(b => F.growth.lines.push('Meta: ' + b.text));
-        F.growth.links.push({ label: 'Optimizer (Meta)', tab: 'marketer' });
-      }
+      const line = metaBrainDumpTheme(metaBuildReport(accountId, new URL('http://x/?level=campaign')));
+      if (line){ F.growth.lines.push(line); F.growth.links.push({ label: 'Optimizer', tab: 'marketer' }); }
     }
-  } catch (e){ /* Meta lines are optional */ }
+  } catch (e){ /* Meta line is optional */ }
   // Analysis: leads against baseline, database health, analysis due.
   try {
     const key = (y, m) => `${y}-${String(m).padStart(2, '0')}`; const byM = {};
@@ -28404,6 +28402,21 @@ function metaExecutive(notes){
   list.filter(n => n.tone === 'up' || n.tone === 'down').forEach(take);
   list.filter(n => n.tone === 'note').forEach(take);
   return pick.map(n => ({ tone: n.tone, text: metaExecShort(n.text, n.tone === 'flag' ? 3 : 2) }));
+}
+// One account-level Meta theme for the weekly edition, or null. Thresholds are starting values.
+function metaBrainDumpTheme(rep){
+  if (!rep || rep.error || !rep.rows || !rep.rows.length || !rep.totals) return null;
+  const cur = rep.totals, prv = rep.prevTotals || {};
+  const pct = (a, b) => (a != null && b != null && b > 0) ? (a - b) / b : null;
+  const nd = rep.days || 30;
+  const money = v => '$' + Math.round(v).toLocaleString('en-US');
+  const crp = (cur.resultLabel && cur.resultLabel !== 'Mixed') ? pct(cur.costPerResult, prv.costPerResult) : null;
+  if (crp != null && Math.abs(crp) >= 0.2) return 'Paid Social efficiency moved: Meta cost per ' + String(cur.resultLabel || 'result').toLowerCase().replace(/s$/, '') + ' is ' + (crp > 0 ? 'up ' : 'down ') + Math.round(Math.abs(crp) * 100) + '% on the prior ' + nd + ' days, on ' + money(cur.spend) + ' of spend. Worth checking against the channel mix.';
+  const flag = (rep.commentary || []).find(n => n.tone === 'flag' && /^(Cost per result and CPM|Cheap but saturating|Ending within)/.test(n.text));
+  if (flag) return 'Paid Social: ' + metaExecShort(flag.text, 2);
+  const sp = pct(cur.spend, prv.spend);
+  if (sp != null && Math.abs(sp) >= 0.25) return 'Meta spend is ' + (sp > 0 ? 'up ' : 'down ') + Math.round(Math.abs(sp) * 100) + '% on the prior ' + nd + ' days (' + money(cur.spend) + '). Check pacing against the Paid Social plan.';
+  return null;
 }
 function metaClip(s){ s = String(s || ''); return s.length > 70 ? s.slice(0, 67) + '...' : s; }
 function metaAdMap(accountId){ const m = {}; try { db.prepare('SELECT * FROM account_meta_ads WHERE accountid = ?').all(accountId).forEach(a => { m[a.adid] = a; }); } catch (e) {} return m; }
@@ -39416,7 +39429,7 @@ async function handleRequestInner(req, res) {
         dbReachable, dbMs, ...(dbError ? { dbError } : {}),
         queues: { claude: aiQueues.anthropic.snapshot(), openai: aiQueues.openai.snapshot(), xai: aiQueues.xai.snapshot(), gemini: aiQueues.gemini.snapshot(), voice: voiceQueue.snapshot() },
         dbHost: (() => { try { return process.env.DATABASE_URL ? new URL(process.env.DATABASE_URL).hostname : null; } catch (e){ return 'unparseable DATABASE_URL'; } })(),
-        buildStamp: '2026-12-31-meta-exec-1', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
+        buildStamp: '2026-12-31-meta-exec-2', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
         interviewWeeklyCap: INTERVIEW_WEEKLY_CAP,
         xaiPrModel: (process.env.XAI_PR_MODEL || '').trim() || null,
         // 2026-09-27 — which vendor integrations this running instance has
@@ -39642,7 +39655,7 @@ async function handleRequestInner(req, res) {
           detail: 'Same demo-only gate — no live SEO/AEO/GEO or press-monitoring vendor is connected yet.'
         }
       ];
-      return sendJson(res, 200, { integrations, notBuilt, buildStamp: '2026-12-31-meta-exec-1' });
+      return sendJson(res, 200, { integrations, notBuilt, buildStamp: '2026-12-31-meta-exec-2' });
     }
 
     // GET /api/ops/docs-search?q=... — 2026-09-12, per direct instruction
