@@ -16486,7 +16486,7 @@ function buildConnectedMediaContextForPrompt(accountId){
       if (top.length) lines.push('- Top campaigns, last 30 days: ' + top.map(t => `${t.name || '(unnamed)'} $${Math.round(Number(t.sp) || 0).toLocaleString()} (${(Number(t.clk) || 0).toLocaleString()} clicks)`).join('; '));
     });
     if (!out.hasData) { out.promptBlock = '(no connected ad platform data on file yet: the client has not connected Meta or Google Ads in Train the Brain, Your connections)'; return out; }
-    out.promptBlock = 'CONNECTED AD PLATFORM ACTUALS (measured delivery pulled each morning from the client\'s own Meta and Google Ads accounts; these are billed figures, not plans):\n' + lines.join('\n') + '\n\n' + benchPromptBlock(accountId);
+    out.promptBlock = 'CONNECTED AD PLATFORM ACTUALS (measured delivery pulled each morning from the client\'s own Meta and Google Ads accounts; these are billed figures, not plans):\n' + lines.join('\n') + '\n\n' + benchPromptBlock(accountId) + (() => { try { const b = metaLearningBlock(accountId); return b ? '\n' + b : ''; } catch (e){ return ''; } })();
     logAccountDataAccess({ accountId, resource: 'account_meta_daily', action: 'read', actorType: 'ai_brain', actorId: 'ai_brain_reply' });
   } catch (e) { out.promptBlock = '(connected ad platform data unavailable right now)'; }
   return out;
@@ -28596,6 +28596,7 @@ createTableIfNeeded(`
     accountid TEXT NOT NULL, adid TEXT NOT NULL, format TEXT, headline TEXT, body TEXT, cta TEXT, updatedat TEXT,
     PRIMARY KEY (accountid, adid)
   )`);
+['title', 'verdict', 'lesson', 'closedat', 'resultjson'].forEach(c => ensureColumn('meta_action_state', c, 'TEXT'));
 function metaTargetingSummary(t){
   t = t || {}; const g = t.geo_locations || {}, x = t.excluded_geo_locations || {};
   const names = a => (Array.isArray(a) ? a : []).map(v => v && (v.name || v.key || (typeof v === 'string' ? v : ''))).filter(Boolean).slice(0, 60);
@@ -28754,6 +28755,33 @@ function metaAnglesFor(ep){
   return out.slice(0, 6);
 }
 
+const META_VERDICT_TEXT = { worked: 'worked', did_not_work: 'did not work', inconclusive: 'was inconclusive' };
+function metaLessonWrite(accountId, actor, kind, text, ctx){
+  try {
+    const status = actor && actor.isAdmin === false ? 'pending' : 'active'; const now = new Date().toISOString();
+    db.prepare(`INSERT INTO brain_lessons (id, accountId, kind, agree, whyJson, whyText, lesson, scope, campaignId, contextJson, status, taughtBy, taughtByName, createdAt, decidedBy, decidedAt) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+      .run(generateId('BL'), accountId, kind, 'yes', '[]', null, String(text).slice(0, 1000), 'account', null, JSON.stringify(Object.assign({ source: 'meta optimization' }, ctx || {})).slice(0, 2000), status, (actor && actor.id) || null, (actor && actor.name) || null, now, status === 'active' ? ((actor && actor.id) || 'account admin') : null, status === 'active' ? now : null);
+    return status;
+  } catch (e){ console.warn('[meta-loop] lesson not written:', e.message); return null; }
+}
+// What the Brain is told about Meta changes: what the team decided, what was measured, what they said. Own results outrank benchmarks and ideas.
+function metaLearningBlock(accountId){
+  let rows = []; try { rows = db.prepare('SELECT * FROM meta_action_state WHERE accountid = ?').all(accountId); } catch (e){}
+  const pc = new Date(); const lines = [];
+  rows.forEach(r => { const ti = r.title || r.key; const st = r.status;
+    if (st === 'closed' && r.verdict){ let m = ''; try { const j = JSON.parse(r.resultjson || 'null'); if (j && j.now && j.baseline) m = ' Cost per result ' + (j.now.costPerResult != null ? '$' + Number(j.now.costPerResult).toFixed(2) : 'n/a') + ' after against ' + (j.baseline.costPerResult != null ? '$' + Number(j.baseline.costPerResult).toFixed(2) : 'n/a') + ' before, over ' + j.days + ' days.'; } catch (e){}
+      lines.push('- Result, ' + (r.closedat || '').slice(0, 10) + ': "' + ti + '" ' + (META_VERDICT_TEXT[r.verdict] || r.verdict) + '.' + m + (r.lesson ? ' Team note: ' + r.lesson : '')); }
+    else if (st === 'applied') lines.push('- Made on ' + (r.appliedat || '').slice(0, 10) + ', still being measured: "' + ti + '".');
+    else if (st === 'approved') lines.push('- Approved, not yet made in Meta: "' + ti + '".');
+    else if (st === 'dismissed') lines.push('- Set aside: "' + ti + '"' + (r.note ? ' because: ' + r.note : '') + '.'); });
+  let plan = null; const key = 'acct:' + accountId + ':metaplan';
+  try { plan = aiBrainCtxGet(key, 6 * 3600 * 1000); if (!plan){ const p = metaOptimizePlan(accountId); plan = { rel: p.relevance && p.relevance.overall, prov: p.relevance && p.relevance.provisional, top: p.items.filter(i => i.status === 'proposed').slice(0, 4).map(i => i.title + ' (' + (i.tags || []).join(', ') + ')') }; aiBrainCtxSet(key, plan); } } catch (e){}
+  if (!lines.length && !(plan && plan.top && plan.top.length)) return '';
+  return 'META OPTIMIZATION: WHAT THE TEAM DECIDED AND WHAT HAPPENED. When advising on Meta, give weight in this order: the account\'s own measured results below, then the team\'s notes, then outside benchmarks, then untested ideas. Do not recommend again a change marked "did not work" unless the data has clearly changed, and say so. If a recommendation rests on an idea nobody has tested here, label it a test.\n'
+    + (plan && plan.rel != null ? 'Meta relevance read (same four parts as the Campaign Relevance Score' + (plan.prov ? ', provisional' : '') + '): ' + plan.rel + '%.\n' : '')
+    + (plan && plan.top && plan.top.length ? 'Changes currently proposed: ' + plan.top.join('; ') + '.\n' : '') + lines.slice(0, 25).join('\n') + '\n';
+}
+
 function metaOptimizePlan(accountId){
   const today = pdToday(); const to = pdAddDays(today, -1), from90 = pdAddDays(to, -89);
   const daily = (() => { try { return db.prepare('SELECT * FROM account_meta_daily WHERE accountid = ? AND day >= ? AND day <= ?').all(accountId, from90, to); } catch (e){ return []; } })();
@@ -28884,14 +28912,14 @@ function metaOptimizePlan(accountId){
       expect: 'A wider choice for Meta to match to different people, and a clear read on which angle earns qualified leads. Judge by cost per qualified lead and bookings after the lag.',
       risk: 'More ads split the budget thinner; keep each ad set able to reach about 50 results a week. The link between ad variety and results is industry commentary, not something Meta states.', tags: ['hypothesis', 'model'], effort: 'Medium' });
   }
-  items.forEach(it => { const s = state[it.key]; it.status = (s && s.status) || 'proposed'; it.decidedBy = s ? s.decidedby : null; it.decidedAt = s ? s.decidedat : null; it.note = s ? s.note : null; it.testId = s ? s.testid : null; it.appliedAt = s ? s.appliedat : null;
+  items.forEach(it => { const s = state[it.key]; it.status = (s && s.status) || 'proposed'; it.verdict = s ? s.verdict : null; it.lesson = s ? s.lesson : null; it.closedAt = s ? s.closedat : null; it.decidedBy = s ? s.decidedby : null; it.decidedAt = s ? s.decidedat : null; it.note = s ? s.note : null; it.testId = s ? s.testid : null; it.appliedAt = s ? s.appliedat : null;
     it.change = it.steps.map((x, i) => (i + 1) + '. ' + x).join('\n');
-    if (s && s.status === 'applied' && s.baselinejson){ try { const b = JSON.parse(s.baselinejson); const since = (s.appliedat || '').slice(0, 10); const days = since ? pdDaysBetween(since, to) + 1 : 0;
+    if (s && (s.status === 'applied') && s.baselinejson){ try { const b = JSON.parse(s.baselinejson); const since = (s.appliedat || '').slice(0, 10); const days = since ? pdDaysBetween(since, to) + 1 : 0;
       if (days >= 1){ const acc = metaAcc(); db.prepare('SELECT * FROM account_meta_daily WHERE accountid = ? AND day >= ? AND day <= ?').all(accountId, since, to).forEach(r => metaAdd(acc, r, adMap[r.adid])); const f = metaFinish(acc);
-        it.measure = { days, enough: days >= 14, baseline: b, now: { spend: f.spend, results: f.results, costPerResult: f.costPerResult, cpm: f.cpm }, note: days < 14 ? 'Too early to judge; wait for at least 14 days, and read bookings after the lag.' : 'Compare cost per result with the 14 days before the change; bookings take about ' + (lq.meta.days || 60) + ' days to show.' }; } } catch (e){} }
+        it.measure = { days, enough: days >= 14, baseline: b, now: { spend: f.spend, results: f.results, costPerResult: f.costPerResult, cpm: f.cpm }, judgeFrom: pdAddDays(since, 14), bookingsFrom: pdAddDays(since, (lq.meta.days || 60) + 14), note: days < 14 ? 'Too early to judge; wait for at least 14 days, and read bookings after the lag.' : 'Compare cost per result with the 14 days before the change; bookings take about ' + (lq.meta.days || 60) + ' days to show.' }; } } catch (e){} }
   });
   const order = { setup: 0, test: 1, audience: 2, geo: 3, creative: 4 };
-  items.sort((a, b) => ({ proposed: 0, approved: 1, applied: 2, dismissed: 3 }[a.status] - { proposed: 0, approved: 1, applied: 2, dismissed: 3 }[b.status]) || ((order[a.kind] != null ? order[a.kind] : 9) - (order[b.kind] != null ? order[b.kind] : 9)));
+  items.sort((a, b) => ({ proposed: 0, approved: 1, applied: 2, closed: 3, dismissed: 4 }[a.status] - { proposed: 0, approved: 1, applied: 2, closed: 3, dismissed: 4 }[b.status]) || ((order[a.kind] != null ? order[a.kind] : 9) - (order[b.kind] != null ? order[b.kind] : 9)));
   return { generatedAt: new Date().toISOString(), window: { from: from90, to },
     readiness: { setupPulled, adsPulled: adCount > 0, ageDeliveryPulled: ageTotal > 0, regionDeliveryPulled: regTotal > 0, audienceModel: ep.has, leadQuality: lq.meta.leads > 0, markets: markets.length > 0,
       writeAccess: false, writeNote: 'The Meta connection is read-only. Verilume prepares each change and records your approval; you make it in Ads Manager (about two minutes each), mark it done, and Verilume measures what happened. Automatic changes would need a separate write permission from Meta, which is your decision and the client\'s.' },
@@ -39322,7 +39350,7 @@ async function handleRequestInner(req, res) {
         dbReachable, dbMs, ...(dbError ? { dbError } : {}),
         queues: { claude: aiQueues.anthropic.snapshot(), openai: aiQueues.openai.snapshot(), xai: aiQueues.xai.snapshot(), gemini: aiQueues.gemini.snapshot(), voice: voiceQueue.snapshot() },
         dbHost: (() => { try { return process.env.DATABASE_URL ? new URL(process.env.DATABASE_URL).hostname : null; } catch (e){ return 'unparseable DATABASE_URL'; } })(),
-        buildStamp: '2026-12-31-meta-optimize-2', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
+        buildStamp: '2026-12-31-meta-optimize-3', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
         interviewWeeklyCap: INTERVIEW_WEEKLY_CAP,
         xaiPrModel: (process.env.XAI_PR_MODEL || '').trim() || null,
         // 2026-09-27 — which vendor integrations this running instance has
@@ -39548,7 +39576,7 @@ async function handleRequestInner(req, res) {
           detail: 'Same demo-only gate — no live SEO/AEO/GEO or press-monitoring vendor is connected yet.'
         }
       ];
-      return sendJson(res, 200, { integrations, notBuilt, buildStamp: '2026-12-31-meta-optimize-2' });
+      return sendJson(res, 200, { integrations, notBuilt, buildStamp: '2026-12-31-meta-optimize-3' });
     }
 
     // GET /api/ops/docs-search?q=... — 2026-09-12, per direct instruction
@@ -45429,13 +45457,25 @@ Submit your response via the campaign_intake_turn tool.`;
       if (req.method === 'GET') return sendJson(res, 200, metaOptimizePlan(accountId));
       const body = await readBody(req).catch(() => ({})) || {};
       const key = String(body.key || '').slice(0, 60), action = String(body.action || '');
-      if (!['approve', 'dismiss', 'applied', 'reopen'].includes(action)) return sendJson(res, 400, { error: 'action must be approve, dismiss, applied or reopen' });
+      if (!['approve', 'dismiss', 'applied', 'reopen', 'result', 'insight'].includes(action)) return sendJson(res, 400, { error: 'unknown action' });
+      if (action === 'insight'){
+        const txt = String(body.note || '').trim().slice(0, 600); if (txt.length < 8) return sendJson(res, 400, { error: 'Write a sentence or two about what you know.' });
+        const actor = brainLessonActor(req, accountId); const st = metaLessonWrite(accountId, actor, 'Business fact', 'Meta (team insight): ' + txt, { insight: true });
+        brainWrite(accountId, { dashboard: 'Meta', action: 'Added a Meta insight', subject: txt.slice(0, 120), refId: 'meta:insight', scopeType: 'meta_action', actor: actor.id || null });
+        return sendJson(res, 200, { ok: true, lessonStatus: st });
+      }
       const plan = metaOptimizePlan(accountId); const item = plan.items.find(i => i.key === key);
       if (!item) return sendJson(res, 404, { error: 'that change is no longer in the plan' });
       const who = (() => { try { return exportCaller(authenticate(req)).name || ''; } catch (e){ return ''; } })();
       const now = new Date().toISOString(); const note = String(body.note || '').slice(0, 500) || null;
+      const actor = brainLessonActor(req, accountId);
       const prev = db.prepare('SELECT * FROM meta_action_state WHERE accountid = ? AND key = ?').get(accountId, key) || {};
-      const status = action === 'approve' ? 'approved' : action === 'dismiss' ? 'dismissed' : action === 'applied' ? 'applied' : 'proposed';
+      const verdict = action === 'result' ? String(body.verdict || '') : null;
+      if (action === 'result'){
+        if (!META_VERDICT_TEXT[verdict]) return sendJson(res, 400, { error: 'verdict must be worked, did_not_work or inconclusive' });
+        if (prev.status !== 'applied') return sendJson(res, 400, { error: 'Mark the change as made in Meta before recording its result.' });
+      }
+      const status = action === 'approve' ? 'approved' : action === 'dismiss' ? 'dismissed' : action === 'applied' ? 'applied' : action === 'result' ? 'closed' : 'proposed';
       let testId = prev.testid || null, baseline = prev.baselinejson || null, appliedAt = prev.appliedat || null;
       if (action === 'approve' && item.test && !testId){
         try { testId = generateId('TST');
@@ -45444,10 +45484,19 @@ Submit your response via the campaign_intake_turn tool.`;
         } catch (e){ testId = null; console.warn('[meta-optimize] draft test not created:', e.message); }
       }
       if (action === 'applied'){ appliedAt = now; baseline = JSON.stringify(metaBaseline(accountId)); }
-      db.prepare(`INSERT INTO meta_action_state (accountid, key, status, note, decidedby, decidedat, appliedat, baselinejson, testid) VALUES (?,?,?,?,?,?,?,?,?)
-        ON CONFLICT(accountid, key) DO UPDATE SET status=excluded.status, note=excluded.note, decidedby=excluded.decidedby, decidedat=excluded.decidedat, appliedat=excluded.appliedat, baselinejson=excluded.baselinejson, testid=excluded.testid`)
-        .run(accountId, key, status, note, who || null, now, appliedAt, baseline, testId);
-      brainWrite(accountId, { dashboard: 'Meta', action: action === 'approve' ? 'Approved a Meta change' : action === 'dismiss' ? 'Dismissed a Meta change' : action === 'applied' ? 'Made a Meta change' : 'Reopened a Meta change', subject: item.title, refId: 'meta:' + key, scopeType: 'meta_action', reason: note, actor: who });
+      let resultJson = prev.resultjson || null, lessonTxt = prev.lesson || null, closedAt = prev.closedat || null;
+      if (action === 'result'){
+        closedAt = now; lessonTxt = note; resultJson = item.measure ? JSON.stringify({ days: item.measure.days, baseline: item.measure.baseline, now: item.measure.now }) : null;
+        let m = ''; if (item.measure && item.measure.now && item.measure.baseline){ const nw = item.measure.now.costPerResult, bs = item.measure.baseline.costPerResult; m = ' Cost per result ' + (nw != null ? '$' + Number(nw).toFixed(2) : 'n/a') + ' after against ' + (bs != null ? '$' + Number(bs).toFixed(2) : 'n/a') + ' before, over ' + item.measure.days + ' days.'; }
+        metaLessonWrite(accountId, actor, 'Test result', 'Meta: "' + item.title + '" ' + META_VERDICT_TEXT[verdict] + '.' + m + (note ? ' ' + note : ''), { key, verdict });
+      } else if (action === 'dismiss' && note){
+        metaLessonWrite(accountId, actor, 'Business fact', 'Meta: the team set aside "' + item.title + '" because: ' + note, { key, dismissed: true });
+      } else if (action === 'reopen'){ closedAt = null; }
+      db.prepare(`INSERT INTO meta_action_state (accountid, key, status, note, decidedby, decidedat, appliedat, baselinejson, testid, title, verdict, lesson, closedat, resultjson) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+        ON CONFLICT(accountid, key) DO UPDATE SET status=excluded.status, note=excluded.note, decidedby=excluded.decidedby, decidedat=excluded.decidedat, appliedat=excluded.appliedat, baselinejson=excluded.baselinejson, testid=excluded.testid, title=excluded.title, verdict=excluded.verdict, lesson=excluded.lesson, closedat=excluded.closedat, resultjson=excluded.resultjson`)
+        .run(accountId, key, status, note, who || null, now, appliedAt, baseline, testId, item.title, action === 'result' ? verdict : (action === 'reopen' ? null : (prev.verdict || null)), lessonTxt, closedAt, resultJson);
+      try { aiBrainCtxSet('acct:' + accountId + ':metaplan', null); } catch (e){}
+      brainWrite(accountId, { dashboard: 'Meta', action: action === 'approve' ? 'Approved a Meta change' : action === 'dismiss' ? 'Dismissed a Meta change' : action === 'applied' ? 'Made a Meta change' : action === 'result' ? 'Recorded a Meta result (' + (META_VERDICT_TEXT[verdict] || '') + ')' : 'Reopened a Meta change', subject: item.title, refId: 'meta:' + key, scopeType: 'meta_action', reason: note, actor: actor.id || who });
       return sendJson(res, 200, { ok: true, status, testId, plan: metaOptimizePlan(accountId) });
     }
     if (parts.length === 4 && parts[0] === 'api' && parts[1] === 'accounts' && parts[3] === 'meta-geo' && req.method === 'GET'){
