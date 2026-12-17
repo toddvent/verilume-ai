@@ -28228,7 +28228,7 @@ function metaMonthsBetween(fromDay, toDay){
 function metaMonthEnd(mo){ const y = Number(mo.slice(0, 4)), m = Number(mo.slice(5, 7)); return new Date(Date.UTC(y, m, 0)).toISOString().slice(0, 10); }
 // State and metro delivery, one row per campaign and market for each calendar month (not daily, to keep it light).
 async function metaPullGeo(conn, token, months, toDay){
-  const accountId = conn.accountid; let stored = 0;
+  const accountId = conn.accountid; let stored = 0; const notes = {}; metaPullGeo.note = '';
   const up = db.prepare(`INSERT INTO account_meta_geo_month (accountid, month, geotype, geo, campaignid, campaignname, impressions, reach, spend, linkclicks, thruplays, actionsjson, pulledat)
     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
     ON CONFLICT(accountid, month, geotype, geo, campaignid) DO UPDATE SET campaignname=excluded.campaignname, impressions=excluded.impressions, reach=excluded.reach, spend=excluded.spend, linkclicks=excluded.linkclicks, thruplays=excluded.thruplays, actionsjson=excluded.actionsjson, pulledat=excluded.pulledat`);
@@ -28236,17 +28236,25 @@ async function metaPullGeo(conn, token, months, toDay){
   for (const mo of months){
     const since = mo + '-01', until = metaMonthEnd(mo) < toDay ? metaMonthEnd(mo) : toDay;
     if (since > until) continue;
-    for (const bd of ['region', 'dma', 'age']){
-      const rows = await metaPaged('act_' + conn.adaccountid + '/insights', { level: 'campaign', breakdowns: bd, limit: '500',
-        fields: 'campaign_id,campaign_name,impressions,reach,spend,inline_link_clicks,actions,video_thruplay_watched_actions', time_range: JSON.stringify({ since, until }) }, token, 200);
+    // Each breakdown is separate: Meta removed the old 'dma' breakdown (metro), whose replacement is 'comscore_market'; stored as geotype 'dma' so readers keep working.
+    for (const [bd, gt] of [['region', 'region'], ['comscore_market', 'dma'], ['age', 'age']]){
+      let rows;
+      try {
+        rows = await metaPaged('act_' + conn.adaccountid + '/insights', { level: 'campaign', breakdowns: bd, limit: '500',
+          fields: 'campaign_id,campaign_name,impressions,reach,spend,inline_link_clicks,actions,video_thruplay_watched_actions', time_range: JSON.stringify({ since, until }) }, token, 200);
+      } catch (e){
+        if (gt === 'region') throw e;
+        notes[gt] = String(e.message).slice(0, 120); continue;
+      }
       rows.forEach(r => {
         const g = String(r[bd] || '').trim(); if (!g) return;
-        up.run(accountId, mo, bd, g.slice(0, 120), r.campaign_id || '', r.campaign_name || null, Number(r.impressions) || 0, Number(r.reach) || 0, Number(r.spend) || 0,
+        up.run(accountId, mo, gt, g.slice(0, 120), r.campaign_id || '', r.campaign_name || null, Number(r.impressions) || 0, Number(r.reach) || 0, Number(r.spend) || 0,
           Number(r.inline_link_clicks) || 0, metaSumArr(r.video_thruplay_watched_actions), JSON.stringify(metaActsKeep(metaActs(r.actions))), stamp);
         stored++;
       });
     }
   }
+  metaPullGeo.note = Object.keys(notes).map(k => k + ': ' + notes[k]).join('; ');
   return stored;
 }
 // What counts as a "result" follows the ad set's goal, the way Ads Manager does it. Closest match, not identical in every case.
@@ -28477,6 +28485,7 @@ async function metaPullAccount(accountId, forceBackfill){
       const geoBack = !conn.geodoneat; const gFrom = pdAddDays(today, geoBack ? -400 : -45);
       await metaPullGeo(conn, token, metaMonthsBetween(gFrom, toDay), toDay);
       db.prepare('UPDATE account_meta_connections SET geodoneat = ? WHERE accountid = ?').run(new Date().toISOString(), accountId);
+      if (metaPullGeo.note) extraNote += ' | geo: ' + metaPullGeo.note;
     } catch (e){ extraNote += ' | geo: ' + String(e.message).slice(0, 120); }
     db.prepare("UPDATE account_meta_connections SET status = 'connected', lasterror = NULL, updatedat = ? WHERE accountid = ?").run(new Date().toISOString(), accountId);
   } catch (e){
@@ -39372,7 +39381,7 @@ async function handleRequestInner(req, res) {
         dbReachable, dbMs, ...(dbError ? { dbError } : {}),
         queues: { claude: aiQueues.anthropic.snapshot(), openai: aiQueues.openai.snapshot(), xai: aiQueues.xai.snapshot(), gemini: aiQueues.gemini.snapshot(), voice: voiceQueue.snapshot() },
         dbHost: (() => { try { return process.env.DATABASE_URL ? new URL(process.env.DATABASE_URL).hostname : null; } catch (e){ return 'unparseable DATABASE_URL'; } })(),
-        buildStamp: '2026-12-31-meta-pull-now-1', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
+        buildStamp: '2026-12-31-meta-geo-fix-1', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
         interviewWeeklyCap: INTERVIEW_WEEKLY_CAP,
         xaiPrModel: (process.env.XAI_PR_MODEL || '').trim() || null,
         // 2026-09-27 — which vendor integrations this running instance has
@@ -39598,7 +39607,7 @@ async function handleRequestInner(req, res) {
           detail: 'Same demo-only gate — no live SEO/AEO/GEO or press-monitoring vendor is connected yet.'
         }
       ];
-      return sendJson(res, 200, { integrations, notBuilt, buildStamp: '2026-12-31-meta-pull-now-1' });
+      return sendJson(res, 200, { integrations, notBuilt, buildStamp: '2026-12-31-meta-geo-fix-1' });
     }
 
     // GET /api/ops/docs-search?q=... — 2026-09-12, per direct instruction
