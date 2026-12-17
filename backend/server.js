@@ -39372,7 +39372,7 @@ async function handleRequestInner(req, res) {
         dbReachable, dbMs, ...(dbError ? { dbError } : {}),
         queues: { claude: aiQueues.anthropic.snapshot(), openai: aiQueues.openai.snapshot(), xai: aiQueues.xai.snapshot(), gemini: aiQueues.gemini.snapshot(), voice: voiceQueue.snapshot() },
         dbHost: (() => { try { return process.env.DATABASE_URL ? new URL(process.env.DATABASE_URL).hostname : null; } catch (e){ return 'unparseable DATABASE_URL'; } })(),
-        buildStamp: '2026-12-31-voice-context-4', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
+        buildStamp: '2026-12-31-meta-pull-now-1', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
         interviewWeeklyCap: INTERVIEW_WEEKLY_CAP,
         xaiPrModel: (process.env.XAI_PR_MODEL || '').trim() || null,
         // 2026-09-27 — which vendor integrations this running instance has
@@ -39598,7 +39598,7 @@ async function handleRequestInner(req, res) {
           detail: 'Same demo-only gate — no live SEO/AEO/GEO or press-monitoring vendor is connected yet.'
         }
       ];
-      return sendJson(res, 200, { integrations, notBuilt, buildStamp: '2026-12-31-voice-context-4' });
+      return sendJson(res, 200, { integrations, notBuilt, buildStamp: '2026-12-31-meta-pull-now-1' });
     }
 
     // GET /api/ops/docs-search?q=... — 2026-09-12, per direct instruction
@@ -45428,6 +45428,18 @@ Submit your response via the campaign_intake_turn tool.`;
         if (u.searchParams.get('deleteData') === '1') db.prepare('DELETE FROM account_meta_daily WHERE accountid = ?').run(accountId);
       }
       return sendJson(res, 200, metaConnectionView(accountId));
+    }
+    // Pull now: the connected account's own admin starts a Meta pull from the card. One at a time; refused while one is running.
+    if (parts.length === 5 && parts[0] === 'api' && parts[1] === 'accounts' && parts[3] === 'meta-connection' && parts[4] === 'pull' && req.method === 'POST'){
+      const accountId = decodeURIComponent(parts[2]);
+      if (!requireAccount(req, res, accountId)) return;
+      const conn = db.prepare("SELECT status FROM account_meta_connections WHERE accountid = ?").get(accountId);
+      if (!conn || conn.status === 'demo' || conn.status === 'choose') return sendJson(res, 400, { error: 'Connect a Meta ad account first.' });
+      const running = db.prepare("SELECT 1 FROM meta_pull_runs WHERE accountid = ? AND status = 'running' AND startedat > ?").get(accountId, new Date(Date.now() - 30 * 60 * 1000).toISOString());
+      if (running) return sendJson(res, 200, Object.assign({ started: false, message: 'A pull is already running.' }, { view: metaConnectionView(accountId) }));
+      const full = new URL(req.url, 'http://x').searchParams.get('full') === '1';
+      metaPullAccount(accountId, full).catch(e => console.error('[meta-pull-now]', accountId, e && e.message));
+      return sendJson(res, 200, { started: true, view: metaConnectionView(accountId) });
     }
     // Standard reporting periods for the connected ad data page: the same resolver every reporting card uses (gpResolveRange),
     // trimmed to the last stored day (yesterday) so a comparison never sets a full period against a partial one.

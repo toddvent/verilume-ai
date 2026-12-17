@@ -9902,6 +9902,7 @@ function render(v){
  var r=v.lastRun,cov=v.coverage;
  if(r)line+=" "+(r.status==="running"?"First pull running now. Longer histories can take a few minutes.":"Last pull "+esc(fmt(r.finishedat||r.startedat))+": "+(r.status==="ok"?"complete":r.status==="partial"?"partly complete":"failed")+".");
  else line+=" Waiting for the first pull.";
+ line+=' <a style="cursor:pointer;text-decoration:underline;font-weight:600;" onclick="metaConnPull(false)">Pull now</a> &middot; <a style="cursor:pointer;text-decoration:underline;" onclick="metaConnPull(true)">Reload full history</a>';
  if(cov&&cov.days)line+=" "+cov.days+" days stored ("+esc(cov.first)+" to "+esc(cov.last)+").";else if(r&&r.status==="ok")line+=emptyNote(v)||" No delivery numbers stored yet.";
  st.innerHTML=line}
 function loadRows(){call("GET","meta-daily?by=day").then(function(d){render(d.view);renderTable(d)}).catch(function(){})}
@@ -9933,6 +9934,7 @@ window.metaConnPick=function(){var f=el("metaConnFlag"),b=el("metaConnPickBtn"),
  if(lastV&&lastV.connected&&lastV.adAccountId&&String(lastV.adAccountId)!==String(chosen)&&true){
   var opt=sel.options[sel.selectedIndex];askChange(lastV.accountName||("ad account "+lastV.adAccountId),opt?opt.text:chosen,(lastV.coverage&&(lastV.coverage.days||lastV.coverage.rows))||0,function(clear){go(clear)});return}
  go(false)};
+window.metaConnPull=function(full){var f=el("metaConnFlag");if(full&&!window.confirm("Reload the full Meta history? This can take a few minutes."))return;f.textContent="Starting the pull…";call("POST","meta-connection/pull"+(full?"?full=1":""),{}).then(function(d){if(d.view)render(d.view);f.textContent=d.started===false?(d.message||"A pull is already running."):"Pull started. It can take a few minutes; the numbers refresh below.";setTimeout(loadRows,20000);setTimeout(loadRows,60000)}).catch(function(e){f.textContent=e.message||"Could not start the pull."})};
 window.metaConnDisconnect=function(del){var f=el("metaConnFlag");
  var ok=true;try{ok=window.confirm(del?"Disconnect Meta and delete all Meta numbers Verilume has stored for this account? This cannot be undone.":"Disconnect Meta? Numbers already stored stay on file, but no new data is pulled.")}catch(e){}
  if(!ok)return;f.textContent="Disconnecting…";
