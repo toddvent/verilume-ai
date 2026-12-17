@@ -20289,7 +20289,6 @@ const FD_REGISTRY = [
   { key: 'meta-performance', mount: 'meta-performance', functions: ['Performance Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], title: 'Meta performance by campaign, ad set and ad', tab: 'dataScientist', tabLabel: 'Meta', subjects: ['campaign','channel'], needs: ['list', 'compare', 'number'], words: ['meta performance','meta campaigns','facebook performance','instagram performance','meta ads report','cost per result','meta ad sets'] },
   { key: 'meta-trend', mount: 'meta-trend', functions: ['Performance Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], title: 'Meta trend and commentary', tab: 'dataScientist', tabLabel: 'Meta', subjects: ['channel'], needs: ['trend', 'compare', 'number'], words: ['meta trend','meta spend trend','facebook trend','paid social trend','meta commentary'] },
   { key: 'meta-creative', mount: 'meta-creative', functions: ['Creative','Performance Marketing'], roles: ['Analyst','Marketer'], title: 'Meta creative: hook and hold', tab: 'dataScientist', tabLabel: 'Meta', subjects: ['campaign'], needs: ['list', 'compare'], words: ['hook rate','hold rate','meta creative','video thruplay','creative fatigue','quality ranking'] },
-  { key: 'meta-optimize', mount: 'meta-optimize', functions: ['Performance Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], title: 'Meta optimization plan', tab: 'dataScientist', tabLabel: 'Meta', subjects: ['campaign','channel'], needs: ['list', 'compare'], words: ['meta optimization','optimize meta','facebook setup','meta recommendations','meta test','improve meta','meta audiences'] },
   { key: 'meta-geo', mount: 'meta-geo', functions: ['Performance Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], title: 'Meta by state and metro', tab: 'dataScientist', tabLabel: 'Meta', subjects: ['channel'], needs: ['list', 'compare'], words: ['meta geo','meta by state','meta by metro','meta dma','facebook by market','geo performance'] },
   { key: 'test-results', mount: 'test-results', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], title: 'Test results', tab: 'dataScientist', tabLabel: 'Tests', subjects: ['campaign'], needs: ['list', 'compare'], words: ['test results','ab test','a/b test','test lift','test winner','experiment','truth lab test'] },
   { key: 'test-learning-log', mount: 'test-learning-log', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], title: 'Test learning log', tab: 'dataScientist', tabLabel: 'Tests', subjects: ['campaign'], needs: ['list', 'compare'], words: ['learning log','test lessons','testing habits','what we learned','test process'] },
@@ -39381,7 +39380,7 @@ async function handleRequestInner(req, res) {
         dbReachable, dbMs, ...(dbError ? { dbError } : {}),
         queues: { claude: aiQueues.anthropic.snapshot(), openai: aiQueues.openai.snapshot(), xai: aiQueues.xai.snapshot(), gemini: aiQueues.gemini.snapshot(), voice: voiceQueue.snapshot() },
         dbHost: (() => { try { return process.env.DATABASE_URL ? new URL(process.env.DATABASE_URL).hostname : null; } catch (e){ return 'unparseable DATABASE_URL'; } })(),
-        buildStamp: '2026-12-31-meta-geo-fix-1', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
+        buildStamp: '2026-12-31-optimizer-1', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
         interviewWeeklyCap: INTERVIEW_WEEKLY_CAP,
         xaiPrModel: (process.env.XAI_PR_MODEL || '').trim() || null,
         // 2026-09-27 — which vendor integrations this running instance has
@@ -39607,7 +39606,7 @@ async function handleRequestInner(req, res) {
           detail: 'Same demo-only gate — no live SEO/AEO/GEO or press-monitoring vendor is connected yet.'
         }
       ];
-      return sendJson(res, 200, { integrations, notBuilt, buildStamp: '2026-12-31-meta-geo-fix-1' });
+      return sendJson(res, 200, { integrations, notBuilt, buildStamp: '2026-12-31-optimizer-1' });
     }
 
     // GET /api/ops/docs-search?q=... — 2026-09-12, per direct instruction
@@ -45534,6 +45533,8 @@ Submit your response via the campaign_intake_turn tool.`;
         metaLessonWrite(accountId, actor, 'Test result', 'Meta: "' + item.title + '" ' + META_VERDICT_TEXT[verdict] + '.' + m + (note ? ' ' + note : ''), { key, verdict });
       } else if (action === 'dismiss' && note){
         metaLessonWrite(accountId, actor, 'Business fact', 'Meta: the team set aside "' + item.title + '" because: ' + note, { key, dismissed: true });
+      } else if (action === 'approve' && note){
+        metaLessonWrite(accountId, actor, 'Business fact', 'Meta: the team approved "' + item.title + '" and noted: ' + note, { key, approved: true });
       } else if (action === 'reopen'){ closedAt = null; }
       db.prepare(`INSERT INTO meta_action_state (accountid, key, status, note, decidedby, decidedat, appliedat, baselinejson, testid, title, verdict, lesson, closedat, resultjson) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
         ON CONFLICT(accountid, key) DO UPDATE SET status=excluded.status, note=excluded.note, decidedby=excluded.decidedby, decidedat=excluded.decidedat, appliedat=excluded.appliedat, baselinejson=excluded.baselinejson, testid=excluded.testid, title=excluded.title, verdict=excluded.verdict, lesson=excluded.lesson, closedat=excluded.closedat, resultjson=excluded.resultjson`)
