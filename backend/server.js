@@ -16486,7 +16486,7 @@ function buildConnectedMediaContextForPrompt(accountId){
       if (top.length) lines.push('- Top campaigns, last 30 days: ' + top.map(t => `${t.name || '(unnamed)'} $${Math.round(Number(t.sp) || 0).toLocaleString()} (${(Number(t.clk) || 0).toLocaleString()} clicks)`).join('; '));
     });
     if (!out.hasData) { out.promptBlock = '(no connected ad platform data on file yet: the client has not connected Meta or Google Ads in Train the Brain, Your connections)'; return out; }
-    out.promptBlock = 'CONNECTED AD PLATFORM ACTUALS (measured delivery pulled each morning from the client\'s own Meta and Google Ads accounts; these are billed figures, not plans):\n' + lines.join('\n') + '\n\n' + benchPromptBlock();
+    out.promptBlock = 'CONNECTED AD PLATFORM ACTUALS (measured delivery pulled each morning from the client\'s own Meta and Google Ads accounts; these are billed figures, not plans):\n' + lines.join('\n') + '\n\n' + benchPromptBlock(accountId);
     logAccountDataAccess({ accountId, resource: 'account_meta_daily', action: 'read', actorType: 'ai_brain', actorId: 'ai_brain_reply' });
   } catch (e) { out.promptBlock = '(connected ad platform data unavailable right now)'; }
   return out;
@@ -27957,18 +27957,50 @@ const EXT_BENCH_SEED = {
     caveat: 'No reliable band exists. Compare with your own median for videos of similar length. A strong hook with hold under about 25% points to a pacing problem.' },
   'meta.cpm.travel': { label: 'Meta CPM, recreation and travel', unit: 'usd', definition: 'cost per 1,000 impressions, median of campaigns, all countries', tier: 'B',
     basis: 'Median of campaigns from Superads users in recreation and travel, all price points and objectives', fitNote: 'High-priced, long-consideration offers (luxury travel at $20,000 and above, for example) usually behave differently from the typical advertiser behind a reference point, so read it as context, never as a target.',
+    cat: 'travel',
     values: { low: 9.85, median: 15.45, high: 23.36 }, sourceName: 'Superads, Dec 2025 to Nov 2026', sourceUrl: 'https://www.superads.ai/facebook-ads-costs/cpm-cost-per-mille/recreation-and-travel', asOf: '2026-12-01',
     caveat: 'Blended across objectives; the page does not clearly say Meta only. Awareness and video campaigns usually run below this median.',
     refresh: { domains: ['superads.ai'], page: 'https://www.superads.ai/facebook-ads-costs/cpm-cost-per-mille/recreation-and-travel', ask: 'the recreation and travel CPM: lowest month, median or average month, and highest month, in dollars' } }
 };
 function benchGet(key){
   const seed = EXT_BENCH_SEED[key]; if (!seed) return null;
-  const out = { key, label: seed.label, unit: seed.unit, definition: seed.definition, tier: seed.tier, basis: seed.basis, fitNote: seed.fitNote, values: Object.assign({}, seed.values), sourceName: seed.sourceName, sourceUrl: seed.sourceUrl, asOf: seed.asOf, caveat: seed.caveat, live: false };
+  const out = { key, label: seed.label, unit: seed.unit, definition: seed.definition, tier: seed.tier, basis: seed.basis, fitNote: seed.fitNote, cat: seed.cat || null, values: Object.assign({}, seed.values), sourceName: seed.sourceName, sourceUrl: seed.sourceUrl, asOf: seed.asOf, caveat: seed.caveat, live: false };
   try {
     const r = db.prepare("SELECT * FROM external_benchmarks WHERE key = ? AND status = 'approved'").get(key);
     if (r){ const v = JSON.parse(r.valuejson); if (v && typeof v === 'object'){ out.values = Object.assign(out.values, v); if (r.sourceurl) out.sourceUrl = r.sourceurl; if (r.sourcename) out.sourceName = r.sourcename; if (r.asof) out.asOf = r.asof; out.live = true; } }
   } catch (e) {}
   return out;
+}
+// How well an outside reference fits THIS account. A transparent rule, not a measurement: price point and how long people take to
+// decide (from the account's "How you sell" answers, or the industry label when those are blank), plus category match.
+function benchFitFor(accountId, key){
+  const b = benchGet(key); const out = { rating: 'unknown', reasons: [], missing: [], categoryMatch: null };
+  if (!b) return out;
+  let aov = null, days = null, industry = '';
+  try { const s = getOnboardingSurvey(accountId).core || {}; aov = Number(s.averageOrderValue) > 0 ? Number(s.averageOrderValue) : null; days = Number(s.avgTimeToTransaction) > 0 ? Number(s.avgTimeToTransaction) : null; } catch (e) {}
+  try { const a = db.prepare('SELECT industry FROM accounts WHERE accountId = ?').get(accountId); industry = String((a && a.industry) || ''); } catch (e) {}
+  const lvl = { low: 0, mid: 1, high: 2 }; let score = null; const note = (v) => { score = score == null ? v : Math.max(score, v); };
+  if (aov != null){ const tier = aov >= 2500 ? 'high' : aov >= 500 ? 'mid' : 'low'; note(lvl[tier]); out.reasons.push('average order value $' + Math.round(aov).toLocaleString('en-US') + (tier === 'high' ? ' (high ticket)' : tier === 'mid' ? ' (mid ticket)' : ' (low ticket)')); }
+  else if (/luxury|cruise|yacht|real estate|jewel|wealth|private bank|aviation|boat|auto|vehicle|dealer|solar|remodel|elective/i.test(industry)){ note(2); out.reasons.push('industry label "' + industry + '" suggests a high-ticket, long-consideration purchase'); out.missing.push('average order value'); }
+  else out.missing.push('average order value');
+  if (days != null){ const tier = days > 45 ? 'high' : days >= 15 ? 'mid' : 'low'; note(lvl[tier]); out.reasons.push('about ' + Math.round(days) + ' days from first exposure to purchase' + (tier === 'high' ? ' (long consideration)' : tier === 'mid' ? ' (moderate consideration)' : ' (short consideration)')); }
+  else out.missing.push('time from first exposure to purchase');
+  if (b.cat === 'travel'){
+    out.categoryMatch = /travel|cruise|hotel|resort|hospitality|airline|tour|vacation|leisure/i.test(industry);
+    out.reasons.push(out.categoryMatch ? 'category matches (travel and leisure)' : 'this reference is for travel and leisure; the account is ' + (industry || 'not classified'));
+  }
+  if (b.cat === 'travel' && out.categoryMatch === false){ out.rating = 'weak'; return out; }
+  if (score == null){ out.rating = 'unknown'; return out; }
+  let rating = score === 2 ? 'weak' : score === 1 ? 'partial' : 'close';
+  if (b.cat === 'travel' && out.categoryMatch && rating === 'weak') rating = 'partial';
+  out.rating = rating; return out;
+}
+function benchFitLine(fit){
+  if (!fit) return '';
+  const word = { close: 'Close', partial: 'Partial', weak: 'Weak', unknown: 'Not rated' }[fit.rating];
+  let s = 'Fit for your account: ' + word + (fit.reasons.length ? ' (' + fit.reasons.join('; ') + ')' : '') + '.';
+  if (fit.missing.length) s += ' Add ' + fit.missing.join(' and ') + ' under How you sell for a firmer rating.';
+  return s;
 }
 function benchAll(){ return Object.keys(EXT_BENCH_SEED).map(benchGet).filter(Boolean); }
 function benchHookBand(v){
@@ -27976,13 +28008,13 @@ function benchHookBand(v){
   const band = v >= x.good ? 'strong' : v >= x.avg ? 'around or above average' : v >= x.weak ? 'a little below average' : 'weak';
   return { band, ref: b };
 }
-function benchPromptBlock(){
+function benchPromptBlock(accountId){
   const h = benchGet('meta.hookRate'), o = benchGet('meta.holdRate'), c = benchGet('meta.cpm.travel');
   const pc = v => Math.round(v * 100) + '%';
   return 'OUTSIDE REFERENCE POINTS FOR META VIDEO AND COST (always say these are outside references and name their source, date and who the figures describe; never present them as the client\'s own benchmark or as a target; never use one number alone to judge an ad; and say plainly that a high-priced, long-consideration offer such as luxury travel at $20,000 and above is bought differently from the typical advertiser behind these figures, so a lower or higher result than the reference is not by itself good or bad):\n'
-    + '- Hook rate (' + h.definition + '): about ' + pc(h.values.avg) + ' is average, ' + pc(h.values.good) + ' or more is strong, below ' + pc(h.values.weak) + ' is weak. Source: ' + h.sourceName + ' (' + h.asOf + '), tier B vendor data. ' + h.caveat + '\n'
+    + '- Hook rate (' + h.definition + '): ' + (accountId ? benchFitLine(benchFitFor(accountId, 'meta.hookRate')) + ' ' : '') + 'About ' + pc(h.values.avg) + ' is average, ' + pc(h.values.good) + ' or more is strong, below ' + pc(h.values.weak) + ' is weak. Source: ' + h.sourceName + ' (' + h.asOf + '), tier B vendor data. ' + h.caveat + '\n'
     + '- Hold rate (' + o.definition + '): ' + o.caveat + '\n'
-    + '- CPM for recreation and travel: median about $' + c.values.median.toFixed(2) + ' (range $' + c.values.low.toFixed(2) + ' to $' + c.values.high.toFixed(2) + '). Source: ' + c.sourceName + ' (' + c.asOf + '). ' + c.caveat + '\n'
+    + '- CPM for recreation and travel' + (accountId && benchFitFor(accountId, 'meta.cpm.travel').categoryMatch === false ? ' (DOES NOT APPLY to this account: it is not a travel and leisure account, so do not cite it)' : '') + ': median about $' + c.values.median.toFixed(2) + ' (range $' + c.values.low.toFixed(2) + ' to $' + c.values.high.toFixed(2) + '). Source: ' + c.sourceName + ' (' + c.asOf + '). ' + c.caveat + '\n'
     + 'HOW TO EVALUATE BEYOND ONE METRIC: judge an ad on three things together: does it stop the scroll (hook rate), does it keep attention (hold rate, cost per ThruPlay), and does it move people toward the goal (cost per result and what happens after the click). Compare with the client\'s own median first and outside references second. High hook with low hold means the opening works and the story loses people. Low CPM with high frequency means cheap but saturating. For awareness goals, judge on cost per ThruPlay and reach, not clicks. Rising cost per result with a flat CPM points to creative or audience fatigue; both rising points to auction pressure.';
 }
 // Weekly refresh: ask the model to read the named page and return only figures the page states. New numbers within 25% of the
@@ -28239,7 +28271,7 @@ function metaFmtNum(v){ return v == null ? '' : Math.round(v).toLocaleString('en
 function metaFmtPct(v){ return v == null ? '' : (Math.abs(v) < 0.1 ? (v * 100).toFixed(1) : Math.round(v * 100)) + '%'; }
 function metaDeltaWord(p){ return p == null ? '' : (p >= 0 ? 'up ' : 'down ') + Math.round(Math.abs(p) * 100) + '%'; }
 function metaTotals(rows, adMap){ const a = metaAcc(); rows.forEach(r => metaAdd(a, r, adMap[r.adid])); return metaFinish(a); }
-function metaCommentary(rows, prevRows, adMap, from, to, nDays){
+function metaCommentary(rows, prevRows, adMap, from, to, nDays, accountId){
   const out = []; const cur = metaTotals(rows, adMap), prv = metaTotals(prevRows, adMap);
   if (!rows.length) return [{ tone: 'note', text: 'No Meta delivery is stored for these dates. Change the date window, or check that the ad account is connected.' }];
   let h = 'Meta spent ' + metaFmtMoney(cur.spend) + ' over ' + nDays + ' days';
@@ -28281,9 +28313,9 @@ function metaCommentary(rows, prevRows, adMap, from, to, nDays){
   }
   try {
     const hb = benchGet('meta.hookRate'); const bandOf = benchHookBand(cur.hookRate);
-    if (bandOf) out.push({ tone: 'note', text: 'Outside reference: overall hook rate of ' + metaFmtPct(cur.hookRate) + ' is ' + bandOf.band + ' (about ' + metaFmtPct(hb.values.avg) + ' average and ' + metaFmtPct(hb.values.good) + ' or more strong, per ' + hb.sourceName + ', ' + hb.asOf + '). Basis: ' + hb.basis + '. It is a vendor figure, not a Meta benchmark. ' + hb.fitNote + ' Awareness video often runs well above it, so a high hook alone does not mean a good ad.' });
-    const cb = benchGet('meta.cpm.travel');
-    if (cur.cpm != null && cb) out.push({ tone: 'note', text: 'Outside reference: CPM for recreation and travel has a median near ' + metaFmtMoney(cb.values.median) + ' (' + cb.sourceName + '). Yours is ' + metaFmtMoney(cur.cpm) + ', ' + (cur.cpm < cb.values.median * 0.8 ? 'well below it, which fits video and awareness buying.' : cur.cpm > cb.values.median * 1.2 ? 'above it, so check audience size and overlap.' : 'in line with it.') + ' Basis: ' + cb.basis + '. Compare within the same objective, and remember a high-ticket offer is bought differently from the typical advertiser here.' });
+    if (bandOf) out.push({ tone: 'note', text: 'Outside reference: overall hook rate of ' + metaFmtPct(cur.hookRate) + ' is ' + bandOf.band + ' (about ' + metaFmtPct(hb.values.avg) + ' average and ' + metaFmtPct(hb.values.good) + ' or more strong, per ' + hb.sourceName + ', ' + hb.asOf + '). Basis: ' + hb.basis + '. It is a vendor figure, not a Meta benchmark. ' + benchFitLine(benchFitFor(accountId, 'meta.hookRate')) + ' ' + (benchFitFor(accountId, 'meta.hookRate').rating === 'close' ? '' : hb.fitNote + ' ') + 'Awareness video often runs well above it, so a high hook alone does not mean a good ad.' });
+    const cb = benchGet('meta.cpm.travel'); const cf = cb ? benchFitFor(accountId, 'meta.cpm.travel') : null;
+    if (cur.cpm != null && cb && cf && cf.categoryMatch) out.push({ tone: 'note', text: 'Outside reference: CPM for recreation and travel has a median near ' + metaFmtMoney(cb.values.median) + ' (' + cb.sourceName + '). Yours is ' + metaFmtMoney(cur.cpm) + ', ' + (cur.cpm < cb.values.median * 0.8 ? 'well below it, which fits video and awareness buying.' : cur.cpm > cb.values.median * 1.2 ? 'above it, so check audience size and overlap.' : 'in line with it.') + ' Basis: ' + cb.basis + '. ' + benchFitLine(cf) + ' Compare within the same objective.' });
   } catch (e) {}
   // Read the numbers together: pairs that change what a single metric means
   try {
@@ -28337,9 +28369,9 @@ function metaBuildReport(accountId, u){
   const fields = META_FIELD_CATALOG.filter(f => !f.levels || f.levels.includes(level));
   const series = (() => { const m = {}; rows.forEach(r => { const d = new Date(r.day + 'T00:00:00Z'); d.setUTCDate(d.getUTCDate() - ((d.getUTCDay() + 6) % 7)); const k = d.toISOString().slice(0, 10); const g = m[k] = m[k] || metaAcc(); metaAdd(g, r, adMap[r.adid]); });
     return Object.keys(m).sort().map(k => { const f = metaFinish(m[k]); return { week: k, spend: f.spend, impressions: f.impressions, results: f.results, costPerResult: f.costPerResult, cpm: f.cpm, hookRate: f.hookRate, holdRate: f.holdRate }; }); })();
-  const bm = {}; try { ['meta.hookRate', 'meta.holdRate', 'meta.cpm.travel'].forEach(k => { const b = benchGet(k); if (b) bm[k] = { label: b.label, values: b.values, tier: b.tier, sourceName: b.sourceName, sourceUrl: b.sourceUrl, asOf: b.asOf, caveat: b.caveat, definition: b.definition, basis: b.basis, fitNote: b.fitNote }; }); } catch (e) {}
+  const bm = {}; try { ['meta.hookRate', 'meta.holdRate', 'meta.cpm.travel'].forEach(k => { const b = benchGet(k); if (b) bm[k] = { label: b.label, values: b.values, tier: b.tier, sourceName: b.sourceName, sourceUrl: b.sourceUrl, asOf: b.asOf, caveat: b.caveat, definition: b.definition, basis: b.basis, fitNote: b.fitNote, fit: benchFitFor(accountId, k) }; }); } catch (e) {}
   return { benchmarks: bm, level, from: R.from, to: R.to, days: R.nDays, prevFrom: pFrom, prevTo: pTo, fields, rows: out.slice(0, 2000), totals, prevTotals, series,
-    commentary: metaCommentary(rows, prevRows, adMap, R.from, R.to, R.nDays), covered: { days: totals.days, extras: totals.extras } };
+    commentary: metaCommentary(rows, prevRows, adMap, R.from, R.to, R.nDays, accountId), covered: { days: totals.days, extras: totals.extras } };
 }
 function metaBuildGeo(accountId, u){
   const R = metaReportRange(u); const gt = u.searchParams.get('geo') === 'dma' ? 'dma' : 'region'; const camp = String(u.searchParams.get('campaign') || '');
@@ -38948,7 +38980,7 @@ async function handleRequestInner(req, res) {
         dbReachable, dbMs, ...(dbError ? { dbError } : {}),
         queues: { claude: aiQueues.anthropic.snapshot(), openai: aiQueues.openai.snapshot(), xai: aiQueues.xai.snapshot(), gemini: aiQueues.gemini.snapshot(), voice: voiceQueue.snapshot() },
         dbHost: (() => { try { return process.env.DATABASE_URL ? new URL(process.env.DATABASE_URL).hostname : null; } catch (e){ return 'unparseable DATABASE_URL'; } })(),
-        buildStamp: '2026-12-31-meta-reports-3', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
+        buildStamp: '2026-12-31-meta-reports-4', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
         interviewWeeklyCap: INTERVIEW_WEEKLY_CAP,
         xaiPrModel: (process.env.XAI_PR_MODEL || '').trim() || null,
         // 2026-09-27 — which vendor integrations this running instance has
@@ -39174,7 +39206,7 @@ async function handleRequestInner(req, res) {
           detail: 'Same demo-only gate — no live SEO/AEO/GEO or press-monitoring vendor is connected yet.'
         }
       ];
-      return sendJson(res, 200, { integrations, notBuilt, buildStamp: '2026-12-31-meta-reports-3' });
+      return sendJson(res, 200, { integrations, notBuilt, buildStamp: '2026-12-31-meta-reports-4' });
     }
 
     // GET /api/ops/docs-search?q=... — 2026-09-12, per direct instruction
