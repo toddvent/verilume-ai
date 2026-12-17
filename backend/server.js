@@ -16486,7 +16486,7 @@ function buildConnectedMediaContextForPrompt(accountId){
       if (top.length) lines.push('- Top campaigns, last 30 days: ' + top.map(t => `${t.name || '(unnamed)'} $${Math.round(Number(t.sp) || 0).toLocaleString()} (${(Number(t.clk) || 0).toLocaleString()} clicks)`).join('; '));
     });
     if (!out.hasData) { out.promptBlock = '(no connected ad platform data on file yet: the client has not connected Meta or Google Ads in Train the Brain, Your connections)'; return out; }
-    out.promptBlock = 'CONNECTED AD PLATFORM ACTUALS (measured delivery pulled each morning from the client\'s own Meta and Google Ads accounts; these are billed figures, not plans):\n' + lines.join('\n');
+    out.promptBlock = 'CONNECTED AD PLATFORM ACTUALS (measured delivery pulled each morning from the client\'s own Meta and Google Ads accounts; these are billed figures, not plans):\n' + lines.join('\n') + '\n\n' + benchPromptBlock();
     logAccountDataAccess({ accountId, resource: 'account_meta_daily', action: 'read', actorType: 'ai_brain', actorId: 'ai_brain_reply' });
   } catch (e) { out.promptBlock = '(connected ad platform data unavailable right now)'; }
   return out;
@@ -27918,6 +27918,129 @@ function metaStoreRows(accountId, rows){
   return n;
 }
 
+// ===== Outside benchmarks (2026-12-31): reference ranges for client commentary, refreshed weekly, always shown with source and date =====
+// House rule kept: every figure carries its source, date and tier (A = primary cross-vendor, B = named vendor data), and a metric
+// with no defensible benchmark says so instead of inventing one. Hook and hold rate are Meta-defined measures, so the only
+// references that exist are vendor studies (tier B); they are labelled "outside reference" and never override the account's own median.
+createTableIfNeeded(`
+  CREATE TABLE IF NOT EXISTS external_benchmarks (
+    key TEXT PRIMARY KEY,
+    valuejson TEXT NOT NULL,
+    sourcename TEXT,
+    sourceurl TEXT,
+    asof TEXT,
+    tier TEXT,
+    status TEXT NOT NULL,
+    note TEXT,
+    prevjson TEXT,
+    updatedat TEXT
+  );
+`);
+createTableIfNeeded(`
+  CREATE TABLE IF NOT EXISTS external_benchmark_runs (
+    id TEXT PRIMARY KEY,
+    key TEXT,
+    startedat TEXT,
+    status TEXT,
+    message TEXT
+  );
+`);
+const EXT_BENCH_SEED = {
+  'meta.hookRate': { label: 'Meta video hook rate', unit: 'pct', definition: '3-second video plays divided by impressions', tier: 'B',
+    values: { weak: 0.21, avg: 0.25, good: 0.30 }, sourceName: 'Billo, H1 2026 data on sales video ads', sourceUrl: 'https://billo.app/blog/hook-rate-to-hold-rate/', asOf: '2026-11-12',
+    caveat: 'Vendor data from sales-objective ads, not a Meta benchmark. Hook rate alone did not predict click-through, and awareness video can run far higher.',
+    refresh: { domains: ['billo.app'], page: 'https://billo.app/blog/hook-rate-to-hold-rate/', ask: 'the Meta hook rate thresholds: below which percentage is weak, the cross-industry average, and the percentage described as good or strong' } },
+  'meta.holdRate': { label: 'Meta video hold rate', unit: 'pct', definition: 'ThruPlays divided by 3-second plays', tier: 'B',
+    values: { pacingFloor: 0.25 }, sourceName: 'Billo (pacing check); Madgicx says Meta publishes no hold-rate benchmark', sourceUrl: 'https://billo.app/blog/hook-rate-to-hold-rate/', asOf: '2026-11-12',
+    caveat: 'No reliable band exists. Compare with your own median for videos of similar length. A strong hook with hold under about 25% points to a pacing problem.' },
+  'meta.cpm.travel': { label: 'Meta CPM, recreation and travel', unit: 'usd', definition: 'cost per 1,000 impressions, median of campaigns, all countries', tier: 'B',
+    values: { low: 9.85, median: 15.45, high: 23.36 }, sourceName: 'Superads, Dec 2025 to Nov 2026', sourceUrl: 'https://www.superads.ai/facebook-ads-costs/cpm-cost-per-mille/recreation-and-travel', asOf: '2026-12-01',
+    caveat: 'Blended across objectives; the page does not clearly say Meta only. Awareness and video campaigns usually run below this median.',
+    refresh: { domains: ['superads.ai'], page: 'https://www.superads.ai/facebook-ads-costs/cpm-cost-per-mille/recreation-and-travel', ask: 'the recreation and travel CPM: lowest month, median or average month, and highest month, in dollars' } }
+};
+function benchGet(key){
+  const seed = EXT_BENCH_SEED[key]; if (!seed) return null;
+  const out = { key, label: seed.label, unit: seed.unit, definition: seed.definition, tier: seed.tier, values: Object.assign({}, seed.values), sourceName: seed.sourceName, sourceUrl: seed.sourceUrl, asOf: seed.asOf, caveat: seed.caveat, live: false };
+  try {
+    const r = db.prepare("SELECT * FROM external_benchmarks WHERE key = ? AND status = 'approved'").get(key);
+    if (r){ const v = JSON.parse(r.valuejson); if (v && typeof v === 'object'){ out.values = Object.assign(out.values, v); if (r.sourceurl) out.sourceUrl = r.sourceurl; if (r.sourcename) out.sourceName = r.sourcename; if (r.asof) out.asOf = r.asof; out.live = true; } }
+  } catch (e) {}
+  return out;
+}
+function benchAll(){ return Object.keys(EXT_BENCH_SEED).map(benchGet).filter(Boolean); }
+function benchHookBand(v){
+  const b = benchGet('meta.hookRate'); if (!b || v == null) return null; const x = b.values;
+  const band = v >= x.good ? 'strong' : v >= x.avg ? 'around or above average' : v >= x.weak ? 'a little below average' : 'weak';
+  return { band, ref: b };
+}
+function benchPromptBlock(){
+  const h = benchGet('meta.hookRate'), o = benchGet('meta.holdRate'), c = benchGet('meta.cpm.travel');
+  const pc = v => Math.round(v * 100) + '%';
+  return 'OUTSIDE REFERENCE POINTS FOR META VIDEO AND COST (always say these are outside references with their source and date, never the client\'s own benchmark, and never use one number alone to judge an ad):\n'
+    + '- Hook rate (' + h.definition + '): about ' + pc(h.values.avg) + ' is average, ' + pc(h.values.good) + ' or more is strong, below ' + pc(h.values.weak) + ' is weak. Source: ' + h.sourceName + ' (' + h.asOf + '), tier B vendor data. ' + h.caveat + '\n'
+    + '- Hold rate (' + o.definition + '): ' + o.caveat + '\n'
+    + '- CPM for recreation and travel: median about $' + c.values.median.toFixed(2) + ' (range $' + c.values.low.toFixed(2) + ' to $' + c.values.high.toFixed(2) + '). Source: ' + c.sourceName + ' (' + c.asOf + '). ' + c.caveat + '\n'
+    + 'HOW TO EVALUATE BEYOND ONE METRIC: judge an ad on three things together: does it stop the scroll (hook rate), does it keep attention (hold rate, cost per ThruPlay), and does it move people toward the goal (cost per result and what happens after the click). Compare with the client\'s own median first and outside references second. High hook with low hold means the opening works and the story loses people. Low CPM with high frequency means cheap but saturating. For awareness goals, judge on cost per ThruPlay and reach, not clicks. Rising cost per result with a flat CPM points to creative or audience fatigue; both rising points to auction pressure.';
+}
+// Weekly refresh: ask the model to read the named page and return only figures the page states. New numbers within 25% of the
+// current ones are applied; bigger moves, or anything odd, wait as "proposed" for a staff decision, so a bad read never reaches clients.
+async function benchRefreshOne(key){
+  const seed = EXT_BENCH_SEED[key]; if (!seed || !seed.refresh || !process.env.ANTHROPIC_API_KEY) return { ok: false, message: 'not configured' };
+  const id = crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random();
+  db.prepare('INSERT INTO external_benchmark_runs (id, key, startedat, status) VALUES (?,?,?,?)').run(id, key, new Date().toISOString(), 'running');
+  let status = 'failed', message = '';
+  try {
+    const keys = Object.keys(seed.values);
+    const prompt = 'Read ' + seed.refresh.page + ' and report ' + seed.refresh.ask + '. Use only numbers the page itself states; never estimate or combine sources. Reply with JSON only, no other text: {"found": true or false, "values": {' + keys.map(k => '"' + k + '": number or null').join(', ') + '}, "asOf": "YYYY-MM-DD the page says it was updated, or null", "quote": "short quote under 15 words showing the figure"}. Percentages as fractions (25% is 0.25). Dollars as plain numbers. Use found false if the page does not state them.';
+    const resp = await fetchWithTimeout('https://api.anthropic.com/v1/messages', { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-api-key': process.env.ANTHROPIC_API_KEY, 'anthropic-version': '2023-06-01' },
+      body: JSON.stringify({ model: ANTHROPIC_STANDARD_MODEL, max_tokens: 600, tools: [{ type: 'web_search_20250305', name: 'web_search', max_uses: 3, allowed_domains: seed.refresh.domains }], messages: [{ role: 'user', content: prompt }] }) }, 90000);
+    if (!resp.ok) throw new Error('HTTP ' + resp.status);
+    const data = await resp.json(); let text = '';
+    (Array.isArray(data.content) ? data.content : []).forEach(b => { if (b && b.type === 'text') text += b.text || ''; });
+    const m = text.match(/\{[\s\S]*\}/); if (!m) throw new Error('no answer');
+    const got = JSON.parse(m[0]);
+    if (!got.found || !got.values){ status = 'unchanged'; message = 'page did not state the figures'; }
+    else {
+      const cur = benchGet(key).values; const next = {}; let plausible = true, bigMove = false, any = false;
+      keys.forEach(k => { const v = got.values[k]; if (v == null || !isFinite(Number(v))) { next[k] = cur[k]; return; } const n = Number(v); any = true;
+        if (seed.unit === 'pct' && (n <= 0 || n >= 1)) plausible = false; if (seed.unit === 'usd' && (n <= 0 || n > 500)) plausible = false;
+        if (cur[k] && Math.abs(n - cur[k]) / cur[k] > 0.25) bigMove = true; next[k] = n; });
+      if (seed.values.weak != null && !(next.weak < next.avg && next.avg < next.good)) plausible = false;
+      if (seed.values.low != null && !(next.low <= next.median && next.median <= next.high)) plausible = false;
+      if (!any || !plausible){ status = 'rejected'; message = 'figures failed the sanity checks'; }
+      else {
+        const same = keys.every(k => Math.abs((next[k] || 0) - (cur[k] || 0)) < 1e-9);
+        const asOf = pdDay(got.asOf) || pdToday(); const stamp = new Date().toISOString();
+        if (same){ status = 'unchanged'; message = 'no change'; try { db.prepare("UPDATE external_benchmarks SET asof = ?, updatedat = ? WHERE key = ? AND status = 'approved'").run(asOf, stamp, key); } catch (e) {} }
+        else {
+          const rowKey = bigMove ? key + '#proposed' : key; const st = bigMove ? 'proposed' : 'approved';
+          db.prepare(`INSERT INTO external_benchmarks (key, valuejson, sourcename, sourceurl, asof, tier, status, note, prevjson, updatedat) VALUES (?,?,?,?,?,?,?,?,?,?)
+            ON CONFLICT(key) DO UPDATE SET valuejson=excluded.valuejson, sourcename=excluded.sourcename, sourceurl=excluded.sourceurl, asof=excluded.asof, tier=excluded.tier, status=excluded.status, note=excluded.note, prevjson=excluded.prevjson, updatedat=excluded.updatedat`)
+            .run(rowKey, JSON.stringify(next), seed.sourceName, seed.refresh.page, asOf, seed.tier, st, String(got.quote || '').slice(0, 200), JSON.stringify(cur), stamp);
+          status = bigMove ? 'proposed' : 'updated'; message = (bigMove ? 'moved more than 25%, waiting for review: ' : 'applied: ') + JSON.stringify(next);
+        }
+      }
+    }
+  } catch (e){ status = 'failed'; message = String(e && e.message || e).slice(0, 200); }
+  db.prepare('UPDATE external_benchmark_runs SET status = ?, message = ? WHERE id = ?').run(status, message, id);
+  return { ok: status !== 'failed', status, message };
+}
+async function benchTick(){
+  try {
+    const dow = new Intl.DateTimeFormat('en-US', { timeZone: PD_TZ, weekday: 'short' }).format(new Date());
+    const hour = Number(new Intl.DateTimeFormat('en-US', { timeZone: PD_TZ, hour: '2-digit', hour12: false }).format(new Date()));
+    if (dow !== 'Mon' || hour < 6) return;
+    for (const key of Object.keys(EXT_BENCH_SEED)){
+      if (!EXT_BENCH_SEED[key].refresh) continue;
+      const last = db.prepare("SELECT startedat FROM external_benchmark_runs WHERE key = ? AND status IN ('updated','unchanged','proposed','rejected','failed') ORDER BY startedat DESC LIMIT 1").get(key);
+      if (last && Date.now() - new Date(last.startedat).getTime() < 5 * 86400000) continue;
+      await benchRefreshOne(key);
+    }
+  } catch (e){ console.error('[benchmarks] tick failed:', e && e.message); }
+}
+let benchTimer = null;
+function startBenchSchedule(){ if (benchTimer) return; setTimeout(() => benchTick(), 9 * 60 * 1000); benchTimer = setInterval(() => benchTick(), 60 * 60 * 1000); }
+
 // ===== Meta reports (2026-12-31): wider daily fields, ad details, geo by month, report numbers and plain-language trend notes =====
 createTableIfNeeded(`
   CREATE TABLE IF NOT EXISTS account_meta_ads (
@@ -28090,10 +28213,10 @@ const META_FIELD_CATALOG = [
   { key: 'conversions', label: 'Website conversions', fmt: 'int', def: false }, { key: 'reach30', label: 'Reach, last 30 days (unique)', fmt: 'int', def: false, levels: ['ad'] }, { key: 'freq30', label: 'Frequency, last 30 days', fmt: 'dec2', def: false, levels: ['ad'] },
   { key: 'days', label: 'Days with delivery', fmt: 'int', def: false }
 ];
-function metaAcc(){ return { spend: 0, impressions: 0, reach: 0, clicks: 0, linkClicks: 0, views3s: 0, thruplays: 0, results: 0, leads: 0, landing: 0, conv: 0, labels: {}, days: {}, withExtras: 0, rows: 0 }; }
+function metaAcc(){ return { videoImp: 0, spend: 0, impressions: 0, reach: 0, clicks: 0, linkClicks: 0, views3s: 0, thruplays: 0, results: 0, leads: 0, landing: 0, conv: 0, labels: {}, days: {}, withExtras: 0, rows: 0 }; }
 function metaAdd(a, r, ad){
   a.rows++; a.spend += r.spend || 0; a.impressions += r.impressions || 0; a.reach += r.reach || 0; a.clicks += r.clicks || 0;
-  a.linkClicks += r.linkclicks || 0; a.views3s += r.views3s || 0; a.thruplays += r.thruplays || 0; if (r.day) a.days[r.day] = 1;
+  a.linkClicks += r.linkclicks || 0; a.views3s += r.views3s || 0; if ((r.views3s || 0) > 0) a.videoImp += r.impressions || 0; a.thruplays += r.thruplays || 0; if (r.day) a.days[r.day] = 1;
   if (r.linkclicks != null || r.actionsjson) a.withExtras++;
   let acts = {}; try { acts = r.actionsjson ? JSON.parse(r.actionsjson) : {}; } catch (e) {}
   a.leads += acts.leadgen_grouped || acts.lead || 0; a.landing += acts.landing_page_view || 0;
@@ -28103,7 +28226,7 @@ function metaAdd(a, r, ad){
 function metaFinish(a){
   const div = (x, y) => y > 0 ? x / y : null; const labels = Object.keys(a.labels).sort((p, q) => a.labels[q] - a.labels[p]);
   return { spend: a.spend, impressions: a.impressions, reach: a.reach, frequency: div(a.impressions, a.reach), cpm: div(a.spend * 1000, a.impressions), clicksAll: a.clicks, linkClicks: a.linkClicks,
-    ctr: div(a.linkClicks, a.impressions), cpc: div(a.spend, a.linkClicks), plays3s: a.views3s, thruplays: a.thruplays, hookRate: a.views3s > 0 ? div(a.views3s, a.impressions) : null,
+    ctr: div(a.linkClicks, a.impressions), cpc: div(a.spend, a.linkClicks), plays3s: a.views3s, thruplays: a.thruplays, hookRate: a.views3s > 0 ? div(a.views3s, a.videoImp) : null,
     holdRate: div(a.thruplays, a.views3s), costPerThruplay: div(a.spend, a.thruplays), results: labels.length > 1 ? null : (a.results || null), costPerResult: labels.length > 1 ? null : div(a.spend, a.results), resultLabel: labels.length > 1 ? 'Mixed' : (labels[0] || ''),
     leads: a.leads || null, landingViews: a.landing || null, conversions: a.conv || null, days: Object.keys(a.days).length, extras: a.withExtras > 0 };
 }
@@ -28140,15 +28263,35 @@ function metaCommentary(rows, prevRows, adMap, from, to, nDays){
   const byC = {}; rows.forEach(r => { const k = r.campaignname || r.campaignid || '(unnamed)'; byC[k] = (byC[k] || 0) + (r.spend || 0); });
   const cs = Object.entries(byC).sort((x, y) => y[1] - x[1]);
   if (cs.length && cur.spend > 0){ const sh = cs[0][1] / cur.spend; if (sh >= 0.5 && cs.length > 1) out.push({ tone: 'note', text: metaClip(cs[0][0]) + ' takes ' + metaFmtPct(sh) + ' of spend. Anything you learn from this account is mostly learning about that campaign.' }); }
-  // Creative: hook and hold on ads with enough video delivery
+  // Creative: hook and hold on ads with enough video delivery, against the account's own median first and an outside reference second
   const byAd = {}; rows.forEach(r => { const a = byAd[r.adid] = byAd[r.adid] || metaAcc(); metaAdd(a, r, adMap[r.adid]); a.name = r.adname; });
   const ads = Object.values(byAd).map(a => Object.assign({ name: a.name }, metaFinish(a))).filter(a => a.hookRate != null && a.impressions >= 10000);
+  const med = arr => { const s = arr.filter(x => x != null).sort((p, q) => p - q); return s.length ? (s.length % 2 ? s[(s.length - 1) / 2] : (s[s.length / 2 - 1] + s[s.length / 2]) / 2) : null; };
   if (ads.length >= 2){
     const bh = ads.slice().sort((x, y) => y.hookRate - x.hookRate)[0], wh = ads.slice().sort((x, y) => x.holdRate - y.holdRate)[0];
     out.push({ tone: 'note', text: 'Creative: ' + metaClip(bh.name) + ' hooks best (' + metaFmtPct(bh.hookRate) + ' watch past 3 seconds).' + (wh && wh.holdRate != null && wh !== bh ? ' ' + metaClip(wh.name) + ' loses the most viewers after the hook (' + metaFmtPct(wh.holdRate) + ' watch to the end of the video).' : '') });
+    const mh = med(ads.map(a => a.hookRate)); if (mh != null) out.push({ tone: 'note', text: 'Your median hook rate across these ads is ' + metaFmtPct(mh) + ' and your median hold rate is ' + metaFmtPct(med(ads.map(a => a.holdRate))) + '. Judge each ad against those first.' });
+    const strongHookWeakHold = ads.filter(a => a.hookRate >= (mh || 0) && a.holdRate != null && a.holdRate < 0.25);
+    if (strongHookWeakHold.length) out.push({ tone: 'flag', text: 'Strong hook, weak hold: ' + strongHookWeakHold.slice(0, 2).map(a => metaClip(a.name) + ' (hold ' + metaFmtPct(a.holdRate) + ')').join('; ') + '. The opening earns the stop and the story loses people. Test a tighter middle or a shorter cut.' });
   } else if (cur.extras === false){
     out.push({ tone: 'note', text: 'Results, video and link-click fields are filling in as the history reloads from Meta. Check back after the next daily refresh.' });
   }
+  try {
+    const hb = benchGet('meta.hookRate'); const bandOf = benchHookBand(cur.hookRate);
+    if (bandOf) out.push({ tone: 'note', text: 'Outside reference: overall hook rate of ' + metaFmtPct(cur.hookRate) + ' is ' + bandOf.band + ' (about ' + metaFmtPct(hb.values.avg) + ' average and ' + metaFmtPct(hb.values.good) + ' or more strong, per ' + hb.sourceName + ', ' + hb.asOf + '). That is a vendor figure for sales video, not a Meta benchmark. Awareness video often runs well above it, so a high hook alone does not mean a good ad.' });
+    const cb = benchGet('meta.cpm.travel');
+    if (cur.cpm != null && cb) out.push({ tone: 'note', text: 'Outside reference: CPM for recreation and travel has a median near ' + metaFmtMoney(cb.values.median) + ' (' + cb.sourceName + '). Yours is ' + metaFmtMoney(cur.cpm) + ', ' + (cur.cpm < cb.values.median * 0.8 ? 'well below it, which fits video and awareness buying.' : cur.cpm > cb.values.median * 1.2 ? 'above it, so check audience size and overlap.' : 'in line with it.') + ' Compare within the same objective.' });
+  } catch (e) {}
+  // Read the numbers together: pairs that change what a single metric means
+  try {
+    const cpmChange = metaPct(cur.cpm, prv.cpm), cprChange = metaPct(cur.costPerResult, prv.costPerResult);
+    if (cprChange != null && cprChange > 0.15 && cpmChange != null){
+      out.push({ tone: 'flag', text: cpmChange > 0.1 ? 'Cost per result and CPM both rose, which points to auction cost pressure (more competition or a narrower audience).' : 'Cost per result rose while CPM stayed flat, which points to creative or audience fatigue rather than the auction. Look at hook and hold, and refresh the creative.' });
+    }
+    const hi30 = Object.values(adMap).filter(a => a.freq30 != null && a.freq30 >= 4 && a.status === 'active');
+    if (hi30.length && cur.cpm != null && cb0()) out.push({ tone: 'flag', text: 'Cheap but saturating: ' + hi30.slice(0, 2).map(a => metaClip(a.adname)).join('; ') + ' reached each person 4 or more times in 30 days. Low CPM with high frequency means efficiency is likely to fade.' });
+  } catch (e) {}
+  out.push({ tone: 'guide', text: 'How to judge this: look at three things together. Does it stop the scroll (hook rate), does it keep attention (hold rate and cost per ThruPlay), and does it move people toward the goal (cost per result and what happens after the click)? For awareness goals judge on cost per ThruPlay and reach, not clicks. Compare with your own median first and outside references second.' });
   // Ending soon
   const soon = []; const todayIso = pdToday(); Object.values(adMap).forEach(a => { if (a.endtime && a.status === 'active' && a.endtime >= todayIso && pdDaysBetween(todayIso, a.endtime) <= 14 && soon.indexOf(a.campaignname) < 0) soon.push(a.campaignname); });
   if (soon.length) out.push({ tone: 'flag', text: 'Ending within 14 days: ' + soon.slice(0, 3).map(metaClip).join('; ') + '. Confirm the renewal or the hand-off before delivery stops.' });
@@ -28156,6 +28299,7 @@ function metaCommentary(rows, prevRows, adMap, from, to, nDays){
   out.push({ tone: 'note', text: 'Reach and frequency here sum daily reach, so they overstate people reached. Use Reach, last 30 days (unique) on the ad view for true reach.' });
   return out;
 }
+function cb0(){ return true; }
 function metaClip(s){ s = String(s || ''); return s.length > 70 ? s.slice(0, 67) + '...' : s; }
 function metaAdMap(accountId){ const m = {}; try { db.prepare('SELECT * FROM account_meta_ads WHERE accountid = ?').all(accountId).forEach(a => { m[a.adid] = a; }); } catch (e) {} return m; }
 function metaReportRange(u){
@@ -28190,7 +28334,8 @@ function metaBuildReport(accountId, u){
   const fields = META_FIELD_CATALOG.filter(f => !f.levels || f.levels.includes(level));
   const series = (() => { const m = {}; rows.forEach(r => { const d = new Date(r.day + 'T00:00:00Z'); d.setUTCDate(d.getUTCDate() - ((d.getUTCDay() + 6) % 7)); const k = d.toISOString().slice(0, 10); const g = m[k] = m[k] || metaAcc(); metaAdd(g, r, adMap[r.adid]); });
     return Object.keys(m).sort().map(k => { const f = metaFinish(m[k]); return { week: k, spend: f.spend, impressions: f.impressions, results: f.results, costPerResult: f.costPerResult, cpm: f.cpm, hookRate: f.hookRate, holdRate: f.holdRate }; }); })();
-  return { level, from: R.from, to: R.to, days: R.nDays, prevFrom: pFrom, prevTo: pTo, fields, rows: out.slice(0, 2000), totals, prevTotals, series,
+  const bm = {}; try { ['meta.hookRate', 'meta.holdRate', 'meta.cpm.travel'].forEach(k => { const b = benchGet(k); if (b) bm[k] = { label: b.label, values: b.values, tier: b.tier, sourceName: b.sourceName, sourceUrl: b.sourceUrl, asOf: b.asOf, caveat: b.caveat, definition: b.definition }; }); } catch (e) {}
+  return { benchmarks: bm, level, from: R.from, to: R.to, days: R.nDays, prevFrom: pFrom, prevTo: pTo, fields, rows: out.slice(0, 2000), totals, prevTotals, series,
     commentary: metaCommentary(rows, prevRows, adMap, R.from, R.to, R.nDays), covered: { days: totals.days, extras: totals.extras } };
 }
 function metaBuildGeo(accountId, u){
@@ -38800,7 +38945,7 @@ async function handleRequestInner(req, res) {
         dbReachable, dbMs, ...(dbError ? { dbError } : {}),
         queues: { claude: aiQueues.anthropic.snapshot(), openai: aiQueues.openai.snapshot(), xai: aiQueues.xai.snapshot(), gemini: aiQueues.gemini.snapshot(), voice: voiceQueue.snapshot() },
         dbHost: (() => { try { return process.env.DATABASE_URL ? new URL(process.env.DATABASE_URL).hostname : null; } catch (e){ return 'unparseable DATABASE_URL'; } })(),
-        buildStamp: '2026-12-31-meta-reports-1', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
+        buildStamp: '2026-12-31-meta-reports-2', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
         interviewWeeklyCap: INTERVIEW_WEEKLY_CAP,
         xaiPrModel: (process.env.XAI_PR_MODEL || '').trim() || null,
         // 2026-09-27 — which vendor integrations this running instance has
@@ -39026,7 +39171,7 @@ async function handleRequestInner(req, res) {
           detail: 'Same demo-only gate — no live SEO/AEO/GEO or press-monitoring vendor is connected yet.'
         }
       ];
-      return sendJson(res, 200, { integrations, notBuilt, buildStamp: '2026-12-31-meta-reports-1' });
+      return sendJson(res, 200, { integrations, notBuilt, buildStamp: '2026-12-31-meta-reports-2' });
     }
 
     // GET /api/ops/docs-search?q=... — 2026-09-12, per direct instruction
@@ -44905,6 +45050,29 @@ Submit your response via the campaign_intake_turn tool.`;
       const accountId = decodeURIComponent(parts[2]);
       if (!requireAccount(req, res, accountId)) return;
       return sendJson(res, 200, metaBuildGeo(accountId, new URL(req.url, 'http://x')));
+    }
+    if (parts.length === 3 && parts[0] === 'api' && parts[1] === 'ops' && parts[2] === 'benchmarks' && req.method === 'GET'){
+      if (!adminTokenOk(req)) return sendJson(res, 401, { error: 'unauthorized' });
+      let rows = [], runs = []; try { rows = db.prepare('SELECT * FROM external_benchmarks ORDER BY key').all(); runs = db.prepare('SELECT * FROM external_benchmark_runs ORDER BY startedat DESC LIMIT 30').all(); } catch (e) {}
+      return sendJson(res, 200, { current: benchAll(), stored: rows, runs });
+    }
+    if (parts.length === 4 && parts[0] === 'api' && parts[1] === 'ops' && parts[2] === 'benchmarks' && parts[3] === 'refresh' && req.method === 'POST'){
+      if (!adminTokenOk(req)) return sendJson(res, 401, { error: 'unauthorized' });
+      const out = {}; for (const k of Object.keys(EXT_BENCH_SEED)){ if (EXT_BENCH_SEED[k].refresh) out[k] = await benchRefreshOne(k); }
+      return sendJson(res, 200, out);
+    }
+    if (parts.length === 5 && parts[0] === 'api' && parts[1] === 'ops' && parts[2] === 'benchmarks' && (parts[4] === 'approve' || parts[4] === 'reject') && req.method === 'POST'){
+      if (!adminTokenOk(req)) return sendJson(res, 401, { error: 'unauthorized' });
+      const key = decodeURIComponent(parts[3]); const pk = key + '#proposed';
+      const row = db.prepare('SELECT * FROM external_benchmarks WHERE key = ?').get(pk);
+      if (!row) return sendJson(res, 404, { error: 'nothing waiting for ' + key });
+      if (parts[4] === 'approve'){
+        db.prepare(`INSERT INTO external_benchmarks (key, valuejson, sourcename, sourceurl, asof, tier, status, note, prevjson, updatedat) VALUES (?,?,?,?,?,?,?,?,?,?)
+          ON CONFLICT(key) DO UPDATE SET valuejson=excluded.valuejson, sourcename=excluded.sourcename, sourceurl=excluded.sourceurl, asof=excluded.asof, tier=excluded.tier, status='approved', note=excluded.note, prevjson=excluded.prevjson, updatedat=excluded.updatedat`)
+          .run(key, row.valuejson, row.sourcename, row.sourceurl, row.asof, row.tier, 'approved', row.note, row.prevjson, new Date().toISOString());
+      }
+      db.prepare('DELETE FROM external_benchmarks WHERE key = ?').run(pk);
+      return sendJson(res, 200, { ok: true, key, action: parts[4] });
     }
     if (parts.length === 5 && parts[0] === 'api' && parts[1] === 'ops' && parts[2] === 'accounts' && parts[4] === 'meta-demo-seed' && req.method === 'POST'){
       if (!adminTokenOk(req)) return sendJson(res, 401, { error: 'unauthorized' });
@@ -60844,6 +61012,7 @@ if (require.main === module) {
   try { startMmmSchedule(); } catch (e){ console.error('[mmm-schedule] could not start:', e && e.message); }
   try { startGa4DailySchedule(); } catch (e){ console.error('[ga4-daily] could not start:', e && e.message); }
   try { startMetaDailySchedule(); } catch (e){ console.error('[meta-daily] could not start:', e && e.message); }
+  try { startBenchSchedule(); } catch (e){ console.error('[benchmarks] could not start:', e && e.message); }
   try { startCredentialReminders(); } catch (e){ console.error('[credentials] could not start:', e && e.message); }
   try { backfillClientStatus(); } catch (e){ console.error('[client-status] could not start:', e && e.message); }
   try { startGoogleAdsDailySchedule(); } catch (e){ console.error('[gads-daily] could not start:', e && e.message); }
