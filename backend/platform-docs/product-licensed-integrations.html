@@ -166,7 +166,7 @@ hr.rule{border:none;border-top:1px solid var(--line);margin:40px 0;}
       <div class="meta-row">
         <span><b>Owner</b> Todd Brown</span>
         <span><b>System</b> verilume.ai — <code>backend/server.js</code></span>
-        <span><b>Verified against</b> production code, 2026-09-12; Meta and Google connections added 2026-11-27 (tested against stubbed responses only)</span>
+        <span><b>Verified against</b> production code, 2026-09-12; Meta and Google connections added 2026-11-27 and Meta pulls widened 2026-12-17 (tested against stubbed responses only)</span>
         <span><b>Status</b> Live in production</span>
       </div>
     </header>
@@ -352,8 +352,7 @@ hr.rule{border:none;border-top:1px solid var(--line);margin:40px 0;}
         <div class="card-title">Meta and Google Ads (built 2026-11-27)</div>
         <p>Both connect in one click and feed daily tables (<code class="mono">account_meta_daily</code>, <code class="mono">account_gads_daily</code>). Each is pulled once a day after 5 am Eastern with a 25-month first pull. See the Google Ads and Meta sections below.</p>
       </div>
-        <p>Meta needs a Business app, Business Verification and App Review for ads_read (the slowest step, roughly one to two weeks). Google Ads needs a developer token and OAuth, plus client read access to the account or manager account. Neither is built; they feed the same daily table once approved.</p>
-      </div>
+
 
       <h3>Google Search Console</h3>
       <p>Organic search performance for the client's own website: the searches that show their site, clicks, impressions, average position, the pages that earn them, indexing problems, and Google's AI report. It feeds the Search Everywhere page. It is free to the client and needs no license.</p>
@@ -433,6 +432,11 @@ hr.rule{border:none;border-top:1px solid var(--line);margin:40px 0;}
       <code>GET /api/meta/oauth/callback</code>, <code>GET /api/accounts/:id/meta-adaccounts</code>,
       <code>POST|GET|DELETE /api/accounts/:id/meta-connection</code>, <code>GET /api/accounts/:id/meta-daily</code>.
       The earlier partner-sharing route with one Verilume system-user token (<code class="mono">META_SYSTEM_USER_TOKEN</code>) still works as a fallback.</p>
+      <div class="card">
+        <div class="card-title">What Verilume reads and does with Meta (updated 2026-12-17)</div>
+        <p>Beyond daily delivery, the pull now also reads extra fields (link clicks, 3-second plays, ThruPlays, leads, landing page views, website conversions), ad details and rankings, delivery by region, metro and age, ad sets and custom audiences, and ad text. Each part is fetched separately so the spend feed never fails because of it. The connection stays <b>read-only</b>: Verilume prepares and measures changes, a person makes them in Ads Manager. Writing to Meta needs a separate ads_management permission and App Review, which is not enabled and is a decision for Todd and the client. Reports, the optimization plan, benchmarks, and how the AI Brain learns are in the dedicated <a href="lib:product-meta">Meta Product doc</a>.</p>
+        <p class="cite">Build status: <span class="pill pill--warning">Built, not yet run against live Meta</span> new pulls tested on stubs only.</p>
+      </div>
 
       <h3>Snowflake (Secure Data Share)</h3>
       <p>The preferred pathway for any client who already runs a Fivetran
@@ -579,10 +583,8 @@ hr.rule{border:none;border-top:1px solid var(--line);margin:40px 0;}
         <p>Search Everywhere runs on files the client uploads by hand. There is no Search Console API connector, no stored credential and no weekly refresh yet. Needs: a Google Cloud project with the Search Console API enabled, a service account, and the client adding that account as a user on each property. Brand-name confirmations, group matches and priorities must survive a pull. Until then the page says "uploaded files" and shows the date each report runs through.</p>
       </div>
       <div class="card card--warning">
-        <div class="card-title">&#9888; Meta (Facebook/Instagram) — not found in code</div>
-        <p>No Meta-related environment variable, API call, or account field
-        exists anywhere in <code>server.js</code> today. Flagged here rather
-        than assumed, since it was named as an expected future integration.</p>
+        <div class="card-title">&#9888; Meta (Facebook/Instagram) — read-only; write access not built (updated 2026-12-17)</div>
+        <p>The read connection exists (see &sect; 04). What is not built is any write back to Meta: creating or changing ad sets, audiences or budgets needs the ads_management permission, its own App Review and a client decision. Until then Verilume proposes and measures, and a person applies each change in Ads Manager. See the <a href="lib:product-meta">Meta Product doc</a>.</p>
       </div>
     </section>
 
@@ -609,7 +611,7 @@ hr.rule{border:none;border-top:1px solid var(--line);margin:40px 0;}
           <thead><tr><th>Endpoint</th><th>Auth</th><th>Purpose</th></tr></thead>
           <tbody>
             <tr><td><code>GET /api/accounts/:id/voice/session</code></td><td>Portal session</td><td>Mints a short-lived voice token and a signed conversation URL (ElevenLabs <code>get-signed-url</code>). Returns <code>agentId</code> as a fallback only when the key is missing.</td></tr>
-            <tr><td><code>POST /api/accounts/:id/voice/ask</code></td><td><code>X-Voice-Token</code> (agent) or portal session (typed box)</td><td>The one gateway: builds an account context bundle (most-urgent campaigns by the Top 5 rule, campaigns by status, monthly KPI report, last 3 months of digital agency actuals, the current campaign's lines, product-docs hits) and returns <code>{ answer, cards, proposal, followUps }</code>. Logged to <code>account_data_access_log</code> as actor <code>voice_agent</code>.</td></tr>
+            <tr><td><code>POST /api/accounts/:id/voice/ask</code></td><td><code>X-Voice-Token</code> (agent) or portal session (typed box)</td><td>The one gateway: builds an account context bundle (most-urgent campaigns by the Top 5 rule, campaigns by status, monthly KPI report, last 3 months of digital agency actuals, the current campaign's lines, product-docs hits) and returns <code>{ answer, cards, proposal, followUps }</code>. Since 2026-12-17 it also carries the connected Meta numbers, benchmark and Meta learning blocks, and, only when the question is about them, the Test Registry (tests, lift, control, match market) and the Epsilon audience models. All read-only. Logged to <code>account_data_access_log</code> as actor <code>voice_agent</code>.</td></tr>
             <tr><td><code>POST /api/accounts/:id/campaign-intake</code></td><td><code>X-Voice-Token</code> or session</td><td>Unchanged; the intake mic's webhook tool.</td></tr>
           </tbody>
         </table>
@@ -620,6 +622,9 @@ hr.rule{border:none;border-top:1px solid var(--line);margin:40px 0;}
         <table>
           <thead><tr><th>Date</th><th>Trigger</th><th>Decision / change</th></tr></thead>
           <tbody>
+            <tr><td class="mono">2026-12-17</td><td>"The main Train the Brain page should be the only location to manage all of the connection details and reporting should all flow through the data visualizer."</td><td>Connections (Meta, GA4, Google Ads, warehouse) are managed in one place, Train the Brain &rsaquo; Connect a Data Source, which replaces the old Partner Integrations page; Meta gets Pull now and Reload full history there. The Meta and Google ads results pages are retired; their links open the Data Visualizer filtered to that platform, where each report downloads as CSV, Excel or Google Sheets. Agencies and vendors moved to Team &amp; Org Chart as External partners and vendors, where Admins control what an external partner can see. Not verified on the deployed site.</td></tr>
+            <tr><td class="mono">2026-12-17</td><td>"Has Eleven Labs been updated as we have been adding?" then "Yes" to adding tests and audience models.</td><td>Checked the shared gateway: Meta numbers, benchmarks and the Meta learning block already flowed to voice and Ask through the connected-media context, with no console change needed. Added two question-gated, read-only blocks: the Test Registry with the Truth Lab flow, and the Epsilon audience models per product. Meta approvals, dismissals and "applied" stay portal actions and are never executed by a voice token. Tested with a stub; not yet verified live in the ElevenLabs agent.</td></tr>
+            <tr><td class="mono">2026-12-17</td><td>"Meta should have a dedicated doc."</td><td>New Meta Product doc (reports, optimization plan, Relevance Read, closing the loop, voice). This doc keeps the connection and credentials; Meta read and write behavior lives there.</td></tr>
                                                 <tr><td class="mono">2026-11-27</td><td>Review of the Your connections chip: show connected state in place, remove the dead arrow icon, move partners and vendors to the top, and give View in Portal its own data page.</td><td>The Meta, Google Analytics 4 and Google Ads items in Train the Brain now show live status inline (account, last 30 days, last pull) instead of a sample. New "Connected ad data" page (Train the Brain, Your connections) shows KPI tiles, a daily spend chart, by-campaign and day-by-day tables for Meta ads and Google Ads with a 30 to 365 day range; View in Portal opens it, Connect opens the connection panel, and Google Analytics opens Website Traffic. The decorative play icon was removed from the connection cards. "Your agencies and vendors" moved to the top of Partner Integrations; platform names (Meta, Google Ads, The Trade Desk and similar) no longer appear in that list.</td></tr>
 <tr><td class="mono">2026-11-27</td><td>"Admin client should have an option via pop-up when accounts change", "Active accounts only", and "a renewal reminder for all tokens with an expiration" kept in Ops Console under an administrative section.</td><td>Only active Meta ad accounts are offered (Meta account_status 1). Changing the connected ad account opens a pop-up with Replace (delete the previous account's stored numbers), Keep, or Cancel; the server honors clearOld only when the account actually changes. Renewing the Meta login keeps the chosen ad account. Connecting or changing accounts is limited to Admin and Lead (and Verilume staff); other roles can view status. New Ops Console panel "Platform Credentials &amp; Renewals" (Health group) records Railway, Vercel, Meta, Google and other tokens with created and expiry dates, names and dates only, never token values. A daily check (after 8am Eastern) emails team members at 30, 14, 7, 3 and 1 days and on the day; CREDENTIAL_ALERT_EMAILS adds recipients. Client Meta logins (about 60 days) are listed in the same panel, and the client sees a Renew Meta login prompt in the last 14 days.</td></tr>
 <tr><td class="mono">2026-11-27</td><td>"Partner Integrations is a very important feature and shouldn't be hidden. It belongs in Train the Brain." Also: "It's also within Website Traffic."</td><td>Train the Brain now has its own "Your connections" chip (Meta, Google Analytics 4, Google Ads, other partners), each with its own connected status and a Connect button that opens the right panel. The old buried item under Your numbers was removed. Meta and Google Ads daily numbers now reach Ask, the voice assistant, the Brain Dump context and the AI Brain campaign replies (connected ad platform actuals block), and appear in the integrated daily performance data. The Website Traffic page now says how to connect Google Analytics in client wording and shows a Paid media card with Meta and Google Ads totals. Facebook Login for Business: sign-in uses configuration 920867021017086 (ads_read, user access token); META_LOGIN_CONFIG_ID overrides it.</td></tr>
@@ -668,7 +673,7 @@ hr.rule{border:none;border-top:1px solid var(--line);margin:40px 0;}
     </section>
 
     <div class="foot">
-      Verilume — Internal Product Documentation. Meta, Google Analytics 4 and Google Ads sections updated 2026-11-27. Re-verified 2026-09-12 —
+      Verilume — Internal Product Documentation. Meta, Google Analytics 4 and Google Ads sections updated 2026-11-27; Meta read-only scope, pulls and voice context updated 2026-12-17. Re-verified 2026-09-12 —
       <code>INTERVIEW_VENDOR_REGISTRY</code> model strings (gpt-4o,
       gemini-3.6-flash, grok-4.6, sonar-pro) and the 7-vendor
       <code>GET /api/ops/integration-status</code> list unchanged since the prior
