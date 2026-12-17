@@ -20289,6 +20289,7 @@ const FD_REGISTRY = [
   { key: 'meta-performance', mount: 'meta-performance', functions: ['Performance Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], title: 'Meta performance by campaign, ad set and ad', tab: 'dataScientist', tabLabel: 'Meta', subjects: ['campaign','channel'], needs: ['list', 'compare', 'number'], words: ['meta performance','meta campaigns','facebook performance','instagram performance','meta ads report','cost per result','meta ad sets'] },
   { key: 'meta-trend', mount: 'meta-trend', functions: ['Performance Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], title: 'Meta trend and commentary', tab: 'dataScientist', tabLabel: 'Meta', subjects: ['channel'], needs: ['trend', 'compare', 'number'], words: ['meta trend','meta spend trend','facebook trend','paid social trend','meta commentary'] },
   { key: 'meta-creative', mount: 'meta-creative', functions: ['Creative','Performance Marketing'], roles: ['Analyst','Marketer'], title: 'Meta creative: hook and hold', tab: 'dataScientist', tabLabel: 'Meta', subjects: ['campaign'], needs: ['list', 'compare'], words: ['hook rate','hold rate','meta creative','video thruplay','creative fatigue','quality ranking'] },
+  { key: 'meta-optimize', mount: 'meta-optimize', functions: ['Performance Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], title: 'Meta optimization plan', tab: 'dataScientist', tabLabel: 'Meta', subjects: ['campaign','channel'], needs: ['list', 'compare'], words: ['meta optimization','optimize meta','facebook setup','meta recommendations','meta test','improve meta','meta audiences'] },
   { key: 'meta-geo', mount: 'meta-geo', functions: ['Performance Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], title: 'Meta by state and metro', tab: 'dataScientist', tabLabel: 'Meta', subjects: ['channel'], needs: ['list', 'compare'], words: ['meta geo','meta by state','meta by metro','meta dma','facebook by market','geo performance'] },
   { key: 'test-results', mount: 'test-results', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], title: 'Test results', tab: 'dataScientist', tabLabel: 'Tests', subjects: ['campaign'], needs: ['list', 'compare'], words: ['test results','ab test','a/b test','test lift','test winner','experiment','truth lab test'] },
   { key: 'test-learning-log', mount: 'test-learning-log', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], title: 'Test learning log', tab: 'dataScientist', tabLabel: 'Tests', subjects: ['campaign'], needs: ['list', 'compare'], words: ['learning log','test lessons','testing habits','what we learned','test process'] },
@@ -27979,12 +27980,22 @@ function benchFitFor(accountId, key){
   let aov = null, days = null, industry = '';
   try { const s = getOnboardingSurvey(accountId).core || {}; aov = Number(s.averageOrderValue) > 0 ? Number(s.averageOrderValue) : null; days = Number(s.avgTimeToTransaction) > 0 ? Number(s.avgTimeToTransaction) : null; } catch (e) {}
   try { const a = db.prepare('SELECT industry FROM accounts WHERE accountId = ?').get(accountId); industry = String((a && a.industry) || ''); } catch (e) {}
+  // The account's own transaction upload is the better source: average order value is revenue divided by transactions.
+  let aovFrom = aov != null ? 'your How you sell answer' : null, daysFrom = days != null ? 'your How you sell answer' : null;
+  if (aov == null){
+    try { const r = db.prepare('SELECT SUM(revenue) AS rv, SUM(transactions) AS tx FROM account_transactions_monthly WHERE accountId = ?').get(accountId);
+      if (r && Number(r.tx) > 0 && Number(r.rv) > 0){ aov = Number(r.rv) / Number(r.tx); aovFrom = 'your transaction upload'; } } catch (e) {}
+  }
+  if (days == null){
+    try { const w = db.prepare('SELECT transactionWindowDays AS d FROM campaigns WHERE accountId = ? AND transactionWindowDays IS NOT NULL AND transactionWindowDays > 0').all(accountId).map(x => Number(x.d)).sort((x, y) => x - y);
+      if (w.length){ days = w.length % 2 ? w[(w.length - 1) / 2] : (w[w.length / 2 - 1] + w[w.length / 2]) / 2; daysFrom = 'the estimated transaction window on ' + w.length + ' campaign' + (w.length === 1 ? '' : 's'); } } catch (e) {}
+  }
   const lvl = { low: 0, mid: 1, high: 2 }; let score = null; const note = (v) => { score = score == null ? v : Math.max(score, v); };
-  if (aov != null){ const tier = aov >= 2500 ? 'high' : aov >= 500 ? 'mid' : 'low'; note(lvl[tier]); out.reasons.push('average order value $' + Math.round(aov).toLocaleString('en-US') + (tier === 'high' ? ' (high ticket)' : tier === 'mid' ? ' (mid ticket)' : ' (low ticket)')); }
+  if (aov != null){ const tier = aov >= 2500 ? 'high' : aov >= 500 ? 'mid' : 'low'; note(lvl[tier]); out.reasons.push('average order value $' + Math.round(aov).toLocaleString('en-US') + ' from ' + aovFrom + (tier === 'high' ? ' (high ticket)' : tier === 'mid' ? ' (mid ticket)' : ' (low ticket)')); }
   else if (/luxury|cruise|yacht|real estate|jewel|wealth|private bank|aviation|boat|auto|vehicle|dealer|solar|remodel|elective/i.test(industry)){ note(2); out.reasons.push('industry label "' + industry + '" suggests a high-ticket, long-consideration purchase'); out.missing.push('average order value'); }
   else out.missing.push('average order value');
-  if (days != null){ const tier = days > 45 ? 'high' : days >= 15 ? 'mid' : 'low'; note(lvl[tier]); out.reasons.push('about ' + Math.round(days) + ' days from first exposure to purchase' + (tier === 'high' ? ' (long consideration)' : tier === 'mid' ? ' (moderate consideration)' : ' (short consideration)')); }
-  else out.missing.push('time from first exposure to purchase');
+  if (days != null){ const tier = days > 45 ? 'high' : days >= 15 ? 'mid' : 'low'; note(lvl[tier]); out.reasons.push('about ' + Math.round(days) + ' days from first exposure to purchase, from ' + daysFrom + (tier === 'high' ? ' (long consideration)' : tier === 'mid' ? ' (moderate consideration)' : ' (short consideration)')); }
+  else out.missing.push('time from first exposure to purchase (set an estimated transaction window on a campaign, or answer it under How you sell)');
   if (b.cat === 'travel'){
     out.categoryMatch = /travel|cruise|hotel|resort|hospitality|airline|tour|vacation|leisure/i.test(industry);
     out.reasons.push(out.categoryMatch ? 'category matches (travel and leisure)' : 'this reference is for travel and leisure; the account is ' + (industry || 'not classified'));
@@ -27999,7 +28010,7 @@ function benchFitLine(fit){
   if (!fit) return '';
   const word = { close: 'Close', partial: 'Partial', weak: 'Weak', unknown: 'Not rated' }[fit.rating];
   let s = 'Fit for your account: ' + word + (fit.reasons.length ? ' (' + fit.reasons.join('; ') + ')' : '') + '.';
-  if (fit.missing.length) s += ' Add ' + fit.missing.join(' and ') + ' under How you sell for a firmer rating.';
+  if (fit.missing.length) s += ' Add ' + fit.missing.join(' and ') + ' for a firmer rating.';
   return s;
 }
 function benchAll(){ return Object.keys(EXT_BENCH_SEED).map(benchGet).filter(Boolean); }
@@ -28203,7 +28214,7 @@ async function metaPullGeo(conn, token, months, toDay){
   for (const mo of months){
     const since = mo + '-01', until = metaMonthEnd(mo) < toDay ? metaMonthEnd(mo) : toDay;
     if (since > until) continue;
-    for (const bd of ['region', 'dma']){
+    for (const bd of ['region', 'dma', 'age']){
       const rows = await metaPaged('act_' + conn.adaccountid + '/insights', { level: 'campaign', breakdowns: bd, limit: '500',
         fields: 'campaign_id,campaign_name,impressions,reach,spend,inline_link_clicks,actions,video_thruplay_watched_actions', time_range: JSON.stringify({ since, until }) }, token, 200);
       rows.forEach(r => {
@@ -28439,6 +28450,7 @@ async function metaPullAccount(accountId, forceBackfill){
       db.prepare('UPDATE account_meta_connections SET extrasdoneat = ? WHERE accountid = ?').run(new Date().toISOString(), accountId);
     } catch (e){ extraNote += ' | extra fields: ' + String(e.message).slice(0, 120); }
     try { await metaPullAdDetails(conn, token); } catch (e){ extraNote += ' | ad details: ' + String(e.message).slice(0, 120); }
+    try { await metaPullSetup(conn, token); } catch (e){ extraNote += ' | setup: ' + String(e.message).slice(0, 120); }
     try {
       const geoBack = !conn.geodoneat; const gFrom = pdAddDays(today, geoBack ? -400 : -45);
       await metaPullGeo(conn, token, metaMonthsBetween(gFrom, toDay), toDay);
@@ -28561,6 +28573,257 @@ function reviewLoginAllowed(member){
   } catch (e) { return false; }
 }
 function metaClearDemoRows(accountId){ try { db.prepare("DELETE FROM account_meta_daily WHERE accountid = ? AND adid LIKE 'DEMO-%'").run(accountId); } catch (e) {} }
+// ===== Meta optimization plan (2026-12-31): reads the Facebook setup, the Epsilon model, lead quality and markets, then prepares changes a person approves in one step =====
+createTableIfNeeded(`
+  CREATE TABLE IF NOT EXISTS account_meta_adsets (
+    accountid TEXT NOT NULL, adsetid TEXT NOT NULL, adsetname TEXT, campaignid TEXT, campaignname TEXT, status TEXT, optgoal TEXT, billingevent TEXT, bidstrategy TEXT,
+    dailybudget REAL, lifetimebudget REAL, destination TEXT, learning TEXT, agemin INTEGER, agemax INTEGER, genders TEXT, geojson TEXT, audjson TEXT, advantage TEXT, placements TEXT, updatedat TEXT,
+    PRIMARY KEY (accountid, adsetid)
+  )`);
+createTableIfNeeded(`
+  CREATE TABLE IF NOT EXISTS account_meta_audiences (
+    accountid TEXT NOT NULL, audid TEXT NOT NULL, name TEXT, subtype TEXT, sizelow REAL, sizehigh REAL, status TEXT, updatedat TEXT,
+    PRIMARY KEY (accountid, audid)
+  )`);
+createTableIfNeeded(`
+  CREATE TABLE IF NOT EXISTS meta_action_state (
+    accountid TEXT NOT NULL, key TEXT NOT NULL, status TEXT, note TEXT, decidedby TEXT, decidedat TEXT, appliedat TEXT, baselinejson TEXT, testid TEXT,
+    PRIMARY KEY (accountid, key)
+  )`);
+
+function metaTargetingSummary(t){
+  t = t || {}; const g = t.geo_locations || {}, x = t.excluded_geo_locations || {};
+  const names = a => (Array.isArray(a) ? a : []).map(v => v && (v.name || v.key || (typeof v === 'string' ? v : ''))).filter(Boolean).slice(0, 60);
+  const interests = []; (Array.isArray(t.flexible_spec) ? t.flexible_spec : []).forEach(f => Object.keys(f || {}).forEach(k => (Array.isArray(f[k]) ? f[k] : []).forEach(v => { if (v && v.name) interests.push(v.name); })));
+  const adv = t.targeting_automation && t.targeting_automation.advantage_audience;
+  const plat = [].concat(t.publisher_platforms || []).join(', '); const pos = [].concat(t.facebook_positions || [], t.instagram_positions || []).join(', ');
+  return {
+    agemin: t.age_min != null ? Number(t.age_min) : null, agemax: t.age_max != null ? Number(t.age_max) : null, genders: JSON.stringify(t.genders || []),
+    geo: { countries: (g.countries || []).slice(0, 30), regions: names(g.regions), cities: names(g.cities), zips: (g.zips || []).length, custom: (g.custom_locations || []).length, excluded: names(x.regions).concat(x.countries || []) },
+    aud: { include: names(t.custom_audiences), exclude: names(t.excluded_custom_audiences), interests: interests.slice(0, 40) },
+    advantage: adv == null ? null : String(adv), placements: plat ? plat + (pos ? ' | ' + pos : '') : 'automatic placements'
+  };
+}
+async function metaPullSetup(conn, token){
+  const accountId = conn.accountid, id = conn.adaccountid; const stamp = new Date().toISOString(); let n = 0;
+  const sets = await metaPaged('act_' + id + '/adsets', { limit: '100', fields: 'id,name,campaign_id,campaign{name},effective_status,optimization_goal,billing_event,bid_strategy,daily_budget,lifetime_budget,destination_type,learning_stage_info,targeting' }, token, 20);
+  const cols = 'accountid, adsetid, adsetname, campaignid, campaignname, status, optgoal, billingevent, bidstrategy, dailybudget, lifetimebudget, destination, learning, agemin, agemax, genders, geojson, audjson, advantage, placements, updatedat';
+  const colList = cols.split(', ');
+  const up = db.prepare(`INSERT INTO account_meta_adsets (${cols}) VALUES (${colList.map(() => '?').join(',')}) ON CONFLICT(accountid, adsetid) DO UPDATE SET ${colList.slice(2).map(c => c + '=excluded.' + c).join(', ')}`);
+  const money = v => (v === undefined || v === null || v === '') ? null : Number(v) / 100;
+  sets.forEach(s => {
+    if (!s.id) return; const ts = metaTargetingSummary(s.targeting); const li = s.learning_stage_info || {};
+    up.run(accountId, s.id, s.name || null, s.campaign_id || '', (s.campaign && s.campaign.name) || null, String(s.effective_status || '').toLowerCase(), s.optimization_goal || null, s.billing_event || null, s.bid_strategy || null,
+      money(s.daily_budget), money(s.lifetime_budget), s.destination_type || null, li.status || null, ts.agemin, ts.agemax, ts.genders, JSON.stringify(ts.geo), JSON.stringify(ts.aud), ts.advantage, ts.placements, stamp);
+    n++;
+  });
+  try {
+    const auds = await metaPaged('act_' + id + '/customaudiences', { limit: '100', fields: 'id,name,subtype,approximate_count_lower_bound,approximate_count_upper_bound,operation_status' }, token, 10);
+    const ua = db.prepare(`INSERT INTO account_meta_audiences (accountid, audid, name, subtype, sizelow, sizehigh, status, updatedat) VALUES (?,?,?,?,?,?,?,?)
+      ON CONFLICT(accountid, audid) DO UPDATE SET name=excluded.name, subtype=excluded.subtype, sizelow=excluded.sizelow, sizehigh=excluded.sizehigh, status=excluded.status, updatedat=excluded.updatedat`);
+    auds.forEach(a => { if (a.id) ua.run(accountId, a.id, a.name || null, a.subtype || null, a.approximate_count_lower_bound != null ? Number(a.approximate_count_lower_bound) : null, a.approximate_count_upper_bound != null ? Number(a.approximate_count_upper_bound) : null, (a.operation_status && a.operation_status.description) || null, stamp); });
+  } catch (e){ console.warn('[meta] audiences list skipped:', String(e.message).slice(0, 120)); }
+  return n;
+}
+
+const META_DIVISIONS = {
+  'Pacific': ['California', 'Oregon', 'Washington', 'Alaska', 'Hawaii'],
+  'Mountain': ['Arizona', 'Colorado', 'Idaho', 'Montana', 'Nevada', 'New Mexico', 'Utah', 'Wyoming'],
+  'NW Central': ['Iowa', 'Kansas', 'Minnesota', 'Missouri', 'Nebraska', 'North Dakota', 'South Dakota'],
+  'NE Central': ['Illinois', 'Indiana', 'Michigan', 'Ohio', 'Wisconsin'],
+  'SW Central': ['Arkansas', 'Louisiana', 'Oklahoma', 'Texas'],
+  'SE Central': ['Alabama', 'Kentucky', 'Mississippi', 'Tennessee'],
+  'S Atlantic': ['Delaware', 'District of Columbia', 'Florida', 'Georgia', 'Maryland', 'North Carolina', 'South Carolina', 'Virginia', 'West Virginia'],
+  'Middle Atlantic': ['New Jersey', 'New York', 'Pennsylvania'],
+  'New England': ['Connecticut', 'Maine', 'Massachusetts', 'New Hampshire', 'Rhode Island', 'Vermont']
+};
+function metaDivisionOf(region){
+  const r = String(region || '').toLowerCase();
+  for (const d of Object.keys(META_DIVISIONS)){ if (META_DIVISIONS[d].some(s => r === s.toLowerCase() || r.indexOf(s.toLowerCase()) >= 0)) return d; }
+  return null;
+}
+function metaAovFor(accountId){
+  try { const r = db.prepare('SELECT SUM(revenue) AS rv, SUM(transactions) AS tx FROM account_transactions_monthly WHERE accountId = ?').get(accountId); if (r && Number(r.tx) > 0 && Number(r.rv) > 0) return Number(r.rv) / Number(r.tx); } catch (e){}
+  return null;
+}
+function metaLeadQuality(accountId){
+  let rows = []; try { rows = db.prepare('SELECT * FROM account_lead_counts WHERE accountId = ?').all(accountId); } catch (e){}
+  const t = pdToday(); const cur = Number(t.slice(0, 4)) * 12 + Number(t.slice(5, 7)); const MATURE = 3; // bookings arrive about 60 days after the lead
+  const isMeta = s => /meta|facebook|instagram/i.test(String(s || ''));
+  const meta = { leads: 0, bookings: 0, dayWeight: 0, months: [] }, groups = {};
+  rows.forEach(r => {
+    const y = Number(aliasVal(r, 'year')), m = Number(aliasVal(r, 'month')); if (!y || !m) return; if (y * 12 + m > cur - MATURE) return;
+    const c = Number(aliasVal(r, 'count')) || 0, b = Number(aliasVal(r, 'bookings')) || 0, d = Number(aliasVal(r, 'avgDaysToConvert')) || 0, src = aliasVal(r, 'source');
+    if (isMeta(src)){ if (y * 12 + m >= cur - 12) { meta.leads += c; meta.bookings += b; meta.dayWeight += d * b; meta.months.push(y + '-' + String(m).padStart(2, '0')); } return; }
+    const k = [aliasVal(r, 'leadType'), aliasVal(r, 'formName')].filter(Boolean).join(' / ') || String(src || 'other');
+    if (y * 12 + m < cur - 12) return; const g = groups[k] = groups[k] || { name: k, leads: 0, bookings: 0, dayWeight: 0 }; g.leads += c; g.bookings += b; g.dayWeight += d * b;
+  });
+  const others = Object.keys(groups).map(k => groups[k]).filter(g => g.leads >= 150 && g.bookings > 0).map(g => ({ name: g.name, leads: g.leads, bookings: g.bookings, rate: g.bookings / g.leads, days: g.bookings ? Math.round(g.dayWeight / g.bookings) : null })).sort((a, b) => b.rate - a.rate);
+  // recent weekly Meta lead volume (all months, including the newest, because volume does not need to mature)
+  let recent = 0, recentMonths = 0; rows.forEach(r => { const y = Number(aliasVal(r, 'year')), m = Number(aliasVal(r, 'month')); if (isMeta(aliasVal(r, 'source')) && y * 12 + m >= cur - 3 && y * 12 + m <= cur){ recent += Number(aliasVal(r, 'count')) || 0; recentMonths++; } });
+  return { meta: { leads: meta.leads, bookings: meta.bookings, rate: meta.leads ? meta.bookings / meta.leads : null, days: meta.bookings ? Math.round(meta.dayWeight / meta.bookings) : null, months: meta.months.sort() },
+    others: others.slice(0, 4), best: others[0] || null, weeklyLeads: recentMonths ? Math.round(recent / (recentMonths * 4.35)) : null };
+}
+function metaEpsilonFor(accountId){
+  let prods = []; try { prods = listAccountProducts(accountId); } catch (e){}
+  const has = p => p.audienceModel && p.audienceModel.status === 'approved';
+  const withM = prods.filter(has), without = prods.filter(p => !has(p)).map(p => p.title);
+  const m = withM[0]; if (!m) return { has: false, without };
+  const am = m.audienceModel; const sec = k => ((am.sections || []).find(s => s.key === k) || {}).items || [];
+  const top = (k, n) => sec(k).filter(i => i.indexModel != null).slice().sort((a, b) => b.indexModel - a.indexModel).slice(0, n);
+  return { has: true, product: m.title, focus: (m.focus || []).map(f => f.name), modelName: (am.meta && am.meta.modelName) || '', vendor: (am.meta && am.meta.vendor) || 'Epsilon', file: am.fileName || '', reportDate: (am.meta && am.meta.reportDate) || '',
+    age: sec('age'), ageTop: top('age', 3), incomeTop: top('income', 3), netWorthTop: top('netWorth', 2), region: sec('region'), nicheTop: top('niches', 3), brandTop: top('brandCategories', 4), purchaseTop: top('purchaseCategories', 3), channel: sec('channel'), without };
+}
+function metaSpendByMonth(accountId, monthKeys){
+  const out = {}; if (!monthKeys.length) return 0;
+  try { const rows = db.prepare('SELECT day, spend FROM account_meta_daily WHERE accountid = ?').all(accountId); let s = 0; rows.forEach(r => { if (monthKeys.indexOf(String(r.day).slice(0, 7)) >= 0) s += Number(r.spend) || 0; }); return s; } catch (e){ return 0; }
+}
+function metaGeoSpend(accountId, geotype, fromMonth){
+  try { const rows = db.prepare('SELECT geo, month, spend, impressions FROM account_meta_geo_month WHERE accountid = ? AND geotype = ?').all(accountId, geotype); const out = {}; rows.forEach(r => { if (String(r.month) >= fromMonth){ const o = out[r.geo] = out[r.geo] || { spend: 0, impressions: 0 }; o.spend += Number(r.spend) || 0; o.impressions += Number(r.impressions) || 0; } }); return out; } catch (e){ return {}; }
+}
+const metaPctS = (v, d) => v == null ? 'n/a' : (v * 100).toFixed(d == null ? 1 : d) + '%';
+const metaMoneyS = v => v == null ? 'n/a' : '$' + Math.round(v).toLocaleString('en-US');
+
+function metaOptimizePlan(accountId){
+  const today = pdToday(); const to = pdAddDays(today, -1), from90 = pdAddDays(to, -89);
+  const daily = (() => { try { return db.prepare('SELECT * FROM account_meta_daily WHERE accountid = ? AND day >= ? AND day <= ?').all(accountId, from90, to); } catch (e){ return []; } })();
+  const adsets = (() => { try { return db.prepare('SELECT * FROM account_meta_adsets WHERE accountid = ?').all(accountId); } catch (e){ return []; } })();
+  const auds = (() => { try { return db.prepare('SELECT * FROM account_meta_audiences WHERE accountid = ?').all(accountId); } catch (e){ return []; } })();
+  const adMap = metaAdMap(accountId); const adCount = Object.keys(adMap).length;
+  const state = {}; try { db.prepare('SELECT * FROM meta_action_state WHERE accountid = ?').all(accountId).forEach(r => { state[r.key] = r; }); } catch (e){}
+  const aov = metaAovFor(accountId), lq = metaLeadQuality(accountId), ep = metaEpsilonFor(accountId);
+  const evidence = [], gaps = [], items = [];
+  const E = (label, value, tag, source) => evidence.push({ label, value, tag, source });
+
+  // 1. What the account runs today, from the daily feed (always available once Meta is connected)
+  const bySet = {}; let total = 0;
+  daily.forEach(r => { const k = r.adsetid || r.adsetname || ''; const g = bySet[k] = bySet[k] || { name: r.adsetname || r.campaignname || '(unnamed)', campaign: r.campaignname || '', spend: 0, impressions: 0, last: '' }; const s = Number(r.spend) || 0; g.spend += s; g.impressions += Number(r.impressions) || 0; total += s; if (r.day > g.last) g.last = r.day; });
+  const setList = Object.keys(bySet).map(k => bySet[k]).sort((a, b) => b.spend - a.spend);
+  const top = setList[0] || null; const topShare = top && total ? top.spend / total : null;
+  const live = {}; adsets.forEach(a => { live[a.adsetname] = a; });
+  const setup = setList.slice(0, 8).map(s => { const a = live[s.name] || null; let geo = null, aud = null; try { geo = a && a.geojson ? JSON.parse(a.geojson) : null; aud = a && a.audjson ? JSON.parse(a.audjson) : null; } catch (e){}
+    return { name: s.name, campaign: s.campaign, spend: Math.round(s.spend), share: total ? s.spend / total : null, lastDay: s.last,
+      goalFromName: /lead[-_ ]?gen/i.test(s.name) ? 'Lead generation' : /traffic/i.test(s.name) ? 'Traffic' : /awareness/i.test(s.name) ? 'Awareness' : '',
+      audienceFromName: /broad/i.test(s.name) ? 'Broad' : /retarget/i.test(s.name) ? 'Retargeting' : '',
+      pulled: a ? { status: a.status, optimizationGoal: a.optgoal, bidStrategy: a.bidstrategy, dailyBudget: a.dailybudget, learning: a.learning, ageMin: a.agemin, ageMax: a.agemax, advantage: a.advantage, placements: a.placements, geo, audiences: aud } : null }; });
+  const setupPulled = adsets.length > 0;
+  if (!daily.length) gaps.push('No Meta delivery on file for the last 90 days.');
+  if (daily.length) E('Meta spend, last 90 days', metaMoneyS(total) + ' across ' + setList.length + ' ad set' + (setList.length === 1 ? '' : 's') + (top ? '; the largest, "' + top.name + '", is ' + metaPctS(topShare, 0) + ' of it' : ''), 'history', 'Meta daily delivery');
+  if (!setupPulled) gaps.push('Targeting, age range, locations, audiences and learning status are read from Meta on the next scheduled pull (this release adds them). Until then, ad set goal and audience type are taken from the ad set names.');
+
+  // 2. Lead quality: what leads become
+  const bookMonths = lq.meta.months; const spendMature = metaSpendByMonth(accountId, bookMonths);
+  const cpl = lq.meta.leads ? spendMature / lq.meta.leads : null, cpb = lq.meta.bookings ? spendMature / lq.meta.bookings : null;
+  if (lq.meta.leads){
+    E('Meta leads that became bookings (months old enough to count)', metaPctS(lq.meta.rate, 2) + ' (' + lq.meta.bookings + ' of ' + lq.meta.leads.toLocaleString('en-US') + ' leads' + (lq.meta.days ? ', about ' + lq.meta.days + ' days to book' : '') + ')', 'history', 'Leads by source upload');
+    if (cpb != null) E('Meta cost per booking on those leads', metaMoneyS(cpb) + (cpl != null ? ' (cost per lead ' + '$' + cpl.toFixed(2) + ')' : '') + (aov ? '; average order value ' + metaMoneyS(aov) + ' from your transaction upload' : ''), 'history', 'Meta spend, leads by source, transactions');
+  } else gaps.push('No Meta rows in the leads-by-source upload for months old enough to count.');
+  if (lq.best) E('Best other lead source', lq.best.name + ': ' + metaPctS(lq.best.rate, 1) + ' became bookings (' + lq.best.bookings + ' of ' + lq.best.leads.toLocaleString('en-US') + ')' + (lq.best.days ? ', about ' + lq.best.days + ' days' : ''), 'history', 'Leads by source upload');
+
+  // 3. Epsilon model
+  if (ep.has){
+    const ageTxt = ep.ageTop.map(i => i.label + ' (index ' + i.indexModel + ')').join(', ');
+    E(ep.vendor + ' ' + ep.modelName + ' model, ' + ep.product, 'Strongest ages: ' + ageTxt + '. Top income bands: ' + (ep.incomeTop.map(i => i.label + ' (index ' + i.indexModel + ')').join(', ')) + '. Net worth: ' + (ep.netWorthTop.map(i => i.label + ' (index ' + i.indexModel + ')').join(', ')) + '. Top niches: ' + ep.nicheTop.map(i => i.label + ' (index ' + i.indexModel + ')').join(', ') + '. Brand categories: ' + ep.brandTop.map(i => i.label + ' (index ' + i.indexModel + ')').join(', ') + '.', 'model', (ep.file || 'Epsilon report') + ', read from charts (approximate)');
+    const ch = ep.channel.map(i => i.label + ' ' + i.indexModel).join(', '); if (ch) E('Epsilon channel preference index (100 is average)', ch + '. Below 100 means the modeled audience buys less than average through that channel; a caution for lead forms, not proof.', 'model', 'Epsilon model');
+    if (ep.without.length) gaps.push('No audience model on file for ' + ep.without.join(', ') + '; the plan below speaks only for ' + ep.product + ' (' + (ep.focus.join(', ') || 'its destinations') + ').');
+  } else gaps.push('No approved audience model on file. Upload one under Products to ground audience changes.');
+
+  // 4. Markets
+  let markets = [];
+  try { const up = db.prepare('SELECT * FROM market_customer_uploads WHERE accountId = ? ORDER BY createdAt DESC LIMIT 1').get(accountId); if (up){ const ov = geoOverviewPayload(accountId, up); markets = (ov.topMarkets || []).slice(0, 8).map(m => ({ name: m.dmaName, customers: m.customers, index: m.populationIndex, tier: m.tier })); } } catch (e){}
+  if (markets.length) E('Strongest markets in your customer file', markets.slice(0, 5).map(m => m.name + (m.index != null ? ' (index ' + m.index + ')' : '')).join(', '), 'history', 'Match market customer upload');
+  else gaps.push('No customer-by-market upload on file, so market changes cannot name specific markets.');
+
+  // 5. Delivery by age and by region (from the monthly breakdown pulls)
+  const m6 = pdAddDays(to, -183).slice(0, 7);
+  const ageSp = metaGeoSpend(accountId, 'age', m6); const ageTotal = Object.keys(ageSp).reduce((s, k) => s + ageSp[k].spend, 0);
+  let under55 = null; if (ageTotal > 0){ let u = 0; Object.keys(ageSp).forEach(k => { const lo = parseInt(k, 10); if (!isNaN(lo) && lo < 55) u += ageSp[k].spend; }); under55 = u / ageTotal; E('Meta spend that reached people under 55 (last 6 months)', metaPctS(under55, 0), 'history', 'Meta delivery by age'); }
+  else gaps.push('Delivery by age is added to the Meta pull in this release; it fills in on the next pull.');
+  const regSp = metaGeoSpend(accountId, 'region', m6); const divSp = {}; let regTotal = 0;
+  Object.keys(regSp).forEach(k => { const d = metaDivisionOf(k); if (d){ divSp[d] = (divSp[d] || 0) + regSp[k].spend; regTotal += regSp[k].spend; } });
+  const divRows = []; if (ep.has && regTotal > 0){ ep.region.forEach(r => { const sp = (divSp[r.label] || 0) / regTotal; const mp = r.model != null ? r.model / 100 : null; divRows.push({ region: r.label, spendShare: sp, modelShare: mp, modelIndex: r.indexModel, deliveryIndex: mp ? Math.round(sp / mp * 100) : null }); }); }
+
+  // ---------- items ----------
+  const pctB = lq.best ? lq.best.rate : null;
+  if (lq.meta.rate != null && pctB != null && lq.meta.rate < pctB / 3){
+    const need = lq.weeklyLeads ? Math.min(100, Math.ceil(50 / lq.weeklyLeads * 100)) : null;
+    items.push({ key: 'quality-event', kind: 'setup', title: 'Optimize for qualified leads, not all leads',
+      why: 'Meta leads become bookings at ' + metaPctS(lq.meta.rate, 2) + ', against ' + metaPctS(pctB, 1) + ' for ' + lq.best.name + '. The ad set is rewarded for cheap form fills, so it finds people who fill forms. ' + (cpb != null ? 'Cost per booking on Meta is about ' + metaMoneyS(cpb) + (aov ? ' against an average order of ' + metaMoneyS(aov) : '') + '.' : ''),
+      steps: ['In the lead form, use a higher-intent form and add two questions: when they would sail and what they expect to spend.', 'Send a qualified lead back to Meta when a lead reaches an agent, requests a quote or books a call (this needs a feed from your lead system; Verilume can list the leads to match).', 'Switch the main ad set from optimizing for leads to optimizing for that qualified lead once it reaches about 50 a week' + (need != null ? '. At about ' + lq.weeklyLeads + ' leads a week, that means at least ' + need + '% of leads must qualify; if fewer will, define qualified more broadly.' : '.'), 'Keep the current ad set running as the comparison for two weeks.'],
+      expect: 'Cost per lead goes up; the aim is a lower cost per booking. Judge it on bookings after the ' + (lq.meta.days || 60) + '-day lag, with qualified leads as the early signal.',
+      risk: 'Delivery restarts its learning period. Do not change anything else on that ad set at the same time.', tags: ['history'], effort: 'Medium' });
+  }
+  if (ep.has && ep.ageTop.length){
+    const set = setup.find(s => s.pulled) || null; const floor = set && set.pulled ? set.pulled.ageMin : null;
+    const young = ep.age.filter(i => /^(18|25|35|45)/.test(i.label)); const avgYoung = young.length ? Math.round(young.reduce((s, i) => s + (i.indexModel || 0), 0) / young.length) : null;
+    items.push({ key: 'age-cell', kind: 'test', title: 'Test a 55 and over cell against the broad ad set',
+      why: 'The modeled audience indexes ' + ep.ageTop.map(i => i.label + ' ' + i.indexModel).join(', ') + ' and ' + (avgYoung != null ? 'an average of ' + avgYoung + ' for ages under 55' : 'well under 100 for younger ages') + '.' + (under55 != null ? ' ' + metaPctS(under55, 0) + ' of recent Meta spend reached people under 55.' : '') + (set ? ' The main ad set is currently set to ages ' + (floor != null ? floor : 'open') + ' to ' + (set.pulled.ageMax != null ? set.pulled.ageMax : 'open') + (set.pulled.advantage === '1' ? ', with Advantage+ audience on, so Meta treats age as a suggestion' : '') + '.' : ' Current age settings are read on the next pull.'),
+      steps: ['Duplicate the main broad ad set. In the copy, set minimum age to 55 and turn Advantage+ audience off so the age limit holds.', 'Give the copy 15 to 20% of the main ad set budget; leave the original untouched.', 'Use the same ads and the same lead form in both.', 'Compare cost per qualified lead after three weeks and bookings at 90 days.'],
+      expect: 'Fewer wasted impressions on ages that rarely book. A smaller audience can raise CPM; read cost per qualified lead, not CPM.',
+      risk: 'Narrowing can slow learning if budget is thin.', tags: ['model', 'history'], effort: 'Low',
+      test: { testType: 'audience', name: 'Meta: age 55+ cell vs broad', hypothesis: 'Limiting delivery to ages 55+ lowers cost per qualified lead versus the broad ad set, because the Epsilon model indexes ' + ep.ageTop.map(i => i.label + ' ' + i.indexModel).join(', ') + '.', primaryKpi: 'Cost per qualified lead (bookings read at 90 days)', variants: [{ key: 'control', label: 'Broad (current)', setting: 'Current broad ad set' }, { key: 'test', label: 'Age 55+', setting: 'Minimum age 55, Advantage+ audience off, 15-20% of budget' }] } });
+  }
+  if (ep.has){
+    const lal = auds.filter(a => /lookalike/i.test(String(a.subtype || '')));
+    items.push({ key: 'seed-lookalike', kind: 'audience', title: 'Build a value-based lookalike from past guests',
+      why: 'The model shows past guests are concentrated in a narrow, high-value group (net worth $3 million and over indexes ' + ((ep.netWorthTop[0] || {}).indexModel || 'high') + '). A list of your own past guests, weighted by trip value, gives Meta a sharper starting point than broad targeting.' + (auds.length ? ' ' + auds.length + ' custom audience' + (auds.length === 1 ? ' is' : 's are') + ' on the account' + (lal.length ? ', including ' + lal.length + ' lookalike' + (lal.length === 1 ? '' : 's') + ' (' + lal.slice(0, 3).map(a => a.name).join(', ') + ').' : ', but none is a lookalike.') : ' Existing audiences are read on the next pull.'),
+      steps: ['Export past guests from your booking system with trip value, and upload the list to Meta as a customer list (Meta hashes it on upload).', 'Create 1% and 3% lookalikes for the United States, using trip value as the value column so higher-value guests count more.', 'Exclude current guests and leads from the last 30 days.', 'Run the 1% lookalike as its own ad set with 15 to 20% of the budget, same ads as the control.'],
+      expect: 'Better match to guests who book, shown as lower cost per qualified lead. Lookalikes need a few thousand guests; your booking file has more than that.',
+      risk: 'The list carries personal data: upload it from your own system, not through the portal.', tags: ['history', 'hypothesis'], effort: 'Medium',
+      test: { testType: 'audience', name: 'Meta: past-guest lookalike vs broad', hypothesis: 'A value-based 1% lookalike from past guests lowers cost per qualified lead versus broad targeting.', primaryKpi: 'Cost per qualified lead (bookings read at 90 days)', variants: [{ key: 'control', label: 'Broad (current)', setting: 'Current broad ad set' }, { key: 'test', label: 'Value-based 1% lookalike', setting: 'Past-guest list, trip value as value, exclude current guests and recent leads' }] } });
+    items.push({ key: 'model-signals', kind: 'audience', title: 'Use the model as audience signals, not hard limits',
+      why: 'Epsilon niches cannot be targeted inside Meta. What carries over: travel and cruise interest (cruise lines indexes ' + ((ep.brandTop.find(i => /cruise/i.test(i.label)) || {}).indexModel || 'high') + '), news and magazine readers (' + ((ep.brandTop.find(i => /magazine/i.test(i.label)) || {}).indexModel || 'high') + '), fine dining, and high-ticket apparel and home buyers. Treat these as starting suggestions.',
+      steps: ['In a duplicate of the broad ad set, add these as audience suggestions inside Advantage+ audience: cruises, luxury travel, fine dining, and publications your guests read.', 'Keep age at 55+ if the age test above is running, so only one thing differs from the control.', 'Do not stack this test on the same budget as the lookalike test.'],
+      expect: 'A modest lift at best; this is the cheapest idea to try and the least proven.', risk: 'Interest labels are loose proxies for the Epsilon model.', tags: ['hypothesis'], effort: 'Low' });
+  }
+  if (divRows.length){
+    const under = divRows.filter(r => r.modelIndex >= 120 && r.deliveryIndex != null && r.deliveryIndex < 80), over = divRows.filter(r => r.modelIndex < 80 && r.deliveryIndex != null && r.deliveryIndex > 125);
+    if (under.length || over.length) items.push({ key: 'region-balance', kind: 'geo', title: 'Rebalance spend toward regions that match the model',
+      why: (under.length ? 'Under-served: ' + under.map(r => r.region + ' (model index ' + r.modelIndex + ', ' + metaPctS(r.spendShare, 0) + ' of spend against ' + metaPctS(r.modelShare, 0) + ' of the audience)').join('; ') + '. ' : '') + (over.length ? 'Over-served: ' + over.map(r => r.region + ' (model index ' + r.modelIndex + ', ' + metaPctS(r.spendShare, 0) + ' of spend)').join('; ') + '.' : ''),
+      steps: ['Split the main ad set by region group, or add a location-based budget split, so each group has its own budget.', 'Move about a fifth of spend from the over-served groups to the under-served ones. Do not go further until the first move has two weeks of data.', 'Read cost per qualified lead by region, not cost per lead.'], expect: 'More of the budget reaches regions where the audience is concentrated.', risk: 'Meta regions are states, Epsilon regions are census divisions; the match is close, not exact.', tags: ['model', 'history'], effort: 'Medium' });
+  } else if (ep.has) gaps.push('Region delivery is compared with the model once Meta state delivery is on file.');
+  if (markets.length){
+    items.push({ key: 'market-lift-test', kind: 'test', title: 'Prove Meta\'s effect with a match market test in your strongest markets',
+      why: 'Meta leads take about ' + (lq.meta.days || 60) + ' days to book and most revenue comes through travel agents, so Meta\'s effect shows up as lift, not as last-click leads. Your strongest markets: ' + markets.slice(0, 6).map(m => m.name).join(', ') + '.',
+      steps: ['Open Truth Lab and use Match Market with these markets as the test group; it proposes matched control markets.', 'Raise Meta spend in the test markets by 30 to 50% for six to eight weeks; leave control markets unchanged.', 'Read qualified leads at four weeks and bookings at 90 days after the test ends.'],
+      expect: 'A defensible answer on whether more Meta spend produces more bookings, and in which markets.', risk: 'Needs a test long enough to cover the booking lag; do not read it early.', tags: ['history'], effort: 'Medium',
+      test: { testType: 'matchmarket', name: 'Meta: match market lift in top markets', hypothesis: 'Raising Meta spend 30-50% in the strongest markets increases bookings versus matched control markets.', primaryKpi: 'Bookings per market at 90 days (qualified leads at 4 weeks)', variants: [{ key: 'test', label: 'Test markets', setting: markets.slice(0, 6).map(m => m.name).join('; ') }, { key: 'control', label: 'Matched control markets', setting: 'Chosen in Truth Lab Match Market' }] } });
+  }
+  if (setupPulled){
+    const limited = adsets.filter(a => /limited/i.test(String(a.learning || '')) && /active/i.test(String(a.status || '')));
+    if (limited.length) items.push({ key: 'learning-limited', kind: 'setup', title: 'Fix ad sets stuck in limited learning',
+      why: limited.length + ' active ad set' + (limited.length === 1 ? ' is' : 's are') + ' marked learning limited by Meta: ' + limited.slice(0, 4).map(a => a.adsetname).join('; ') + '. That means too few results to optimize well.',
+      steps: ['Merge ad sets that target the same people into one.', 'Raise the budget or widen the audience until each ad set can reach about 50 results a week.', 'If an ad set cannot, pause it and move its budget to the main one.'], expect: 'More stable cost per result.', risk: 'Merging resets learning on the merged set.', tags: ['history'], effort: 'Low' });
+  }
+  if (topShare != null && topShare > 0.6) items.push({ key: 'test-guardrail', kind: 'setup', title: 'Keep every change to 20% of the Meta budget',
+    why: '"' + top.name + '" carries ' + metaPctS(topShare, 0) + ' of the last 90 days of spend. One ad set that big works for learning, but any change to it moves most of the budget.',
+    steps: ['Run each change above as a copy with 15 to 20% of the budget.', 'Change one thing per copy.', 'Leave the original running as the comparison until the copy has beaten it for two weeks.'], expect: 'Changes are tested without putting the main results at risk.', risk: 'None; this is a rule for the other changes.', tags: ['history'], effort: 'Low' });
+  if (adCount){
+    const adRows = Object.keys(adMap).map(k => adMap[k]).filter(a => String(a.status) === 'active' && (/below/i.test(String(a.conversion || '')) || /below/i.test(String(a.quality || ''))));
+    if (adRows.length) items.push({ key: 'creative-rank', kind: 'creative', title: 'Replace ads Meta ranks below average',
+      why: adRows.length + ' active ad' + (adRows.length === 1 ? ' is' : 's are') + ' ranked below average on quality or conversion: ' + adRows.slice(0, 5).map(a => a.adname).join('; ') + '.',
+      steps: ['Pause the weakest of these, keeping at least three active ads per ad set.', 'Replace them with new versions of the best ad: same offer, new image or opening line.', 'Check rankings again after seven days.'], expect: 'Better delivery quality and a lower cost per result.', risk: 'New ads restart learning on their own, not on the whole ad set.', tags: ['history'], effort: 'Low' });
+  }
+
+  items.forEach(it => { const s = state[it.key]; it.status = (s && s.status) || 'proposed'; it.decidedBy = s ? s.decidedby : null; it.decidedAt = s ? s.decidedat : null; it.note = s ? s.note : null; it.testId = s ? s.testid : null; it.appliedAt = s ? s.appliedat : null;
+    it.change = it.steps.map((x, i) => (i + 1) + '. ' + x).join('\n');
+    if (s && s.status === 'applied' && s.baselinejson){ try { const b = JSON.parse(s.baselinejson); const since = (s.appliedat || '').slice(0, 10); const days = since ? pdDaysBetween(since, to) + 1 : 0;
+      if (days >= 1){ const acc = metaAcc(); db.prepare('SELECT * FROM account_meta_daily WHERE accountid = ? AND day >= ? AND day <= ?').all(accountId, since, to).forEach(r => metaAdd(acc, r, adMap[r.adid])); const f = metaFinish(acc);
+        it.measure = { days, enough: days >= 14, baseline: b, now: { spend: f.spend, results: f.results, costPerResult: f.costPerResult, cpm: f.cpm }, note: days < 14 ? 'Too early to judge; wait for at least 14 days, and read bookings after the lag.' : 'Compare cost per result with the 14 days before the change; bookings take about ' + (lq.meta.days || 60) + ' days to show.' }; } } catch (e){} }
+  });
+  const order = { setup: 0, test: 1, audience: 2, geo: 3, creative: 4 };
+  items.sort((a, b) => ({ proposed: 0, approved: 1, applied: 2, dismissed: 3 }[a.status] - { proposed: 0, approved: 1, applied: 2, dismissed: 3 }[b.status]) || ((order[a.kind] != null ? order[a.kind] : 9) - (order[b.kind] != null ? order[b.kind] : 9)));
+  return { generatedAt: new Date().toISOString(), window: { from: from90, to },
+    readiness: { setupPulled, adsPulled: adCount > 0, ageDeliveryPulled: ageTotal > 0, regionDeliveryPulled: regTotal > 0, audienceModel: ep.has, leadQuality: lq.meta.leads > 0, markets: markets.length > 0,
+      writeAccess: false, writeNote: 'The Meta connection is read-only. Verilume prepares each change and records your approval; you make it in Ads Manager (about two minutes each), mark it done, and Verilume measures what happened. Automatic changes would need a separate write permission from Meta, which is your decision and the client\'s.' },
+    setup, evidence, gaps, items, regionRows: divRows };
+}
+function metaBaseline(accountId){
+  const to = pdAddDays(pdToday(), -1), from = pdAddDays(to, -13); const acc = metaAcc(); const adMap = metaAdMap(accountId);
+  try { db.prepare('SELECT * FROM account_meta_daily WHERE accountid = ? AND day >= ? AND day <= ?').all(accountId, from, to).forEach(r => metaAdd(acc, r, adMap[r.adid])); } catch (e){}
+  const f = metaFinish(acc); return { from, to, spend: f.spend, results: f.results, costPerResult: f.costPerResult, cpm: f.cpm };
+}
+
 function metaConnectionView(accountId){
   const c = db.prepare('SELECT * FROM account_meta_connections WHERE accountid = ?').get(accountId);
   const lastRun = db.prepare('SELECT startedat, finishedat, status, fromday, today, rowsstored, message FROM meta_pull_runs WHERE accountid = ? ORDER BY startedat DESC LIMIT 1').get(accountId) || null;
@@ -38980,7 +39243,7 @@ async function handleRequestInner(req, res) {
         dbReachable, dbMs, ...(dbError ? { dbError } : {}),
         queues: { claude: aiQueues.anthropic.snapshot(), openai: aiQueues.openai.snapshot(), xai: aiQueues.xai.snapshot(), gemini: aiQueues.gemini.snapshot(), voice: voiceQueue.snapshot() },
         dbHost: (() => { try { return process.env.DATABASE_URL ? new URL(process.env.DATABASE_URL).hostname : null; } catch (e){ return 'unparseable DATABASE_URL'; } })(),
-        buildStamp: '2026-12-31-meta-reports-4', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
+        buildStamp: '2026-12-31-meta-optimize-1', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
         interviewWeeklyCap: INTERVIEW_WEEKLY_CAP,
         xaiPrModel: (process.env.XAI_PR_MODEL || '').trim() || null,
         // 2026-09-27 — which vendor integrations this running instance has
@@ -39206,7 +39469,7 @@ async function handleRequestInner(req, res) {
           detail: 'Same demo-only gate — no live SEO/AEO/GEO or press-monitoring vendor is connected yet.'
         }
       ];
-      return sendJson(res, 200, { integrations, notBuilt, buildStamp: '2026-12-31-meta-reports-4' });
+      return sendJson(res, 200, { integrations, notBuilt, buildStamp: '2026-12-31-meta-optimize-1' });
     }
 
     // GET /api/ops/docs-search?q=... — 2026-09-12, per direct instruction
@@ -45080,6 +45343,33 @@ Submit your response via the campaign_intake_turn tool.`;
       if (rep.error) return sendJson(res, 400, rep);
       rep.view = metaConnectionView(accountId);
       return sendJson(res, 200, rep);
+    }
+    if (parts.length === 4 && parts[0] === 'api' && parts[1] === 'accounts' && parts[3] === 'meta-optimize' && (req.method === 'GET' || req.method === 'POST')){
+      const accountId = decodeURIComponent(parts[2]);
+      if (!requireAccount(req, res, accountId)) return;
+      if (req.method === 'GET') return sendJson(res, 200, metaOptimizePlan(accountId));
+      const body = await readBody(req).catch(() => ({})) || {};
+      const key = String(body.key || '').slice(0, 60), action = String(body.action || '');
+      if (!['approve', 'dismiss', 'applied', 'reopen'].includes(action)) return sendJson(res, 400, { error: 'action must be approve, dismiss, applied or reopen' });
+      const plan = metaOptimizePlan(accountId); const item = plan.items.find(i => i.key === key);
+      if (!item) return sendJson(res, 404, { error: 'that change is no longer in the plan' });
+      const who = (() => { try { return exportCaller(authenticate(req)).name || ''; } catch (e){ return ''; } })();
+      const now = new Date().toISOString(); const note = String(body.note || '').slice(0, 500) || null;
+      const prev = db.prepare('SELECT * FROM meta_action_state WHERE accountid = ? AND key = ?').get(accountId, key) || {};
+      const status = action === 'approve' ? 'approved' : action === 'dismiss' ? 'dismissed' : action === 'applied' ? 'applied' : 'proposed';
+      let testId = prev.testid || null, baseline = prev.baselinejson || null, appliedAt = prev.appliedat || null;
+      if (action === 'approve' && item.test && !testId){
+        try { testId = generateId('TST');
+          db.prepare('INSERT INTO media_tests (id, accountid, testtype, name, hypothesis, primarykpi, mdepct, variantsjson, detailsjson, startdate, enddate, status, decision, learning, campaignid, createdby, createdat, updatedat) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
+            .run(testId, accountId, item.test.testType, item.test.name.slice(0, 160), item.test.hypothesis.slice(0, 2000), item.test.primaryKpi.slice(0, 80), null, JSON.stringify(item.test.variants || []), JSON.stringify({ source: 'meta-optimize', steps: item.steps }), null, null, 'draft', '', null, null, who || 'Verilume', now, now);
+        } catch (e){ testId = null; console.warn('[meta-optimize] draft test not created:', e.message); }
+      }
+      if (action === 'applied'){ appliedAt = now; baseline = JSON.stringify(metaBaseline(accountId)); }
+      db.prepare(`INSERT INTO meta_action_state (accountid, key, status, note, decidedby, decidedat, appliedat, baselinejson, testid) VALUES (?,?,?,?,?,?,?,?,?)
+        ON CONFLICT(accountid, key) DO UPDATE SET status=excluded.status, note=excluded.note, decidedby=excluded.decidedby, decidedat=excluded.decidedat, appliedat=excluded.appliedat, baselinejson=excluded.baselinejson, testid=excluded.testid`)
+        .run(accountId, key, status, note, who || null, now, appliedAt, baseline, testId);
+      brainWrite(accountId, { dashboard: 'Meta', action: action === 'approve' ? 'Approved a Meta change' : action === 'dismiss' ? 'Dismissed a Meta change' : action === 'applied' ? 'Made a Meta change' : 'Reopened a Meta change', subject: item.title, refId: 'meta:' + key, scopeType: 'meta_action', reason: note, actor: who });
+      return sendJson(res, 200, { ok: true, status, testId, plan: metaOptimizePlan(accountId) });
     }
     if (parts.length === 4 && parts[0] === 'api' && parts[1] === 'accounts' && parts[3] === 'meta-geo' && req.method === 'GET'){
       const accountId = decodeURIComponent(parts[2]);
