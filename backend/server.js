@@ -28591,6 +28591,11 @@ createTableIfNeeded(`
     PRIMARY KEY (accountid, key)
   )`);
 
+createTableIfNeeded(`
+  CREATE TABLE IF NOT EXISTS account_meta_creative (
+    accountid TEXT NOT NULL, adid TEXT NOT NULL, format TEXT, headline TEXT, body TEXT, cta TEXT, updatedat TEXT,
+    PRIMARY KEY (accountid, adid)
+  )`);
 function metaTargetingSummary(t){
   t = t || {}; const g = t.geo_locations || {}, x = t.excluded_geo_locations || {};
   const names = a => (Array.isArray(a) ? a : []).map(v => v && (v.name || v.key || (typeof v === 'string' ? v : ''))).filter(Boolean).slice(0, 60);
@@ -28623,6 +28628,12 @@ async function metaPullSetup(conn, token){
       ON CONFLICT(accountid, audid) DO UPDATE SET name=excluded.name, subtype=excluded.subtype, sizelow=excluded.sizelow, sizehigh=excluded.sizehigh, status=excluded.status, updatedat=excluded.updatedat`);
     auds.forEach(a => { if (a.id) ua.run(accountId, a.id, a.name || null, a.subtype || null, a.approximate_count_lower_bound != null ? Number(a.approximate_count_lower_bound) : null, a.approximate_count_upper_bound != null ? Number(a.approximate_count_upper_bound) : null, (a.operation_status && a.operation_status.description) || null, stamp); });
   } catch (e){ console.warn('[meta] audiences list skipped:', String(e.message).slice(0, 120)); }
+  try {
+    const cr = await metaPaged('act_' + id + '/ads', { limit: '100', fields: 'id,creative{object_type,title,body,call_to_action_type}' }, token, 40);
+    const uc = db.prepare(`INSERT INTO account_meta_creative (accountid, adid, format, headline, body, cta, updatedat) VALUES (?,?,?,?,?,?,?)
+      ON CONFLICT(accountid, adid) DO UPDATE SET format=excluded.format, headline=excluded.headline, body=excluded.body, cta=excluded.cta, updatedat=excluded.updatedat`);
+    cr.forEach(a => { const c = a.creative || {}; if (a.id) uc.run(accountId, a.id, String(c.object_type || '').toLowerCase() || null, String(c.title || '').slice(0, 300) || null, String(c.body || '').slice(0, 1200) || null, c.call_to_action_type || null, stamp); });
+  } catch (e){ console.warn('[meta] creative text skipped:', String(e.message).slice(0, 120)); }
   return n;
 }
 
@@ -28683,6 +28694,65 @@ function metaGeoSpend(accountId, geotype, fromMonth){
 }
 const metaPctS = (v, d) => v == null ? 'n/a' : (v * 100).toFixed(d == null ? 1 : d) + '%';
 const metaMoneyS = v => v == null ? 'n/a' : '$' + Math.round(v).toLocaleString('en-US');
+
+
+// Meta view of the Campaign Relevance Score: same four parts and weights as the portal's score (plan against KPIs 35, creative and copy fit 25,
+// brand fit 15, landing page against ad copy 25). A part with nothing to read shows null and the others share its weight; the read is provisional.
+// The creative variety rubric is a house rule of thumb, not a Meta measure and not a published Andromeda requirement.
+const META_STOP = new Set('the a an and or of to in on for with from at by is are be this that your you our we it as it\'s into more most all can will not no new'.split(' '));
+function metaWords(s){ return new Set(String(s || '').toLowerCase().replace(/[^a-z0-9 ]+/g, ' ').split(/\s+/).filter(w => w.length > 2 && !META_STOP.has(w))); }
+function metaJaccard(a, b){ if (!a.size || !b.size) return 0; let i = 0; a.forEach(w => { if (b.has(w)) i++; }); return i / (a.size + b.size - i); }
+function metaCreativeStats(accountId, daily){
+  const to = pdAddDays(pdToday(), -1), from = pdAddDays(to, -29); const by = {}; let tot = 0;
+  daily.forEach(r => { if (r.day < from || r.day > to) return; const s = Number(r.spend) || 0; if (s <= 0) return; const o = by[r.adid] = by[r.adid] || { adid: r.adid, name: r.adname || '', spend: 0 }; o.spend += s; tot += s; });
+  const ads = Object.keys(by).map(k => by[k]).sort((a, b) => b.spend - a.spend); if (!ads.length || !tot) return null;
+  const hhi = ads.reduce((s, a) => s + Math.pow(a.spend / tot, 2), 0); const eff = 1 / hhi;
+  let cre = {}; try { db.prepare('SELECT * FROM account_meta_creative WHERE accountid = ?').all(accountId).forEach(r => { cre[r.adid] = r; }); } catch (e){}
+  const fmtOf = a => { const c = cre[a.adid]; if (c && c.format) return /video/.test(c.format) ? 'video' : /photo|image|share|link/.test(c.format) ? 'image' : c.format; return /video|thruplay|\d+\s?sec/i.test(a.name) ? 'video' : /\d{3,4}x\d{3,4}|banner|static|image/i.test(a.name) ? 'image' : 'unknown'; };
+  const fmts = {}; ads.forEach(a => { const f = fmtOf(a); fmts[f] = (fmts[f] || 0) + a.spend; });
+  const known = Object.keys(fmts).filter(f => f !== 'unknown');
+  const texts = ads.filter(a => cre[a.adid] && (cre[a.adid].headline || cre[a.adid].body)).map(a => ({ a, w: metaWords((cre[a.adid].headline || '') + ' ' + (cre[a.adid].body || '')) }));
+  let concepts = null; if (texts.length >= 3){ const cl = []; texts.forEach(x => { const hit = cl.find(c => metaJaccard(c.w, x.w) >= 0.5); if (hit) hit.n++; else cl.push({ w: x.w, n: 1 }); }); concepts = cl.length; }
+  return { ads: ads.length, topShare: ads[0].spend / tot, topName: ads[0].name, effective: eff, formats: known, formatShare: known.reduce((o, f) => { o[f] = fmts[f] / tot; return o; }, {}), concepts, textRead: texts.length };
+}
+function metaRelevanceRead(accountId, daily, adsets, lq, ep){
+  const parts = [];
+  // 1. Plan against KPIs (35): is the main ad set rewarded for the outcome the KPI names?
+  let p1 = { key: 'plan', label: 'Plan against KPIs', weight: 35, score: null, detail: 'Needs an ad set with delivery.' };
+  const bySet = {}; daily.forEach(r => { const k = r.adsetname || r.campaignname || ''; bySet[k] = (bySet[k] || 0) + (Number(r.spend) || 0); });
+  const topSet = Object.keys(bySet).sort((a, b) => bySet[b] - bySet[a])[0];
+  if (topSet){
+    const live = adsets.find(a => a.adsetname === topSet); const goal = String((live && live.optgoal) || (/lead/i.test(topSet) ? 'LEAD_GENERATION' : /traffic/i.test(topSet) ? 'LINK_CLICKS' : /awareness/i.test(topSet) ? 'REACH' : '')).toUpperCase();
+    const ratio = lq.meta.rate != null && lq.best ? lq.meta.rate / lq.best.rate : null;
+    if (/REACH|IMPRESSION|THRUPLAY|LINK_CLICKS|LANDING/.test(goal)) p1 = Object.assign(p1, { score: 30, detail: 'The main ad set is rewarded for ' + goal.toLowerCase().replace(/_/g, ' ') + ', not for a lead or a booking.' });
+    else if (/LEAD/.test(goal)) p1 = Object.assign(p1, { score: ratio != null && ratio >= 0.5 ? 70 : 40, detail: 'The main ad set is rewarded for leads' + (ratio != null ? ', and Meta leads book at ' + Math.round(ratio * 100) + '% of the rate of your best source' : '') + '. A qualified-lead signal would score higher.' });
+    else if (goal) p1 = Object.assign(p1, { score: 85, detail: 'The main ad set is rewarded for a conversion event (' + goal.toLowerCase().replace(/_/g, ' ') + '); check that the event is a qualified lead or booking.' });
+  }
+  parts.push(p1);
+  // 2. Creative and copy fit (25): variety the system can choose from, and fit to the audience the model describes
+  const cs = metaCreativeStats(accountId, daily); let p2 = { key: 'creative', label: 'Creative and copy fit', weight: 25, score: null, detail: 'Needs ads with delivery.' };
+  if (cs){
+    const sEff = Math.min(1, cs.effective / 8), sCon = cs.concepts != null ? Math.min(1, cs.concepts / 5) : sEff, sFmt = Math.min(1, Math.max(cs.formats.length, 1) / 3);
+    p2 = Object.assign(p2, { score: Math.round(100 * (0.5 * sEff + 0.3 * sCon + 0.2 * sFmt)),
+      detail: cs.ads + ' ads delivered in the last 30 days, but spend behaves like ' + cs.effective.toFixed(1) + ' (the top ad takes ' + Math.round(cs.topShare * 100) + '%). ' + (cs.concepts != null ? 'Their text reads as ' + cs.concepts + ' distinct concept' + (cs.concepts === 1 ? '' : 's') + '. ' : 'Ad text is read on the next pull. ') + 'Formats: ' + (cs.formats.length ? cs.formats.map(f => f + ' ' + Math.round(cs.formatShare[f] * 100) + '%').join(', ') : 'not known yet') + '.' });
+  }
+  parts.push(p2);
+  parts.push({ key: 'brand', label: 'Brand fit', weight: 15, score: null, detail: 'Scores when ad text is checked against the Voice Guide.' });
+  parts.push({ key: 'landing', label: 'Landing page against ad copy', weight: 25, score: null, detail: 'Needs each ad\'s destination page.' });
+  const have = parts.filter(x => x.score != null), w = have.reduce((s, x) => s + x.weight, 0);
+  return { parts, overall: w ? Math.round(have.reduce((s, x) => s + x.score * x.weight, 0) / w) : null, provisional: have.length < parts.length, stats: cs };
+}
+function metaAnglesFor(ep){
+  if (!ep.has) return [];
+  const out = []; const find = (arr, re) => arr.find(i => re.test(i.label));
+  const cr = find(ep.brandTop, /cruise/i), fd = find(ep.brandTop, /fine dining/i), mg = find(ep.brandTop, /magazine|news/i);
+  if (ep.ageTop.length && /65|75/.test(ep.ageTop[0].label)) out.push({ angle: 'Unhurried, small-group, comfort first', basis: 'ages ' + ep.ageTop.slice(0, 2).map(i => i.label + ' (index ' + i.indexModel + ')').join(' and ') + '; plain words, larger type' });
+  if (cr) out.push({ angle: 'For people who already cruise: why a small expedition ship is different', basis: 'cruise lines index ' + cr.indexModel });
+  if (fd) out.push({ angle: 'Food and wine as the reason to go', basis: 'fine dining index ' + fd.indexModel });
+  if (mg) out.push({ angle: 'A destination told as an editorial story, not an offer', basis: 'news and magazine readers index ' + mg.indexModel });
+  (ep.focus || []).slice(0, 2).forEach(f => out.push({ angle: f + ' as its own story', basis: 'this product\'s creative focus group' }));
+  return out.slice(0, 6);
+}
 
 function metaOptimizePlan(accountId){
   const today = pdToday(); const to = pdAddDays(today, -1), from90 = pdAddDays(to, -89);
@@ -28805,6 +28875,15 @@ function metaOptimizePlan(accountId){
       steps: ['Pause the weakest of these, keeping at least three active ads per ad set.', 'Replace them with new versions of the best ad: same offer, new image or opening line.', 'Check rankings again after seven days.'], expect: 'Better delivery quality and a lower cost per result.', risk: 'New ads restart learning on their own, not on the whole ad set.', tags: ['history'], effort: 'Low' });
   }
 
+  const rel = metaRelevanceRead(accountId, daily, adsets, lq, ep);
+  if (rel.stats && (rel.stats.effective < 8 || rel.stats.formats.length <= 1 || (rel.stats.concepts != null && rel.stats.concepts < 4))){
+    const ang = metaAnglesFor(ep);
+    items.push({ key: 'creative-diversity', kind: 'creative', title: 'Give Meta more genuinely different ads to choose from',
+      why: 'Meta now picks from a very large pool of ads before it ranks them, so ads that look alike compete with each other instead of widening reach. ' + rel.parts.find(x => x.key === 'creative').detail + ' This is the Meta view of the Campaign Relevance Score: creative and copy fit is 25% of it' + (rel.parts.filter(x => x.score != null).every(x => x.key === 'creative' || rel.parts.find(y => y.key === 'creative').score <= x.score) ? ', and it is the weakest part that can be read here' : '') + '. Meta has not published a number of ads or concepts to aim for; the target here is a house rule of thumb.',
+      steps: ['Make four to six new ads that differ in angle, not in wording' + (ang.length ? ': ' + ang.map(a => a.angle + ' (' + a.basis + ')').join('; ') : '') + '.', 'Mix formats: at least one short video, one carousel and one static image.', 'Put them in their own ad set with 15 to 20% of the budget, using the same lead form, so the current ads keep delivering.', 'After 14 days, keep the angles that produce qualified leads and retire any that read like another.'],
+      expect: 'A wider choice for Meta to match to different people, and a clear read on which angle earns qualified leads. Judge by cost per qualified lead and bookings after the lag.',
+      risk: 'More ads split the budget thinner; keep each ad set able to reach about 50 results a week. The link between ad variety and results is industry commentary, not something Meta states.', tags: ['hypothesis', 'model'], effort: 'Medium' });
+  }
   items.forEach(it => { const s = state[it.key]; it.status = (s && s.status) || 'proposed'; it.decidedBy = s ? s.decidedby : null; it.decidedAt = s ? s.decidedat : null; it.note = s ? s.note : null; it.testId = s ? s.testid : null; it.appliedAt = s ? s.appliedat : null;
     it.change = it.steps.map((x, i) => (i + 1) + '. ' + x).join('\n');
     if (s && s.status === 'applied' && s.baselinejson){ try { const b = JSON.parse(s.baselinejson); const since = (s.appliedat || '').slice(0, 10); const days = since ? pdDaysBetween(since, to) + 1 : 0;
@@ -28816,7 +28895,7 @@ function metaOptimizePlan(accountId){
   return { generatedAt: new Date().toISOString(), window: { from: from90, to },
     readiness: { setupPulled, adsPulled: adCount > 0, ageDeliveryPulled: ageTotal > 0, regionDeliveryPulled: regTotal > 0, audienceModel: ep.has, leadQuality: lq.meta.leads > 0, markets: markets.length > 0,
       writeAccess: false, writeNote: 'The Meta connection is read-only. Verilume prepares each change and records your approval; you make it in Ads Manager (about two minutes each), mark it done, and Verilume measures what happened. Automatic changes would need a separate write permission from Meta, which is your decision and the client\'s.' },
-    setup, evidence, gaps, items, regionRows: divRows };
+    setup, evidence, gaps, items, regionRows: divRows, relevance: rel };
 }
 function metaBaseline(accountId){
   const to = pdAddDays(pdToday(), -1), from = pdAddDays(to, -13); const acc = metaAcc(); const adMap = metaAdMap(accountId);
@@ -39243,7 +39322,7 @@ async function handleRequestInner(req, res) {
         dbReachable, dbMs, ...(dbError ? { dbError } : {}),
         queues: { claude: aiQueues.anthropic.snapshot(), openai: aiQueues.openai.snapshot(), xai: aiQueues.xai.snapshot(), gemini: aiQueues.gemini.snapshot(), voice: voiceQueue.snapshot() },
         dbHost: (() => { try { return process.env.DATABASE_URL ? new URL(process.env.DATABASE_URL).hostname : null; } catch (e){ return 'unparseable DATABASE_URL'; } })(),
-        buildStamp: '2026-12-31-meta-optimize-1', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
+        buildStamp: '2026-12-31-meta-optimize-2', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
         interviewWeeklyCap: INTERVIEW_WEEKLY_CAP,
         xaiPrModel: (process.env.XAI_PR_MODEL || '').trim() || null,
         // 2026-09-27 — which vendor integrations this running instance has
@@ -39469,7 +39548,7 @@ async function handleRequestInner(req, res) {
           detail: 'Same demo-only gate — no live SEO/AEO/GEO or press-monitoring vendor is connected yet.'
         }
       ];
-      return sendJson(res, 200, { integrations, notBuilt, buildStamp: '2026-12-31-meta-optimize-1' });
+      return sendJson(res, 200, { integrations, notBuilt, buildStamp: '2026-12-31-meta-optimize-2' });
     }
 
     // GET /api/ops/docs-search?q=... — 2026-09-12, per direct instruction
