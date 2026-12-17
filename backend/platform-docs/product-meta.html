@@ -1,0 +1,280 @@
+<title>Meta — Verilume Product Docs</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Source+Serif+4:opsz,wght@8..60,400;8..60,600;8..60,700&family=Inter:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500&display=swap">
+<style>
+:root{
+  --ink:#161B22; --slate:#5B6472; --slate-soft:#8891A0; --paper:#FFFFFF; --paper-sunk:#F4F6F9;
+  --line:#E2E6EC; --brand:#2B5FE0; --brand-soft:#EDF2FE; --confirmed:#1F8A5F; --confirmed-soft:#E9F6EF;
+  --flagged:#B8391A; --flagged-soft:#FBEAE4; --warning:#B8791A; --warning-soft:#FBF1E1;
+  --mono-bg:#0F1720; --mono-ink:#D7DEE8;
+}
+:root:not([data-theme="light"]){
+  @media (prefers-color-scheme: dark){
+    --ink:#E7EAEF; --slate:#A8B1C0; --slate-soft:#7A8393; --paper:#12161D; --paper-sunk:#191F29;
+    --line:#2A3140; --brand:#7EA0FF; --brand-soft:#1B2740; --confirmed:#4FCC93; --confirmed-soft:#122A20;
+    --flagged:#FF8A68; --flagged-soft:#2E1710; --warning:#E5AC55; --warning-soft:#2C2110;
+    --mono-bg:#0A0E14; --mono-ink:#C6CEDA;
+  }
+}
+:root[data-theme="dark"]{
+  --ink:#E7EAEF; --slate:#A8B1C0; --slate-soft:#7A8393; --paper:#12161D; --paper-sunk:#191F29;
+  --line:#2A3140; --brand:#7EA0FF; --brand-soft:#1B2740; --confirmed:#4FCC93; --confirmed-soft:#122A20;
+  --flagged:#FF8A68; --flagged-soft:#2E1710; --warning:#E5AC55; --warning-soft:#2C2110;
+  --mono-bg:#0A0E14; --mono-ink:#C6CEDA;
+}
+*{box-sizing:border-box;}
+html{-webkit-text-size-adjust:100%;}
+body{margin:0;background:var(--paper);color:var(--ink);font-family:'Inter',system-ui,-apple-system,sans-serif;font-size:15.5px;line-height:1.6;}
+::selection{background:var(--brand-soft);}
+a{color:var(--brand);}
+h1,h2,h3,h4{font-family:'Source Serif 4',Georgia,serif;font-weight:600;color:var(--ink);text-wrap:balance;line-height:1.25;}
+code, .mono{font-family:'IBM Plex Mono',ui-monospace,Menlo,Consolas,monospace;font-size:0.87em;}
+.shell{display:grid;grid-template-columns:272px minmax(0,1fr);max-width:1280px;margin:0 auto;}
+@media (max-width:900px){.shell{grid-template-columns:1fr;} .toc{position:static !important; height:auto !important; border-right:none !important; border-bottom:1px solid var(--line);}}
+.toc{position:sticky;top:0;align-self:start;height:100vh;overflow-y:auto;padding:28px 20px 40px 28px;border-right:1px solid var(--line);}
+.toc-brand{font-family:'Source Serif 4',serif;font-size:15px;font-weight:600;letter-spacing:0.01em;margin-bottom:2px;}
+.toc-sub{font-size:11.5px;color:var(--slate);margin-bottom:22px;}
+.toc-group{margin-bottom:18px;}
+.toc-group-label{font-size:10.5px;font-weight:600;letter-spacing:0.09em;text-transform:uppercase;color:var(--slate-soft);margin:0 0 8px;}
+.toc a{display:block;font-size:13px;color:var(--slate);text-decoration:none;padding:5px 0 5px 10px;border-left:2px solid transparent;margin-left:-1px;}
+.toc a:hover{color:var(--ink); border-left-color:var(--line);}
+.toc a.flag::after{content:" \2691"; color:var(--flagged);}
+.toc a.home{font-weight:600;color:var(--brand);}
+.main{padding:40px 48px 120px;min-width:0;}
+@media (max-width:640px){.main{padding:28px 20px 90px;}}
+.doc-header{margin-bottom:44px;}
+.doc-kicker{font-size:11.5px;font-weight:600;letter-spacing:0.1em;text-transform:uppercase;color:var(--brand);margin-bottom:10px;}
+.doc-header h1{font-size:34px;margin:0 0 12px;}
+.doc-dek{font-size:16px;color:var(--slate);max-width:62ch;margin:0 0 20px;}
+.meta-row{display:flex;flex-wrap:wrap;gap:10px 22px;font-size:12.5px;color:var(--slate-soft);padding-top:16px;border-top:1px solid var(--line);}
+.meta-row b{color:var(--slate);font-weight:600;}
+.pill{display:inline-flex;align-items:center;gap:6px;font-size:11.5px;font-weight:600;letter-spacing:0.02em;padding:3px 10px 3px 8px;border-radius:99px;white-space:nowrap;}
+.pill::before{content:"";width:6px;height:6px;border-radius:50%;flex:none;}
+.pill--confirmed{background:var(--confirmed-soft);color:var(--confirmed);}
+.pill--confirmed::before{background:var(--confirmed);}
+.pill--flagged{background:var(--flagged-soft);color:var(--flagged);}
+.pill--flagged::before{background:var(--flagged);}
+.pill--warning{background:var(--warning-soft);color:var(--warning);}
+.pill--warning::before{background:var(--warning);}
+.pill--neutral{background:var(--paper-sunk);color:var(--slate);}
+.pill--neutral::before{background:var(--slate-soft);}
+section{margin-bottom:56px;scroll-margin-top:24px;}
+section > h2{font-size:22px;padding-bottom:12px;border-bottom:1px solid var(--line);margin:0 0 20px;display:flex;align-items:baseline;gap:12px;justify-content:space-between;}
+section > h2 .num{font-family:'IBM Plex Mono',monospace;font-size:12px;color:var(--slate-soft);font-weight:400;}
+h3{font-size:16.5px;margin:28px 0 10px;}
+h4{font-size:14px;margin:20px 0 8px;color:var(--slate);}
+p{margin:0 0 14px;max-width:72ch;}
+ul,ol{margin:0 0 14px;padding-left:22px;max-width:70ch;}
+li{margin-bottom:5px;}
+.lede{font-size:15px;color:var(--slate);max-width:72ch;}
+.card{border:1px solid var(--line);border-radius:10px;padding:18px 20px;margin:16px 0;background:var(--paper-sunk);}
+.card--confirmed{background:var(--confirmed-soft);border-color:color-mix(in srgb, var(--confirmed) 30%, var(--line));}
+.card--flagged{background:var(--flagged-soft);border-color:color-mix(in srgb, var(--flagged) 30%, var(--line));}
+.card--warning{background:var(--warning-soft);border-color:color-mix(in srgb, var(--warning) 30%, var(--line));}
+.card-title{display:flex;align-items:center;gap:10px;font-weight:600;font-size:14px;margin-bottom:8px;color:var(--ink);}
+.card p:last-child{margin-bottom:0;}
+.card .cite{font-size:12px;color:var(--slate-soft);margin-top:8px;}
+.finding-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:14px;margin:20px 0 8px;}
+.finding-tile{border:1px solid var(--line);border-radius:10px;padding:16px 18px;}
+.finding-tile .pill{margin-bottom:10px;}
+.finding-tile h4{margin:0 0 6px;font-size:13.5px;color:var(--ink);}
+.finding-tile p{font-size:13px;color:var(--slate);margin:0;}
+.flow{border:1px solid var(--line);border-radius:12px;overflow:hidden;margin:18px 0 24px;}
+.flow-step{display:grid;grid-template-columns:40px 1fr;gap:14px;padding:16px 20px;border-bottom:1px solid var(--line);}
+.flow-step:last-child{border-bottom:none;}
+.flow-step:nth-child(odd){background:var(--paper-sunk);}
+.flow-num{font-family:'IBM Plex Mono',monospace;font-size:12px;color:var(--brand);font-weight:500;padding-top:2px;}
+.flow-step h4{margin:0 0 4px;font-size:14px;color:var(--ink);}
+.flow-step p{margin:0;font-size:13.5px;color:var(--slate);}
+.flow-step .endpoint{display:inline-block;font-family:'IBM Plex Mono',monospace;font-size:11.5px;color:var(--slate);background:var(--paper);border:1px solid var(--line);padding:1px 7px;border-radius:5px;margin-top:6px;}
+.table-wrap{overflow-x:auto;margin:16px 0 24px;border:1px solid var(--line);border-radius:10px;}
+table{border-collapse:collapse;width:100%;font-size:13px;min-width:560px;}
+th,td{text-align:left;padding:10px 14px;border-bottom:1px solid var(--line);vertical-align:top;}
+thead th{background:var(--paper-sunk);font-size:11px;font-weight:600;letter-spacing:0.04em;text-transform:uppercase;color:var(--slate);white-space:nowrap;}
+tbody tr:last-child td{border-bottom:none;}
+td .mono{color:var(--slate);}
+.env-list{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0 20px;}
+.env-badge{font-family:'IBM Plex Mono',monospace;font-size:12px;background:var(--mono-bg);color:var(--mono-ink);padding:5px 10px;border-radius:6px;}
+pre{background:var(--mono-bg);color:var(--mono-ink);border-radius:10px;padding:16px 18px;overflow-x:auto;font-family:'IBM Plex Mono',monospace;font-size:12.5px;line-height:1.6;margin:14px 0 20px;}
+hr.rule{border:none;border-top:1px solid var(--line);margin:40px 0;}
+.two-col{display:grid;grid-template-columns:1fr 1fr;gap:20px;}
+@media (max-width:700px){.two-col{grid-template-columns:1fr;}}
+.foot{margin-top:60px;padding-top:20px;border-top:1px solid var(--line);font-size:12px;color:var(--slate-soft);}
+.product-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:16px;margin:20px 0 8px;}
+.product-card{border:1px solid var(--line);border-radius:12px;padding:20px 22px;background:var(--paper-sunk);text-decoration:none;display:block;transition:border-color .15s;}
+.product-card:hover{border-color:var(--brand);}
+.product-card.disabled{opacity:0.55;pointer-events:none;}
+.product-card .pc-group{font-family:'IBM Plex Mono',monospace;font-size:10.5px;letter-spacing:0.08em;text-transform:uppercase;color:var(--slate-soft);margin-bottom:8px;}
+.product-card h3{font-size:17px;margin:0 0 8px;color:var(--ink);}
+.product-card p{font-size:13px;color:var(--slate);margin:0 0 12px;max-width:none;}
+.group-block{margin-bottom:48px;}
+.group-head{display:flex;align-items:baseline;gap:12px;margin-bottom:6px;}
+.group-num{font-family:'IBM Plex Mono',monospace;font-size:13px;color:var(--brand);}
+.group-head h2{font-size:20px;margin:0;border:none;padding:0;}
+.group-dek{font-size:13.5px;color:var(--slate);margin:0 0 16px;max-width:70ch;}
+</style>
+
+<div class="shell">
+  <nav class="toc">
+    <div class="toc-brand">Verilume — Internal Product Docs</div>
+    <div class="toc-sub">Meta (Facebook and Instagram)</div>
+    <a class="home" href="verilume-product-docs.html">&larr; All Products</a>
+    <div class="toc-group" style="margin-top:18px;">
+      <p class="toc-group-label">Overview</p>
+      <a href="#overview">Product summary</a>
+      <a href="#findings">Headline findings</a>
+    </div>
+    <div class="toc-group">
+      <p class="toc-group-label">How it works</p>
+      <a href="#connection">Connection and data pulled</a>
+      <a href="#cards">The Meta cards</a>
+      <a href="#benchmarks">Benchmarks and reading metrics together</a>
+      <a href="#plan">Optimization plan</a>
+      <a href="#relevance">Meta Relevance Read</a>
+      <a href="#loop">Closing the loop: how the Brain learns</a>
+      <a href="#voice">Voice and Ask Verilume</a>
+      <a href="#analytics">Feeds Advanced Analytics</a>
+    </div>
+    <div class="toc-group">
+      <p class="toc-group-label">Product ops</p>
+      <a href="#endpoints">Endpoint reference</a>
+      <a href="#data-model">Data model reference</a>
+      <a href="#gaps" class="flag">Known gaps &amp; open items</a>
+      <a href="#log">Decision log</a>
+      <a href="#roadmap">Suggested next steps</a>
+    </div>
+  </nav>
+  <main class="main">
+    <header class="doc-header" id="overview">
+      <div class="doc-kicker">Product Documentation · Verilume</div>
+      <h1>Meta (Facebook and Instagram)</h1>
+      <p class="doc-dek">One place where Verilume reads a client's Meta account, reports on it, compares it with outside benchmarks, proposes changes, measures what happens after a person makes them, and teaches the AI Brain from the result. It is one step from autonomous: Verilume prepares and ranks changes, a person approves and makes them in Ads Manager, Verilume measures. Every Meta report is a Data Visualizer card first; dashboards carry the small card.</p>
+      <div class="meta-row">
+        <span><b>Owner</b> Todd Brown</span>
+        <span><b>System</b> verilume.ai — <code>backend/server.js</code> (stamp <code>2026-12-31-voice-context-4</code>), <code>frontend/portal-app.html</code> (<code>MOP*</code> functions, <code>A1['meta-optimize']</code>)</span>
+        <span><b>Verified against</b> working tree, 2026-12-17; headless browser and fake-database tests only</span>
+        <span><b>Status</b> <span class="pill pill--warning">Built, not yet run against live Meta</span></span>
+        <span><b>Parent</b> Marketing Budgets, Campaigns &amp; Analysis · <a href="lib:product-media-plan-budget">Media Plan &amp; Budget</a> · Data Visualizer</span>
+      </div>
+    </header>
+
+    <section id="findings">
+      <h2><span>Headline findings</span><span class="num">2026-12-17</span></h2>
+      <div class="finding-grid">
+        <div class="finding-tile"><span class="pill pill--confirmed">Built</span><h4>Five Meta cards in the Visualizer</h4><p>Performance, trend, creative, geo and the optimization plan, in their own Meta category, using the Ads Manager column structure.</p></div>
+        <div class="finding-tile"><span class="pill pill--warning">Not yet run live</span><h4>Every new pull is untested against Meta</h4><p>Extra fields, ad details, geo and age, ad sets, audiences and creative text have run on stubs only. Each is fail-safe so the spend feed never breaks.</p></div>
+        <div class="finding-tile"><span class="pill pill--flagged">Decision open</span><h4>Writing to Meta is not enabled</h4><p>The connection is read-only (<code>ads_read</code>). Applying a change needs Meta's separate ads_management permission, a decision for Todd and the client.</p></div>
+        <div class="finding-tile"><span class="pill pill--neutral">Working as designed</span><h4>The Brain learns from a person's verdict</h4><p>Measured numbers never close a change on their own. A person records worked, did not work or not clear, and that becomes a lesson.</p></div>
+      </div>
+    </section>
+    <hr class="rule">
+
+    <section id="connection">
+      <h2><span>Connection and data pulled</span><span class="num">&sect; 01</span></h2>
+      <p class="lede">Connection, login, App Review and tokens are in <a href="lib:product-licensed-integrations">Licensed Integrations</a>. This section covers what Verilume reads once the client has connected. The daily pull runs after 5 am Eastern; each part below is caught on its own, so a failure in one never stops the spend and impressions feed.</p>
+      <div class="table-wrap"><table><thead><tr><th>Pull</th><th>What it reads</th><th>Table</th></tr></thead><tbody><tr><td>Delivery (existing)</td><td>Campaign, ad set and ad per day: impressions, reach, spend, clicks</td><td><code>account_meta_daily</code></td></tr><tr><td>Extra fields</td><td>Link clicks, 3-second plays, ThruPlays, leads, landing page views, website conversions, actions JSON</td><td><code>account_meta_daily</code> (new columns)</td></tr><tr><td>Ad details</td><td>Status, goal, budget, bid, end date, quality, engagement and conversion rankings, 30-day unique reach</td><td><code>account_meta_ads</code></td></tr><tr><td>Geo and age</td><td>State and metro by calendar month, plus age delivery</td><td><code>account_meta_geo_month</code></td></tr><tr><td>Ad sets and audiences</td><td>Goal, bid, budget, learning status, age range, locations, custom audiences, placements</td><td><code>account_meta_adsets</code>, <code>account_meta_audiences</code></td></tr><tr><td>Creative text</td><td>Format, headline, body, call to action</td><td><code>account_meta_creative</code></td></tr></tbody></table></div>
+      <p>First run after deploy reloads extra fields for 760 days and geo for about 13 months. Reach in report rows is a sum of daily reach and says so; true 30-day unique reach is shown at ad level.</p>
+    </section>
+
+    <section id="cards">
+      <h2><span>The Meta cards</span><span class="num">&sect; 02</span></h2>
+      <p class="lede">Registered in <code>FD_REGISTRY</code> (category Meta) so each is a library report with a full view, commentary, the Date window and Save to dashboard. Commentary is computed from the numbers; no AI call.</p>
+      <div class="table-wrap"><table><thead><tr><th>Card (key)</th><th>What it shows</th></tr></thead><tbody><tr><td>Meta performance (<code>meta-performance</code>)</td><td>Ads Manager structure by campaign, ad set, ad, day or week: Results, Cost per result, Amount spent, Impressions, Reach, Frequency, CPM, Hook rate, Hold rate, Link clicks, Delivery, Ends, Budget, Bid, rankings. "Choose fields" adds link CTR, cost per click, 3-second plays, ThruPlays, leads, landing page views, website conversions, 30-day unique reach. Column choices are remembered per viewer.</td></tr><tr><td>Meta trend (<code>meta-trend</code>)</td><td>Spend, CPM and cost per result over time, with commentary: spend and CPM against the prior period, four-week direction, campaign concentration, ads ending within 14 days, coverage notes.</td></tr><tr><td>Meta creative (<code>meta-creative</code>)</td><td>Hook and hold rate per ad (10,000+ impressions) against the account median in points, with an outside-reference chip for hook rate and a flag when hold is under 25%.</td></tr><tr><td>Meta geo (<code>meta-geo</code>)</td><td>State or metro, optional campaign filter, share of spend, cost per result, frequency. Button into the Truth Lab market test. Geo is monthly, not daily.</td></tr><tr><td>Meta optimization plan (<code>meta-optimize</code>)</td><td>Meta Relevance Read, proposed changes with approvals, results and notes (see below).</td></tr></tbody></table></div>
+      <p><b>Definitions.</b> Results follow the ad set's goal (ThruPlays, leads, landing page views, link clicks, reach, impressions or website conversions); closest match to Ads Manager, not identical in every case. Hook rate = 3-second plays / video impressions. Hold rate = ThruPlays / 3-second plays (checked against an attached export: 77.5% and 39.6%).</p>
+    </section>
+
+    <section id="benchmarks">
+      <h2><span>Benchmarks and reading metrics together</span><span class="num">&sect; 03</span></h2>
+      <p>The account's own median comes first and an outside reference second, each with source, tier (A, B or gap), date and caveat. Outside figures never silently override the account's own numbers. Hook rate bands (weak under 21%, average about 25%, strong 30% or more) are a vendor study, not a Meta measure; Meta publishes no band for hold rate. Meta CPM for recreation and travel (median about $15.45, range $9.85 to $23.36) appears in commentary.</p>
+      <ul>
+        <li><b>Registry and refresh.</b> <code>EXT_BENCH_SEED</code> plus table <code>external_benchmarks</code>. Weekly refresh Mondays after 6am Eastern: the model reads the named source page and returns only stated figures. A change within 25% applies automatically with a new as-of date; a larger move or failed sanity check waits as <i>proposed</i> for staff.</li>
+        <li><b>Fit rating.</b> Says whether a benchmark suits this client (a $20,000 luxury product is not Best Buy). It uses average order value from the transaction upload (sum of revenue / sum of transactions), then the median transaction window.</li>
+        <li><b>Scope.</b> Single-platform benchmarks are fine for judging one platform on its own. The media-partner-agnostic rule applies only to overall media-mix optimization.</li>
+        <li><b>Reading together.</b> The AI Brain, Ask and voice judge ads on several metrics: hook, hold and cost per ThruPlay, then cost per result and post-click outcomes. Flags: strong hook with weak hold; cost per result up with CPM flat versus both up; low CPM with high frequency. AI Thought TG, "Reading Meta numbers together", sits on every Meta card.</li>
+      </ul>
+    </section>
+
+    <section id="plan">
+      <h2><span>Optimization plan</span><span class="num">&sect; 04</span></h2>
+      <p class="lede">Reads the Facebook setup, the approved Epsilon audience model on the account's products, leads by source, the transaction upload, the customer-by-market upload and Meta delivery by age and state. Every rule is computed; no AI call. Each change shows why (with an evidence tag: Your data, Epsilon model or Idea to test), exact steps, expected result and risk, with buttons Approve, Not now, "I made this change in Meta" and Undo.</p>
+      <div class="table-wrap"><table><thead><tr><th>Change (key)</th><th>Rule</th></tr></thead><tbody><tr><td>Optimize for qualified leads (<code>quality-event</code>)</td><td>Meta leads book at under a third of the best other source (months younger than three excluded for booking lag).</td></tr><tr><td>Age cell test (<code>age-cell</code>)</td><td>Model age index (65 to 74 and 75+) against delivery by age.</td></tr><tr><td>Past-guest lookalike (<code>seed-lookalike</code>)</td><td>Value-based lookalike seeded from past guests.</td></tr><tr><td>Model signals (<code>model-signals</code>)</td><td>Epsilon interests and niches as audience suggestions; labelled a hypothesis.</td></tr><tr><td>Region balance (<code>region-balance</code>)</td><td>Epsilon census-division share against Meta state spend.</td></tr><tr><td>Market lift test (<code>market-lift-test</code>)</td><td>Match market test in the strongest markets; links to the Truth Lab.</td></tr><tr><td>Limited learning (<code>learning-limited</code>)</td><td>Ad sets stuck in limited learning.</td></tr><tr><td>Budget guardrail (<code>test-guardrail</code>)</td><td>20% cap on any test when one ad set holds over 60% of spend.</td></tr><tr><td>Creative rank (<code>creative-rank</code>)</td><td>Below-average ranked ads.</td></tr><tr><td>Creative variety (<code>creative-diversity</code>)</td><td>Few distinct concepts; angles drawn from the Epsilon model and product focus; new ads in their own ad set at 15 to 20% of budget.</td></tr></tbody></table></div>
+      <p><b>Approve</b> on a test-type change creates a draft row in <code>media_tests</code> (the Test Registry). <b>"I made this change in Meta"</b> snapshots the 14 days before and measures cost per result since; it is marked too early under 14 days, and bookings are read after the booking lag.</p>
+      <div class="card card--confirmed"><div class="card-title">Atlas findings from the data on file</div><p>Meta leads become bookings at roughly 0.2 to 0.3% against about 17% for Talk to an Expert. One broad lead-generation ad set holds about three quarters of 2026 spend. The only Epsilon model on file is Warm Water on the Epicurean product; Polar and Cultural have none.</p></div>
+      <div class="card card--warning"><div class="card-title">Why it is not autonomous</div><p>The Meta connection is read-only. Applying a change needs a separate write permission from Meta (ads_management), which is not enabled. Until Todd and the client decide, a person makes each approved change in Ads Manager.</p></div>
+    </section>
+
+    <section id="relevance">
+      <h2><span>Meta Relevance Read</span><span class="num">&sect; 05</span></h2>
+      <p>Extends the platform's Campaign Relevance Score to Meta (Todd, 2026-12-31) rather than inventing a second measure. Same four parts and weights: plan against KPIs 35, creative and copy fit 25, brand fit 15, landing page against ad copy 25. A part with nothing to read shows a dash, the others share the weight, and the read is marked provisional.</p>
+      <ul>
+        <li><b>Plan against KPIs</b> scores the main ad set by what it is rewarded for (reach or clicks 30; leads 40, or 70 if Meta leads book at half the rate of the best source; a conversion event 85).</li>
+        <li><b>Creative and copy fit</b> is a house rubric, not a Meta measure: how many distinct ads spend behaves like, distinct concepts by ad text, and format mix.</li>
+        <li><b>Brand fit and landing page</b> are dashes until ad text is scored against the Voice Guide and destination pages are read.</li>
+      </ul>
+      <p class="cite">Source note: Meta's own post on its retrieval system (Andromeda) says retrieval narrows tens of millions of ads to a few thousand and gives no advice on ad counts or targeting. "Creative is the new targeting" is agency commentary; no figure is presented as a Meta requirement.</p>
+    </section>
+
+    <section id="loop">
+      <h2><span>Closing the loop: how the Brain learns</span><span class="num">&sect; 06</span></h2>
+      <p class="lede">One rule of trust: the account's own measured results outrank the team's notes, which outrank outside benchmarks, which outrank untested ideas.</p>
+      <div class="flow">
+        <div class="flow-step"><div class="flow-num">01</div><div><h4>Performance data, automatic</h4><p>Connected delivery, the benchmark block with fit rating, lead and booking history, the Relevance Read and the changes currently proposed enter the Brain's connected-media context (<code>metaLearningBlock</code>, cached six hours, cleared on any decision).</p></div></div>
+        <div class="flow-step"><div class="flow-num">02</div><div><h4>Human decisions and notes</h4><p>Every card has an optional note. Approve, Not now (with a reason), I made this change and the result each write to the Brain ledger. A Not now reason and "Add what you know about Meta" become lessons (<code>brain_lessons</code>, kind Business fact). A non-admin's lesson waits for an account admin, like every lesson.</p></div></div>
+        <div class="flow-step"><div class="flow-num">03</div><div><h4>Measured outcome and verdict</h4><p>After "I made this change", the card measures against the 14 days before. A person records It worked, It did not work or Not clear yet, in their own words. The numbers are attached and written as a Test result lesson.</p></div></div>
+        <div class="flow-step"><div class="flow-num">04</div><div><h4>The Brain applies it</h4><p>It will not re-recommend a change marked "did not work" unless the data has clearly changed, and labels ideas nobody has tested on this account.</p></div></div>
+      </div>
+      <p>Nothing is learned silently: a result needs a person's verdict. <b>Not built:</b> automatic re-ranking of new proposals from past verdicts.</p>
+    </section>
+
+    <section id="voice">
+      <h2><span>Voice and Ask Verilume</span><span class="num">&sect; 07</span></h2>
+      <p>One shared ElevenLabs agent calls the gateway <code>POST /api/accounts/:id/voice/ask</code> (details in Licensed Integrations, Voice). Nothing changes in the ElevenLabs console when context is added. Read-only context sent with a question:</p>
+      <div class="table-wrap"><table><thead><tr><th>Context</th><th>When</th></tr></thead><tbody><tr><td>Connected Meta numbers, benchmark block, Meta learning block</td><td>Always (through <code>buildConnectedMediaContextForPrompt</code>)</td></tr><tr><td>Test Registry rows and the Truth Lab flow</td><td>Questions about tests, lift, control, holdout or match market</td></tr><tr><td>Epsilon audience models per product</td><td>Questions about audience, model, age, income or targeting</td></tr></tbody></table></div>
+      <p><b>Approving, dismissing or applying a Meta change is a portal action only.</b> A voice token never executes a write; writes are confirm-first.</p>
+    </section>
+
+    <section id="analytics">
+      <h2><span>Feeds Advanced Analytics</span><span class="num">&sect; 08</span></h2>
+      <p>Meta daily delivery is one of the account's spend and outcome sources. It reaches the integrated daily performance data and the forecast and MMM Light inputs as channel spend, so Meta needs consistent flight dates and spend history for the model to read it (see the <a href="lib:product-advanced-analytics-training">Advanced Analytics training guide</a>, section 2, qualification check). The market-lift change here hands off to the Truth Lab and Visualize markets, the same test flow Advanced Analytics uses to settle questions the model is unsure about.</p>
+      <p class="cite">Open: whether data sources get their own section in the Advanced Analytics Product doc, with Meta listed there and described here. Not yet decided.</p>
+    </section>
+    <hr class="rule">
+
+    <section id="endpoints">
+      <h2><span>Endpoint reference</span><span class="num">&sect; 09</span></h2>
+      <div class="table-wrap"><table><thead><tr><th>Endpoint</th><th>Purpose</th></tr></thead><tbody><tr><td><code>GET /api/accounts/:id/meta-report?level=campaign|adset|ad|day|week</code></td><td>Report rows with the chosen fields and computed commentary</td></tr><tr><td><code>GET /api/accounts/:id/meta-geo?geo=region|dma&amp;campaign=</code></td><td>Geo by calendar month</td></tr><tr><td><code>GET /api/accounts/:id/meta-optimize</code></td><td>Plan, Relevance Read, evidence and ad-set table</td></tr><tr><td><code>POST /api/accounts/:id/meta-optimize</code></td><td>Actions: approve, dismiss (reason), applied, reopen, result (verdict), insight (free-text lesson)</td></tr><tr><td><code>GET /api/ops/benchmarks</code>, <code>POST /api/ops/benchmarks/refresh</code>, <code>POST /api/ops/benchmarks/:key/approve|reject</code></td><td>Benchmark review (admin token)</td></tr><tr><td>Connection endpoints</td><td>See Licensed Integrations: <code>meta-oauth-start</code>, <code>meta-adaccounts</code>, <code>meta-connection</code>, <code>meta-daily</code></td></tr></tbody></table></div>
+    </section>
+
+    <section id="data-model">
+      <h2><span>Data model reference</span><span class="num">&sect; 10</span></h2>
+      <div class="table-wrap"><table><thead><tr><th>Table</th><th>Grain</th><th>Notes</th></tr></thead><tbody><tr><td><code>account_meta_daily</code></td><td>account, ad, day</td><td>New: linkclicks, views3s, thruplays, actionsjson</td></tr><tr><td><code>account_meta_ads</code></td><td>account, ad</td><td>Status, goal, budget, bid, end date, rankings, 30-day reach</td></tr><tr><td><code>account_meta_geo_month</code></td><td>account, month, state or metro, age</td><td>Monthly breakdown</td></tr><tr><td><code>account_meta_adsets</code></td><td>account, ad set</td><td>Targeting, learning status, placements</td></tr><tr><td><code>account_meta_audiences</code></td><td>account, audience</td><td>Custom audiences</td></tr><tr><td><code>account_meta_creative</code></td><td>account, ad</td><td>Format, headline, body, call to action</td></tr><tr><td><code>meta_action_state</code></td><td>account, plan item</td><td>Status, title, verdict, lesson, closed time, result JSON, 14-day baseline</td></tr><tr><td><code>external_benchmarks</code></td><td>benchmark key</td><td>Value, source, tier, as-of date, status (applied or proposed)</td></tr><tr><td><code>brain_lessons</code>, <code>ai_brain_contributions</code></td><td>lesson, ledger entry</td><td>Written by decisions and results</td></tr></tbody></table></div>
+    </section>
+
+    <section id="gaps">
+      <h2><span>Known gaps &amp; open items</span><span class="num">&sect; 11 — for product awareness</span></h2>
+      <div class="card card--warning"><div class="card-title">&#9888; Nothing has run against live Meta</div><p>Fields, breakdowns and rate limits for the new pulls are untested. Reports, commentary, plan and lesson writes were tested on sample data and a fake database. Voice blocks were tested with a stub.</p></div>
+      <div class="card card--warning"><div class="card-title">&#9888; Weekly benchmark refresh has not run</div><p>Needs the Anthropic key on the server and the source pages unchanged. The hook rate band comes from one vendor study.</p></div>
+      <div class="card card--flagged"><div class="card-title">&#9873; Meta write access not enabled</div><p>Needs ads_management, App Review for it, and a decision with the client.</p></div>
+      <div class="card"><div class="card-title">Row-level security</div><p>Enabled 2026-12-17 on <code>competitor_price_sources</code>, <code>account_exec_swot</code>, <code>account_competitor_swot</code> and <code>account_audience_briefs</code>. The server connects directly, so it should be unaffected; if the SWOT, price source or audience brief views fail after deploy, check the connection role.</p></div>
+      <div class="card"><div class="card-title">Other gaps</div><p>Brand fit and landing page parts of the Relevance Read are dashes. Google Performance Max has no equivalent read. Past verdicts do not yet re-rank proposals.</p></div>
+    </section>
+
+    <section id="log">
+      <h2><span>Decision log</span><span class="num">&sect; 12</span></h2>
+      <div class="table-wrap"><table><thead><tr><th>Date</th><th>What Todd said</th><th>What it changed</th></tr></thead><tbody><tr><td>2026-12-17</td><td>"MEta should have a dedicated doc."</td><td>This Product doc created, linked from the home page, Media Plan &amp; Budget and Licensed Integrations.</td></tr><tr><td>2026-12-17</td><td>Voice context for tests and audience models.</td><td>Test Registry and Epsilon audience models added to the voice gateway, question-gated and read-only.</td></tr><tr><td>2026-12-31</td><td>"Fit rating is fine."; AOV came from the transaction upload, not the survey.</td><td>Fit rating uses average order value from the transaction upload, then the median transaction window, and names its source.</td></tr><tr><td>2026-12-31</td><td>Meta reports from Ads Manager exports with geo, as Visualizer cards.</td><td>Five Meta cards; Ads Manager column structure as default; widened daily pull; geo by region and metro.</td></tr><tr><td>2026-12-31</td><td>Benchmarks, and evaluating beyond single metrics.</td><td>Benchmark markers, weekly guarded refresh feeding the Brain, evaluate metrics together.</td></tr><tr><td>2026-12-31</td><td>Use the Epsilon model, media habits and AOV geos; "be 1 step away from autonomous updates."</td><td>Optimization plan with approvals and measured results; writing to Meta not enabled.</td></tr><tr><td>2026-12-31</td><td>Andromeda is consistent with the Media + CX relevance score; the Meta conversation extends it.</td><td>Meta Relevance Read on the same four parts and weights.</td></tr><tr><td>2026-12-31</td><td>How to make sure the Brain learns from performance data and human insight.</td><td>Human verdict plus measured numbers written as lessons; Brain context block with a trust order.</td></tr></tbody></table></div>
+    </section>
+
+    <section id="roadmap">
+      <h2><span>Suggested next steps</span><span class="num">&sect; 13</span></h2>
+      <ol>
+        <li><b>Deploy and run one pull against the live LIVE account,</b> then check each new table fills and reconcile report rows with Ads Manager.</li>
+        <li><b>Decide Meta write access</b> with the client, then build apply-with-undo behind the same approvals.</li>
+        <li><b>Re-rank proposals from past verdicts</b> once enough results are closed.</li>
+        <li><b>Score brand fit and landing page</b> to complete the Relevance Read.</li>
+        <li><b>Next channel playbook</b> (recommended Email, then Direct mail) using the same pattern.</li>
+      </ol>
+    </section>
+
+    <div class="foot">Meta — Verilume internal product documentation. Update this document in place and add to the decision log; do not start a new dated notes file. Project note copy: claude/cxmedia-meta-product-doc-2026-12-17.md.</div>
+  </main>
+</div>

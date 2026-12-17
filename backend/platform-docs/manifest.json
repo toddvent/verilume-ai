@@ -15,16 +15,16 @@
     "category": "Product",
     "summary": "Index of the six Product groups, each Product doc, and the client training guides.",
     "audience": "Product and engineering",
-    "updated": "2026-12-16"
+    "updated": "2026-12-17"
   },
   {
     "id": "product-data-uploads",
     "type": "html",
     "title": "Data Uploads & Integrity",
     "category": "Product",
-    "summary": "Universal transaction format, column mapping, all-or-nothing saves, receipts, data catalog.",
+    "summary": "Universal transaction format, column mapping, all-or-nothing saves, receipts, data catalog, customer profile (audience) model upload.",
     "audience": "Product and engineering",
-    "updated": "2026-10-12"
+    "updated": "2026-12-17"
   },
   {
     "id": "product-campaign-management",
@@ -40,9 +40,9 @@
     "type": "html",
     "title": "Licensed Integrations",
     "category": "Product",
-    "summary": "Every third-party vendor: LLMs, Twilio, Postmark, HubSpot, GA4, Snowflake, voice; setup procedures.",
+    "summary": "Every third-party vendor: LLMs, Twilio, Postmark, HubSpot, GA4, Meta (read-only), Google Ads, Snowflake, voice; setup procedures.",
     "audience": "Product and engineering",
-    "updated": "2026-12-16"
+    "updated": "2026-12-17"
   },
   {
     "id": "product-media-plan-budget",
@@ -51,7 +51,16 @@
     "category": "Product",
     "summary": "Plan setup, budget upload and mapping, manual media plan wizard, International scope, reporting.",
     "audience": "Product and engineering",
-    "updated": "2026-12-16"
+    "updated": "2026-12-17"
+  },
+  {
+    "id": "product-meta",
+    "type": "html",
+    "title": "Meta (Facebook and Instagram)",
+    "category": "Product",
+    "summary": "Meta reports as Data Visualizer cards, benchmarks, the optimization plan with approvals, the Relevance Read, how the AI Brain learns, and what voice can see. Read-only connection.",
+    "audience": "Product and engineering",
+    "updated": "2026-12-17"
   },
   {
     "id": "product-pr",
