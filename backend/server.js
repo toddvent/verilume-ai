@@ -25817,6 +25817,25 @@ function trainingContextBlock(accountId, memberId){
   try { const lib = COACH_LIBRARY.slice(0, 15).map(l => l.title + (l.skill ? ' [' + l.skill + ']' : '')); lines.push('Verified library: ' + lib.join('; ')); } catch (e){}
   return lines.join('\n');
 }
+
+// Voice and Ask: test registry and the audience model, loaded only when the question is about them.
+const VOICE_TESTS_RE = /\b(tests?|testing|experiments?|lift|control|holdout|match[ -]?market|truth lab|incremental|geo test|a\/b|hypothesis)\b/i;
+const VOICE_AUDIENCE_RE = /\b(audience|epsilon|warm water|model|persona|age|income|net worth|lookalike|who (are|is)|target(ing)?)\b/i;
+function voiceTestsBlock(accountId, question){
+  if (!VOICE_TESTS_RE.test(String(question || ''))) return '';
+  const rows = db.prepare('SELECT name, testtype, status, primarykpi, startdate, enddate, decision, learning, campaignid FROM media_tests WHERE accountid = ? ORDER BY createdat DESC LIMIT 12').all(accountId);
+  const head = 'TESTS (Test Registry, read only; a new test or its decision is made in the portal and needs a person to confirm). Truth Lab flow: pick a market test, choose test and control markets (Match Market), set a start date, then read lift after the booking lag.';
+  if (!rows.length) return head + '\nNo tests are on file yet.';
+  return head + '\n' + rows.map(r => { const g = k => aliasVal(r, k); return '- ' + g('name') + ' [' + (g('testtype') || 'test') + ', ' + (g('status') || 'draft') + ']' + (g('primarykpi') ? ', KPI ' + g('primarykpi') : '') + (g('startdate') ? ', ' + g('startdate') + ' to ' + (g('enddate') || 'open') : '') + (g('decision') ? ', decision: ' + g('decision') : '') + (g('learning') ? ', lesson: ' + String(g('learning')).slice(0, 160) : ''); }).join('\n');
+}
+function voiceAudienceBlock(accountId, question){
+  if (!VOICE_AUDIENCE_RE.test(String(question || ''))) return '';
+  let prods = []; try { prods = listAccountProducts(accountId); } catch (e){}
+  const withM = prods.filter(p => p.audienceModel && p.audienceModel.status === 'approved');
+  const none = prods.filter(p => !(p.audienceModel && p.audienceModel.status === 'approved')).map(p => p.title);
+  if (!withM.length) return '';
+  return 'AUDIENCE MODELS (customer profile model uploaded per product; index 100 = average, higher over-indexes):\n' + withM.map(p => '- ' + p.title + ': ' + String(audModelText(p.audienceModel, 6) || '').slice(0, 900)).join('\n') + (none.length ? '\nNo audience model on file for: ' + none.join(', ') + '.' : '');
+}
 function voiceContextBundle(accountId, opts){
   const o = opts || {};
   const blocks = [];
@@ -25828,6 +25847,8 @@ function voiceContextBundle(accountId, opts){
   blocks.push(`MOST URGENT (soonest assets due first):\n${urgent.length ? urgent.map(u => `- ${u.name} [${u.campaignCode || u.campaignId}] assets due ${u.assetsDue || '—'}, start ${u.startDate || '—'}, end ${u.endDate || '—'}, status ${u.status}, creative ${u.creativeDisposition || 'undecided'}`).join('\n') : '(no campaigns with due dates)'}`);
   try { blocks.push(buildAccountMonthlyKpiContextForPrompt(accountId).promptBlock); } catch (e){ blocks.push('(monthly KPI report unavailable)'); }
   try { blocks.push(buildConnectedMediaContextForPrompt(accountId).promptBlock); } catch (e){ console.warn('[voice/ask] connected media context failed:', e.message); }
+  try { const tb2 = voiceTestsBlock(accountId, o.question); if (tb2) blocks.push(tb2); } catch (e){ console.warn('[voice/ask] tests context failed:', e.message); }
+  try { const ab2 = voiceAudienceBlock(accountId, o.question); if (ab2) blocks.push(ab2); } catch (e){ console.warn('[voice/ask] audience context failed:', e.message); }
   try { blocks.push(dqContextBlock(accountId, o.question)); } catch (e){ console.warn('[voice/ask] transaction context failed:', e.message); }
   try { blocks.push(dqSetsContextBlock(accountId, o.question)); } catch (e){ console.warn('[voice/ask] uploaded data sets context failed:', e.message); }
   try { blocks.push(gscContextBlock(accountId, o.question)); } catch (e){ console.warn('[voice/ask] search context failed:', e.message); }
@@ -39350,7 +39371,7 @@ async function handleRequestInner(req, res) {
         dbReachable, dbMs, ...(dbError ? { dbError } : {}),
         queues: { claude: aiQueues.anthropic.snapshot(), openai: aiQueues.openai.snapshot(), xai: aiQueues.xai.snapshot(), gemini: aiQueues.gemini.snapshot(), voice: voiceQueue.snapshot() },
         dbHost: (() => { try { return process.env.DATABASE_URL ? new URL(process.env.DATABASE_URL).hostname : null; } catch (e){ return 'unparseable DATABASE_URL'; } })(),
-        buildStamp: '2026-12-31-meta-optimize-3', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
+        buildStamp: '2026-12-31-voice-context-4', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
         interviewWeeklyCap: INTERVIEW_WEEKLY_CAP,
         xaiPrModel: (process.env.XAI_PR_MODEL || '').trim() || null,
         // 2026-09-27 — which vendor integrations this running instance has
@@ -39576,7 +39597,7 @@ async function handleRequestInner(req, res) {
           detail: 'Same demo-only gate — no live SEO/AEO/GEO or press-monitoring vendor is connected yet.'
         }
       ];
-      return sendJson(res, 200, { integrations, notBuilt, buildStamp: '2026-12-31-meta-optimize-3' });
+      return sendJson(res, 200, { integrations, notBuilt, buildStamp: '2026-12-31-voice-context-4' });
     }
 
     // GET /api/ops/docs-search?q=... — 2026-09-12, per direct instruction
