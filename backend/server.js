@@ -24650,6 +24650,17 @@ function buildBrainDumpFacts(accountId, now, prevFacts){
     const lines = [next.length ? `${next.length} campaign${next.length === 1 ? '' : 's'} hit${next.length === 1 ? 's' : ''} market in the next 30 days: ${ready} cleared QA and approval, ${pendQa} still waiting on it, and ${pendAssets} without approved asset selections.` : 'No campaigns are scheduled to start in the next 30 days.'];
     F.growth = { metric: { label: 'Campaign readiness (next 30 days)', value: pct, display: pct != null ? `${pct}% cleared` : 'Nothing scheduled' }, lines, outliers: [], links: [{ label: 'Growth & Performance', tab: 'marketer' }, { label: 'Marketing calendar', step: 'marketingCalendar' }] };
   } catch (e){ F.growth = { metric: { label: 'Campaign readiness (next 30 days)', value: null, display: 'Unavailable' }, lines: ['The campaign pipeline could not be read this week.'], outliers: [], links: [{ label: 'Growth & Performance', tab: 'marketer' }] }; }
+  // Meta: the same executive bullets the Meta cards show, so the weekly edition carries the most significant ones.
+  try {
+    const mc = db.prepare("SELECT status FROM account_meta_connections WHERE accountid = ?").get(accountId);
+    if (F.growth && mc && mc.status === 'connected'){
+      const rep = metaBuildReport(accountId, new URL('http://x/?level=campaign'));
+      if (rep && rep.rows && rep.rows.length && rep.executive && rep.executive.length){
+        rep.executive.slice(0, 3).forEach(b => F.growth.lines.push('Meta: ' + b.text));
+        F.growth.links.push({ label: 'Optimizer (Meta)', tab: 'marketer' });
+      }
+    }
+  } catch (e){ /* Meta lines are optional */ }
   // Analysis: leads against baseline, database health, analysis due.
   try {
     const key = (y, m) => `${y}-${String(m).padStart(2, '0')}`; const byM = {};
@@ -28375,6 +28386,25 @@ function metaCommentary(rows, prevRows, adMap, from, to, nDays, accountId){
   return out;
 }
 function cb0(){ return true; }
+// Executive summary of the Meta commentary: at most five short bullets for the team; everything else stays in the full analysis.
+const META_EXEC_SKIP = /^(Outside reference|Reach and frequency|Your median|Results, video and link-click fields|Meta delivered on|Use the biggest|Results mix|How to judge)/;
+function metaExecShort(t, maxSent){
+  t = String(t || '').replace(/\s+/g, ' ').trim();
+  const parts = t.split(/(?<=[.!?])\s+(?=[A-Z])/);
+  let o = parts.slice(0, maxSent || 2).join(' ').trim();
+  if (o.length > 300) o = parts[0].trim();
+  if (o.length > 300) o = o.slice(0, 297).replace(/\s+\S*$/, '') + '...';
+  return o;
+}
+function metaExecutive(notes){
+  const list = (notes || []).filter(n => n && n.text && n.tone !== 'guide' && !META_EXEC_SKIP.test(n.text));
+  const pick = []; const take = (n) => { if (pick.length < 5 && !pick.includes(n)) pick.push(n); };
+  list.filter(n => n.tone === 'headline').slice(0, 1).forEach(take);
+  list.filter(n => n.tone === 'flag').slice(0, 3).forEach(take);
+  list.filter(n => n.tone === 'up' || n.tone === 'down').forEach(take);
+  list.filter(n => n.tone === 'note').forEach(take);
+  return pick.map(n => ({ tone: n.tone, text: metaExecShort(n.text, n.tone === 'flag' ? 3 : 2) }));
+}
 function metaClip(s){ s = String(s || ''); return s.length > 70 ? s.slice(0, 67) + '...' : s; }
 function metaAdMap(accountId){ const m = {}; try { db.prepare('SELECT * FROM account_meta_ads WHERE accountid = ?').all(accountId).forEach(a => { m[a.adid] = a; }); } catch (e) {} return m; }
 function metaReportRange(u){
@@ -28382,6 +28412,9 @@ function metaReportRange(u){
   return { from, to, nDays: pdDaysBetween(from, to) + 1 };
 }
 function metaBuildReport(accountId, u){
+  const r = metaBuildReportRaw(accountId, u); if (r && r.commentary) r.executive = metaExecutive(r.commentary); return r;
+}
+function metaBuildReportRaw(accountId, u){
   const R = metaReportRange(u);
   if (R.nDays > 800 || R.nDays < 1) return { error: 'range is limited to 800 days' };
   const level = ['campaign', 'adset', 'ad', 'day', 'week'].includes(u.searchParams.get('level')) ? u.searchParams.get('level') : 'campaign';
@@ -28414,6 +28447,9 @@ function metaBuildReport(accountId, u){
     commentary: metaCommentary(rows, prevRows, adMap, R.from, R.to, R.nDays, accountId), covered: { days: totals.days, extras: totals.extras } };
 }
 function metaBuildGeo(accountId, u){
+  const r = metaBuildGeoRaw(accountId, u); if (r && r.commentary) r.executive = metaExecutive(r.commentary); return r;
+}
+function metaBuildGeoRaw(accountId, u){
   const R = metaReportRange(u); const gt = u.searchParams.get('geo') === 'dma' ? 'dma' : 'region'; const camp = String(u.searchParams.get('campaign') || '');
   const m0 = R.from.slice(0, 7), m1 = R.to.slice(0, 7);
   let rows = db.prepare('SELECT * FROM account_meta_geo_month WHERE accountid = ? AND geotype = ? AND month >= ? AND month <= ?').all(accountId, gt, m0, m1);
@@ -39380,7 +39416,7 @@ async function handleRequestInner(req, res) {
         dbReachable, dbMs, ...(dbError ? { dbError } : {}),
         queues: { claude: aiQueues.anthropic.snapshot(), openai: aiQueues.openai.snapshot(), xai: aiQueues.xai.snapshot(), gemini: aiQueues.gemini.snapshot(), voice: voiceQueue.snapshot() },
         dbHost: (() => { try { return process.env.DATABASE_URL ? new URL(process.env.DATABASE_URL).hostname : null; } catch (e){ return 'unparseable DATABASE_URL'; } })(),
-        buildStamp: '2026-12-31-optimizer-1', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
+        buildStamp: '2026-12-31-meta-exec-1', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
         interviewWeeklyCap: INTERVIEW_WEEKLY_CAP,
         xaiPrModel: (process.env.XAI_PR_MODEL || '').trim() || null,
         // 2026-09-27 — which vendor integrations this running instance has
@@ -39606,7 +39642,7 @@ async function handleRequestInner(req, res) {
           detail: 'Same demo-only gate — no live SEO/AEO/GEO or press-monitoring vendor is connected yet.'
         }
       ];
-      return sendJson(res, 200, { integrations, notBuilt, buildStamp: '2026-12-31-optimizer-1' });
+      return sendJson(res, 200, { integrations, notBuilt, buildStamp: '2026-12-31-meta-exec-1' });
     }
 
     // GET /api/ops/docs-search?q=... — 2026-09-12, per direct instruction
