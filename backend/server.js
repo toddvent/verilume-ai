@@ -27648,10 +27648,12 @@ async function pdPullGa4Account(account, forceBackfill){
   const kinds = ['base'].concat(settings.sets);
   db.prepare('INSERT INTO ga4_pull_runs (id, accountid, startedat, status, fromday, today) VALUES (?,?,?,?,?,?)').run(id, account.accountId, new Date().toISOString(), 'running', pdAddDays(today, -PD_BACKFILL_DAYS), toDay);
   let stored = 0, truncated = false, sampled = false; const notes = []; let failed = null;
+  const failedWin = []; const backfillKinds = {}; const unresolved = {};
   const pullKind = async (kind) => {
     try {
       const done = db.prepare('SELECT doneat FROM ga4_backfill_state WHERE accountid = ? AND kind = ?').get(account.accountId, kind);
       const backfill = forceBackfill || !(done && done.doneat);
+      backfillKinds[kind] = backfill;
       const startDay = pdAddDays(today, backfill ? -PD_BACKFILL_DAYS : -PD_REPULL_DAYS);
       let kindRows = 0, kindTrunc = false, badChunks = 0, lastErr = '';
       // Newest 90 days first, then older history behind it.
@@ -27664,13 +27666,12 @@ async function pdPullGa4Account(account, forceBackfill){
           const r = await fetchGa4Set(account.analyticsGa4PropertyId, a, b, kind === 'base' ? null : GA4_DETAIL_SETS[kind], await ga4TokenForAccount(account.accountId));
           kindRows += pdStoreRows(account.accountId, kind, r.rows);
           kindTrunc = kindTrunc || r.truncated; truncated = truncated || r.truncated; sampled = sampled || r.sampled;
-        } catch (e){ badChunks++; lastErr = String(e && e.message || e).slice(0, 120); failed = failed || { reason: e && e.ga4Status || 'error', message: e && e.message }; notes.push(kind + ' ' + a + ' to ' + b + ' failed: ' + lastErr); }
-        try { db.prepare('UPDATE ga4_pull_runs SET rowsstored=?, message=? WHERE id=?').run(stored + kindRows, ('in progress, ' + kind + ' through ' + a + ' · ' + notes.join(' · ')).slice(0, 900), id); } catch (e2){}
+        } catch (e){ badChunks++; lastErr = String(e && e.message || e).slice(0, 120); failedWin.push({ kind, a, b, err: lastErr }); }
+        try { db.prepare('UPDATE ga4_pull_runs SET rowsstored=?, message=? WHERE id=?').run(stored + kindRows, ('in progress, ' + kind + ' through ' + a + ' · ' + failedWin.length + ' window(s) to retry · ' + notes.join(' · ')).slice(0, 900), id); } catch (e2){}
         b = pdAddDays(a, -1);
       }
       stored += kindRows;
-      if (backfill && !badChunks) db.prepare('INSERT INTO ga4_backfill_state (accountid, kind, doneat) VALUES (?,?,?) ON CONFLICT(accountid, kind) DO UPDATE SET doneat=excluded.doneat').run(account.accountId, kind, new Date().toISOString());
-      notes.push(kind + ': ' + kindRows + (backfill ? ' (history)' : '') + (kindTrunc ? ' (some rows grouped as other)' : '') + (badChunks ? ' (' + badChunks + ' slice(s) failed: ' + lastErr + '; will retry next pull)' : ''));
+      notes.push(kind + ': ' + kindRows + (backfill ? ' (history)' : '') + (kindTrunc ? ' (some rows grouped as other)' : ''));
     } catch (e){
       failed = failed || { reason: e && e.ga4Status || 'error', message: e && e.message };
       notes.push(kind + ': failed — ' + String(e && e.message || e).slice(0, 160));
@@ -27679,6 +27680,30 @@ async function pdPullGa4Account(account, forceBackfill){
   // Four categories at a time (GA4 allows several at once per property).
   const queue = kinds.slice();
   await Promise.all([0, 1, 2, 3].map(async () => { while (queue.length) await pullKind(queue.shift()); }));
+  // Second pass: each failed window alone (nothing else running), newest first; if the whole window still times out, one day at a time.
+  failedWin.sort((x, y) => (x.b < y.b ? 1 : -1));
+  for (const w of failedWin){
+    const set = w.kind === 'base' ? null : GA4_DETAIL_SETS[w.kind];
+    let n = 0, ok = true, lastErr = w.err;
+    try {
+      const r = await fetchGa4Set(account.analyticsGa4PropertyId, w.a, w.b, set, await ga4TokenForAccount(account.accountId));
+      n = pdStoreRows(account.accountId, w.kind, r.rows); truncated = truncated || r.truncated; sampled = sampled || r.sampled;
+    } catch (e1){
+      for (let d = w.b; d >= w.a; d = pdAddDays(d, -1)){
+        try {
+          const r = await fetchGa4Set(account.analyticsGa4PropertyId, d, d, set, await ga4TokenForAccount(account.accountId));
+          n += pdStoreRows(account.accountId, w.kind, r.rows);
+        } catch (e2){ ok = false; lastErr = String(e2 && e2.message || e2).slice(0, 120); notes.push(w.kind + ' ' + d + ' failed: ' + lastErr); }
+      }
+    }
+    stored += n;
+    if (!ok){ unresolved[w.kind] = (unresolved[w.kind] || 0) + 1; failed = failed || { reason: 'error', message: lastErr }; }
+    else notes.push(w.kind + ' ' + w.a + ' to ' + w.b + ' recovered on retry (' + n + ' rows)');
+    try { db.prepare('UPDATE ga4_pull_runs SET rowsstored=?, message=? WHERE id=?').run(stored, ('retrying failed windows · ' + notes.join(' · ')).slice(0, 900), id); } catch (e3){}
+  }
+  Object.keys(backfillKinds).forEach(k => {
+    if (backfillKinds[k] && !unresolved[k]) db.prepare('INSERT INTO ga4_backfill_state (accountid, kind, doneat) VALUES (?,?,?) ON CONFLICT(accountid, kind) DO UPDATE SET doneat=excluded.doneat').run(account.accountId, k, new Date().toISOString());
+  });
   const status = failed ? (stored ? 'partial' : 'failed') : 'ok';
   db.prepare('UPDATE ga4_pull_runs SET status=?, finishedat=?, rowsstored=?, truncated=?, sampled=?, message=? WHERE id=?')
     .run(status, new Date().toISOString(), stored, truncated ? 1 : 0, sampled ? 1 : 0, notes.join(' · ').slice(0, 900), id);
@@ -39458,7 +39483,7 @@ async function handleRequestInner(req, res) {
         dbReachable, dbMs, ...(dbError ? { dbError } : {}),
         queues: { claude: aiQueues.anthropic.snapshot(), openai: aiQueues.openai.snapshot(), xai: aiQueues.xai.snapshot(), gemini: aiQueues.gemini.snapshot(), voice: voiceQueue.snapshot() },
         dbHost: (() => { try { return process.env.DATABASE_URL ? new URL(process.env.DATABASE_URL).hostname : null; } catch (e){ return 'unparseable DATABASE_URL'; } })(),
-        buildStamp: '2026-12-31-ga4-manage-4', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
+        buildStamp: '2026-12-31-ga4-manage-5', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
         interviewWeeklyCap: INTERVIEW_WEEKLY_CAP,
         xaiPrModel: (process.env.XAI_PR_MODEL || '').trim() || null,
         // 2026-09-27 — which vendor integrations this running instance has
@@ -39684,7 +39709,7 @@ async function handleRequestInner(req, res) {
           detail: 'Same demo-only gate — no live SEO/AEO/GEO or press-monitoring vendor is connected yet.'
         }
       ];
-      return sendJson(res, 200, { integrations, notBuilt, buildStamp: '2026-12-31-ga4-manage-4' });
+      return sendJson(res, 200, { integrations, notBuilt, buildStamp: '2026-12-31-ga4-manage-5' });
     }
 
     // GET /api/ops/docs-search?q=... — 2026-09-12, per direct instruction
