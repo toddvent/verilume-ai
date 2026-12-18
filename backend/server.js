@@ -27523,6 +27523,9 @@ createTableIfNeeded(`
     updatedat TEXT NOT NULL
   );
 `);
+try { db.exec('ALTER TABLE account_ga4_history_settings ADD COLUMN IF NOT EXISTS historymonths INTEGER'); } catch (e) { /* ok */ }
+// How far back a client wants (Todd, 2026-12-18): 3, 6, 13 or 25 months; 13 when not chosen.
+const PD_WINDOW_DAYS = { 3: 90, 6: 183, 13: 396, 25: 760 };
 createTableIfNeeded(`
   CREATE TABLE IF NOT EXISTS ga4_backfill_state (
     accountid TEXT NOT NULL,
@@ -27581,7 +27584,7 @@ async function fetchGa4Set(propertyId, fromDay, toDay, set, tokenIn){
     // Each request gets 3 minutes and one retry, so one stuck call can never stall a whole pull.
     let resp = null, data = {};
     for (let attempt = 0; attempt < 2; attempt++){
-      const ac = new AbortController(); const timer = setTimeout(() => ac.abort(), 180000);
+      const ac = new AbortController(); const timer = setTimeout(() => ac.abort(), 75000);
       try {
         resp = await fetch(`https://analyticsdata.googleapis.com/v1beta/properties/${encodeURIComponent(propertyId)}:runReport`, {
           method: 'POST', signal: ac.signal,
@@ -27593,7 +27596,8 @@ async function fetchGa4Set(propertyId, fromDay, toDay, set, tokenIn){
         if (resp.status < 500 && resp.status !== 429) break;
       } catch (e){
         clearTimeout(timer);
-        if (attempt === 1) throw new Error(e && e.name === 'AbortError' ? 'GA4 did not answer in 3 minutes' : String(e && e.message || e));
+        if (e && e.name === 'AbortError') throw new Error('GA4 did not answer in 75 seconds');
+        if (attempt === 1) throw new Error(String(e && e.message || e));
       }
     }
     if (!resp.ok){
@@ -27633,9 +27637,10 @@ function pdStoreRows(accountId, kind, rows){
 }
 
 function pdHistorySettings(accountId){
-  const r = db.prepare('SELECT enabled, sets, activatedat, activatedby FROM account_ga4_history_settings WHERE accountid = ?').get(accountId);
+  const r = db.prepare('SELECT enabled, sets, activatedat, activatedby, historymonths FROM account_ga4_history_settings WHERE accountid = ?').get(accountId);
   let sets = []; try { sets = JSON.parse(r && r.sets || '[]').filter(k => GA4_DETAIL_SETS[k]); } catch (e){ sets = []; }
-  return { enabled: !!(r && r.enabled), sets, activatedAt: r && r.activatedat || null, activatedBy: r && r.activatedby || null };
+  const hm = PD_WINDOW_DAYS[Number(r && r.historymonths)] ? Number(r.historymonths) : 13;
+  return { enabled: !!(r && r.enabled), sets, activatedAt: r && r.activatedat || null, activatedBy: r && r.activatedby || null, historyMonths: hm, historyDays: PD_WINDOW_DAYS[hm] };
 }
 
 // Pull one account: the base daily report plus each detail set the client switched on. A set is backfilled the first time it is
@@ -27646,28 +27651,41 @@ async function pdPullGa4Account(account, forceBackfill){
   const today = pdToday(); const toDay = pdAddDays(today, -1);
   const settings = pdHistorySettings(account.accountId);
   const kinds = ['base'].concat(settings.sets);
-  db.prepare('INSERT INTO ga4_pull_runs (id, accountid, startedat, status, fromday, today) VALUES (?,?,?,?,?,?)').run(id, account.accountId, new Date().toISOString(), 'running', pdAddDays(today, -PD_BACKFILL_DAYS), toDay);
+  db.prepare('INSERT INTO ga4_pull_runs (id, accountid, startedat, status, fromday, today) VALUES (?,?,?,?,?,?)').run(id, account.accountId, new Date().toISOString(), 'running', pdAddDays(today, -settings.historyDays), toDay);
   let stored = 0, truncated = false, sampled = false; const notes = []; let failed = null;
-  const failedWin = []; const backfillKinds = {}; const unresolved = {};
+  const failedWin = []; const backfillKinds = {}; const unresolved = {}; let reqMs = 0, reqN = 0;
   const pullKind = async (kind) => {
     try {
       const done = db.prepare('SELECT doneat FROM ga4_backfill_state WHERE accountid = ? AND kind = ?').get(account.accountId, kind);
       const backfill = forceBackfill || !(done && done.doneat);
       backfillKinds[kind] = backfill;
-      const startDay = pdAddDays(today, backfill ? -PD_BACKFILL_DAYS : -PD_REPULL_DAYS);
+      const startDay = pdAddDays(today, backfill ? -settings.historyDays : -PD_REPULL_DAYS);
       let kindRows = 0, kindTrunc = false, badChunks = 0, lastErr = '';
       // Newest 90 days first, then older history behind it.
       // Busy reports use smaller windows so each request answers in time.
-      const span = kind === 'base' ? 14 : (kind === 'utm' || kind === 'engagement') ? 90 : 30;
+      const span = kind === 'base' ? 3 : (kind === 'utm' || kind === 'engagement') ? 30 : 7;
       let b = toDay;
       while (b >= startDay){
         const a = pdAddDays(b, -(span - 1)) > startDay ? pdAddDays(b, -(span - 1)) : startDay;
+        let skip = false;
+        if (backfill && b < pdAddDays(today, -PD_REPULL_DAYS)){
+          try {
+            const have = kind === 'base'
+              ? db.prepare('SELECT COUNT(DISTINCT day) AS n FROM account_ga4_daily WHERE accountid = ? AND day >= ? AND day <= ?').get(account.accountId, a, b)
+              : db.prepare('SELECT COUNT(DISTINCT day) AS n FROM account_ga4_detail WHERE accountid = ? AND kind = ? AND day >= ? AND day <= ?').get(account.accountId, kind, a, b);
+            const want = Math.round((new Date(b + 'T00:00:00Z') - new Date(a + 'T00:00:00Z')) / 86400000) + 1;
+            if (have && Number(have.n) >= want) skip = true;
+          } catch (eS){}
+        }
+        if (skip){ b = pdAddDays(a, -1); continue; }
         try {
+          const t0 = Date.now();
           const r = await fetchGa4Set(account.analyticsGa4PropertyId, a, b, kind === 'base' ? null : GA4_DETAIL_SETS[kind], await ga4TokenForAccount(account.accountId));
+          reqMs += Date.now() - t0; reqN++;
           kindRows += pdStoreRows(account.accountId, kind, r.rows);
           kindTrunc = kindTrunc || r.truncated; truncated = truncated || r.truncated; sampled = sampled || r.sampled;
         } catch (e){ badChunks++; lastErr = String(e && e.message || e).slice(0, 120); failedWin.push({ kind, a, b, err: lastErr }); }
-        try { db.prepare('UPDATE ga4_pull_runs SET rowsstored=?, message=? WHERE id=?').run(stored + kindRows, ('in progress, ' + kind + ' through ' + a + ' · ' + failedWin.length + ' window(s) to retry · ' + notes.join(' · ')).slice(0, 900), id); } catch (e2){}
+        try { db.prepare('UPDATE ga4_pull_runs SET rowsstored=?, message=? WHERE id=?').run(stored + kindRows, ('in progress, ' + kind + ' through ' + a + ' · ' + failedWin.length + ' window(s) to retry · avg ' + (reqN ? Math.round(reqMs / reqN / 1000) : 0) + 's per request · ' + notes.join(' · ')).slice(0, 900), id); } catch (e2){}
         b = pdAddDays(a, -1);
       }
       stored += kindRows;
@@ -39483,7 +39501,7 @@ async function handleRequestInner(req, res) {
         dbReachable, dbMs, ...(dbError ? { dbError } : {}),
         queues: { claude: aiQueues.anthropic.snapshot(), openai: aiQueues.openai.snapshot(), xai: aiQueues.xai.snapshot(), gemini: aiQueues.gemini.snapshot(), voice: voiceQueue.snapshot() },
         dbHost: (() => { try { return process.env.DATABASE_URL ? new URL(process.env.DATABASE_URL).hostname : null; } catch (e){ return 'unparseable DATABASE_URL'; } })(),
-        buildStamp: '2026-12-31-ga4-manage-5', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
+        buildStamp: '2026-12-31-ga4-manage-7', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
         interviewWeeklyCap: INTERVIEW_WEEKLY_CAP,
         xaiPrModel: (process.env.XAI_PR_MODEL || '').trim() || null,
         // 2026-09-27 — which vendor integrations this running instance has
@@ -39709,7 +39727,7 @@ async function handleRequestInner(req, res) {
           detail: 'Same demo-only gate — no live SEO/AEO/GEO or press-monitoring vendor is connected yet.'
         }
       ];
-      return sendJson(res, 200, { integrations, notBuilt, buildStamp: '2026-12-31-ga4-manage-5' });
+      return sendJson(res, 200, { integrations, notBuilt, buildStamp: '2026-12-31-ga4-manage-7' });
     }
 
     // GET /api/ops/docs-search?q=... — 2026-09-12, per direct instruction
@@ -45715,6 +45733,11 @@ Submit your response via the campaign_intake_turn tool.`;
         db.prepare(`INSERT INTO account_ga4_history_settings (accountid, enabled, sets, activatedat, activatedby, updatedat) VALUES (?,?,?,?,?,?)
           ON CONFLICT(accountid) DO UPDATE SET enabled=excluded.enabled, sets=excluded.sets, activatedat=COALESCE(account_ga4_history_settings.activatedat, excluded.activatedat), activatedby=COALESCE(account_ga4_history_settings.activatedby, excluded.activatedby), updatedat=excluded.updatedat`)
           .run(accountId, wantOn ? 1 : 0, JSON.stringify(sets), wantOn ? now : null, wantOn ? String(body.by || '').slice(0, 120) : null, now);
+        const hmWant = Number(body.historyMonths);
+        if (PD_WINDOW_DAYS[hmWant] && hmWant !== prev.historyMonths){
+          db.prepare('UPDATE account_ga4_history_settings SET historymonths = ? WHERE accountid = ?').run(hmWant, accountId);
+          db.prepare('DELETE FROM ga4_backfill_state WHERE accountid = ?').run(accountId);  // re-check the new window; days already stored are skipped
+        }
         // Turning it on (or adding a set) starts the pull now rather than waiting for the next hourly look; the page shows progress.
         const runningNow = db.prepare("SELECT 1 FROM ga4_pull_runs WHERE accountid = ? AND status = 'running' AND startedat > ?").get(accountId, new Date(Date.now() - 30 * 60 * 1000).toISOString());
         if (wantOn && !runningNow && (ga4ServiceAccount || ga4OauthConn(accountId))){
@@ -45727,7 +45750,7 @@ Submit your response via the campaign_intake_turn tool.`;
       const detail = db.prepare('SELECT kind, MIN(day) AS first, MAX(day) AS last, COUNT(*) AS n FROM account_ga4_detail WHERE accountid = ? GROUP BY kind').all(accountId);
       return sendJson(res, 200, {
         configured: !!ga4ServiceAccount || googleOauthReady(), viaGoogle: !!ga4OauthConn(accountId), serviceAccountEmail: (ga4ServiceAccount && !ga4OauthConn(accountId)) ? ga4ServiceAccount.client_email : null,
-        propertyOnFile: !!account.analyticsGa4PropertyId, propertyId: account.analyticsGa4PropertyId || null, timeZone: PD_TZ, historyMonths: 25,
+        propertyOnFile: !!account.analyticsGa4PropertyId, propertyId: account.analyticsGa4PropertyId || null, timeZone: PD_TZ, historyMonths: st.historyMonths, windowChoices: [3, 6, 13, 25],
         enabled: st.enabled, sets: st.sets, activatedAt: st.activatedAt,
         available: Object.keys(GA4_DETAIL_SETS).map(k => ({ key: k, label: GA4_DETAIL_SETS[k].label, help: GA4_DETAIL_SETS[k].help })),
         lastRun, coverage: { base, detail }
