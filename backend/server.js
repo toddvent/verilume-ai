@@ -27572,17 +27572,30 @@ async function fetchGa4Set(propertyId, fromDay, toDay, set, tokenIn){
   const mets = set ? set.metrics : ['sessions', 'engagedSessions', 'totalUsers', 'keyEvents'];
   const LIMIT = 100000, MAXPAGES = set ? 10 : 20; let offset = 0; const rows = []; let truncated = false, sampled = false;
   for (let page = 0; page < MAXPAGES; page++){
-    const resp = await fetch(`https://analyticsdata.googleapis.com/v1beta/properties/${encodeURIComponent(propertyId)}:runReport`, {
-      method: 'POST',
-      headers: { 'Authorization': `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        dateRanges: [{ startDate: fromDay, endDate: toDay }],
-        dimensions: [{ name: 'date' }].concat(dims.map(name => ({ name }))),
-        metrics: mets.map(name => ({ name })),
-        limit: LIMIT, offset
-      })
+    const reqBody = JSON.stringify({
+      dateRanges: [{ startDate: fromDay, endDate: toDay }],
+      dimensions: [{ name: 'date' }].concat(dims.map(name => ({ name }))),
+      metrics: mets.map(name => ({ name })),
+      limit: LIMIT, offset
     });
-    const data = await resp.json().catch(() => ({}));
+    // Each request gets 90 seconds and one retry, so one stuck call can never stall a whole pull.
+    let resp = null, data = {};
+    for (let attempt = 0; attempt < 2; attempt++){
+      const ac = new AbortController(); const timer = setTimeout(() => ac.abort(), 90000);
+      try {
+        resp = await fetch(`https://analyticsdata.googleapis.com/v1beta/properties/${encodeURIComponent(propertyId)}:runReport`, {
+          method: 'POST', signal: ac.signal,
+          headers: { 'Authorization': `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
+          body: reqBody
+        });
+        data = await resp.json().catch(() => ({}));
+        clearTimeout(timer);
+        if (resp.status < 500 && resp.status !== 429) break;
+      } catch (e){
+        clearTimeout(timer);
+        if (attempt === 1) throw new Error(e && e.name === 'AbortError' ? 'GA4 did not answer in time' : String(e && e.message || e));
+      }
+    }
     if (!resp.ok){
       const err = new Error((data && data.error && data.error.message) || `GA4 Data API responded ${resp.status}`);
       err.ga4Status = (data && data.error && data.error.status) || 'ERROR'; throw err;
@@ -27635,27 +27648,34 @@ async function pdPullGa4Account(account, forceBackfill){
   const kinds = ['base'].concat(settings.sets);
   db.prepare('INSERT INTO ga4_pull_runs (id, accountid, startedat, status, fromday, today) VALUES (?,?,?,?,?,?)').run(id, account.accountId, new Date().toISOString(), 'running', pdAddDays(today, -PD_BACKFILL_DAYS), toDay);
   let stored = 0, truncated = false, sampled = false; const notes = []; let failed = null;
-  for (const kind of kinds){
+  const pullKind = async (kind) => {
     try {
       const done = db.prepare('SELECT doneat FROM ga4_backfill_state WHERE accountid = ? AND kind = ?').get(account.accountId, kind);
       const backfill = forceBackfill || !(done && done.doneat);
-      let a = pdAddDays(today, backfill ? -PD_BACKFILL_DAYS : -PD_REPULL_DAYS);
-      let kindRows = 0, kindTrunc = false;
-      while (a <= toDay){
-        const b = pdAddDays(a, 89) < toDay ? pdAddDays(a, 89) : toDay;
-        const r = await fetchGa4Set(account.analyticsGa4PropertyId, a, b, kind === 'base' ? null : GA4_DETAIL_SETS[kind], await ga4TokenForAccount(account.accountId));
-        kindRows += pdStoreRows(account.accountId, kind, r.rows);
-        kindTrunc = kindTrunc || r.truncated; truncated = truncated || r.truncated; sampled = sampled || r.sampled;
-        a = pdAddDays(b, 1);
+      const startDay = pdAddDays(today, backfill ? -PD_BACKFILL_DAYS : -PD_REPULL_DAYS);
+      let kindRows = 0, kindTrunc = false, badChunks = 0, lastErr = '';
+      // Newest 90 days first, then older history behind it.
+      let b = toDay;
+      while (b >= startDay){
+        const a = pdAddDays(b, -89) > startDay ? pdAddDays(b, -89) : startDay;
+        try {
+          const r = await fetchGa4Set(account.analyticsGa4PropertyId, a, b, kind === 'base' ? null : GA4_DETAIL_SETS[kind], await ga4TokenForAccount(account.accountId));
+          kindRows += pdStoreRows(account.accountId, kind, r.rows);
+          kindTrunc = kindTrunc || r.truncated; truncated = truncated || r.truncated; sampled = sampled || r.sampled;
+        } catch (e){ badChunks++; lastErr = String(e && e.message || e).slice(0, 120); failed = failed || { reason: e && e.ga4Status || 'error', message: e && e.message }; }
+        b = pdAddDays(a, -1);
       }
       stored += kindRows;
-      if (backfill) db.prepare('INSERT INTO ga4_backfill_state (accountid, kind, doneat) VALUES (?,?,?) ON CONFLICT(accountid, kind) DO UPDATE SET doneat=excluded.doneat').run(account.accountId, kind, new Date().toISOString());
-      notes.push(kind + ': ' + kindRows + (backfill ? ' (history)' : '') + (kindTrunc ? ' (some rows grouped as other)' : ''));
+      if (backfill && !badChunks) db.prepare('INSERT INTO ga4_backfill_state (accountid, kind, doneat) VALUES (?,?,?) ON CONFLICT(accountid, kind) DO UPDATE SET doneat=excluded.doneat').run(account.accountId, kind, new Date().toISOString());
+      notes.push(kind + ': ' + kindRows + (backfill ? ' (history)' : '') + (kindTrunc ? ' (some rows grouped as other)' : '') + (badChunks ? ' (' + badChunks + ' slice(s) failed: ' + lastErr + '; will retry next pull)' : ''));
     } catch (e){
       failed = failed || { reason: e && e.ga4Status || 'error', message: e && e.message };
       notes.push(kind + ': failed — ' + String(e && e.message || e).slice(0, 160));
     }
-  }
+  };
+  // Three categories at a time (GA4 allows several at once per property).
+  const queue = kinds.slice();
+  await Promise.all([0, 1, 2].map(async () => { while (queue.length) await pullKind(queue.shift()); }));
   const status = failed ? (stored ? 'partial' : 'failed') : 'ok';
   db.prepare('UPDATE ga4_pull_runs SET status=?, finishedat=?, rowsstored=?, truncated=?, sampled=?, message=? WHERE id=?')
     .run(status, new Date().toISOString(), stored, truncated ? 1 : 0, sampled ? 1 : 0, notes.join(' · ').slice(0, 900), id);
@@ -39435,7 +39455,7 @@ async function handleRequestInner(req, res) {
         dbReachable, dbMs, ...(dbError ? { dbError } : {}),
         queues: { claude: aiQueues.anthropic.snapshot(), openai: aiQueues.openai.snapshot(), xai: aiQueues.xai.snapshot(), gemini: aiQueues.gemini.snapshot(), voice: voiceQueue.snapshot() },
         dbHost: (() => { try { return process.env.DATABASE_URL ? new URL(process.env.DATABASE_URL).hostname : null; } catch (e){ return 'unparseable DATABASE_URL'; } })(),
-        buildStamp: '2026-12-31-ga4-manage-2', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
+        buildStamp: '2026-12-31-ga4-manage-3', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
         interviewWeeklyCap: INTERVIEW_WEEKLY_CAP,
         xaiPrModel: (process.env.XAI_PR_MODEL || '').trim() || null,
         // 2026-09-27 — which vendor integrations this running instance has
@@ -39661,7 +39681,7 @@ async function handleRequestInner(req, res) {
           detail: 'Same demo-only gate — no live SEO/AEO/GEO or press-monitoring vendor is connected yet.'
         }
       ];
-      return sendJson(res, 200, { integrations, notBuilt, buildStamp: '2026-12-31-ga4-manage-2' });
+      return sendJson(res, 200, { integrations, notBuilt, buildStamp: '2026-12-31-ga4-manage-3' });
     }
 
     // GET /api/ops/docs-search?q=... — 2026-09-12, per direct instruction
