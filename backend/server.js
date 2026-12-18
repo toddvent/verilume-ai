@@ -28432,17 +28432,23 @@ function metaBuildReportRaw(accountId, u){
   if (R.nDays > 800 || R.nDays < 1) return { error: 'range is limited to 800 days' };
   const level = ['campaign', 'adset', 'ad', 'day', 'week'].includes(u.searchParams.get('level')) ? u.searchParams.get('level') : 'campaign';
   const q = 'SELECT * FROM account_meta_daily WHERE accountid = ? AND day >= ? AND day <= ?';
-  const rows = db.prepare(q).all(accountId, R.from, R.to);
+  // Drill-down: ?campaign=<id> keeps one campaign, ?adset=<id> keeps one ad set, so the ad sets of a campaign and the ads of an ad set read like Meta's own reports.
+  const fCamp = String(u.searchParams.get('campaign') || ''), fSet = String(u.searchParams.get('adset') || '');
+  const keep = r => (!fCamp || r.campaignid === fCamp) && (!fSet || r.adsetid === fSet);
+  const rows = db.prepare(q).all(accountId, R.from, R.to).filter(keep);
   const pTo = pdAddDays(R.from, -1), pFrom = pdAddDays(pTo, -(R.nDays - 1));
-  const prevRows = db.prepare(q).all(accountId, pFrom, pTo);
+  const prevRows = db.prepare(q).all(accountId, pFrom, pTo).filter(keep);
   const adMap = metaAdMap(accountId);
+  const parent = {};
+  if (fCamp){ const x = rows.find(r => r.campaignid === fCamp) || db.prepare('SELECT campaignid, campaignname FROM account_meta_daily WHERE accountid = ? AND campaignid = ? LIMIT 1').get(accountId, fCamp); if (x) parent.campaign = { id: fCamp, name: x.campaignname || fCamp }; }
+  if (fSet){ const x = rows.find(r => r.adsetid === fSet) || db.prepare('SELECT adsetid, adsetname, campaignid, campaignname FROM account_meta_daily WHERE accountid = ? AND adsetid = ? LIMIT 1').get(accountId, fSet); if (x){ parent.adset = { id: fSet, name: x.adsetname || fSet }; if (!parent.campaign && x.campaignid) parent.campaign = { id: x.campaignid, name: x.campaignname || x.campaignid }; } }
   const keyOf = r => level === 'campaign' ? (r.campaignid || r.campaignname || '') : level === 'adset' ? (r.adsetid || r.adsetname || '') : level === 'ad' ? r.adid
     : level === 'day' ? r.day : (() => { const d = new Date(r.day + 'T00:00:00Z'); d.setUTCDate(d.getUTCDate() - ((d.getUTCDay() + 6) % 7)); return d.toISOString().slice(0, 10); })();
   const groups = {};
   rows.forEach(r => { const k = keyOf(r); const g = groups[k] = groups[k] || { acc: metaAcc(), name: '', ids: {}, ads: {} }; metaAdd(g.acc, r, adMap[r.adid]); g.ads[r.adid] = 1;
-    g.name = level === 'campaign' ? r.campaignname : level === 'adset' ? r.adsetname : level === 'ad' ? r.adname : k; g.campaign = r.campaignname; g.adset = r.adsetname; g.adid = r.adid; });
+    g.name = level === 'campaign' ? r.campaignname : level === 'adset' ? r.adsetname : level === 'ad' ? r.adname : k; g.campaign = r.campaignname; g.adset = r.adsetname; g.adid = r.adid; g.campaignid = r.campaignid; g.adsetid = r.adsetid; g.sets = g.sets || {}; g.sets[r.adsetid || r.adsetname] = 1; g.camps = g.camps || {}; g.camps[r.campaignid || r.campaignname] = 1; });
   const out = Object.keys(groups).map(k => { const g = groups[k]; const f = metaFinish(g.acc); const ids = Object.keys(g.ads); const ads = ids.map(i => adMap[i]).filter(Boolean);
-    const row = Object.assign({ key: k, name: g.name || '(unnamed)', campaign: g.campaign || '', adset: g.adset || '' }, f);
+    const row = Object.assign({ key: k, name: g.name || '(unnamed)', campaign: g.campaign || '', adset: g.adset || '', campaignid: g.campaignid || '', adsetid: g.adsetid || '', adid: g.adid || '', adCount: ids.length, adSetCount: Object.keys(g.sets || {}).length }, f);
     if (['campaign', 'adset', 'ad'].includes(level) && ads.length){
       const act = ads.some(a => a.status === 'active'); row.delivery = act ? 'active' : (ads[0].status || 'inactive').replace('_', ' ');
       const ends = ads.map(a => a.endtime).filter(Boolean).sort(); row.ends = ends.length ? ends[ends.length - 1] : '';
@@ -28456,7 +28462,7 @@ function metaBuildReportRaw(accountId, u){
   const series = (() => { const m = {}; rows.forEach(r => { const d = new Date(r.day + 'T00:00:00Z'); d.setUTCDate(d.getUTCDate() - ((d.getUTCDay() + 6) % 7)); const k = d.toISOString().slice(0, 10); const g = m[k] = m[k] || metaAcc(); metaAdd(g, r, adMap[r.adid]); });
     return Object.keys(m).sort().map(k => { const f = metaFinish(m[k]); return { week: k, spend: f.spend, impressions: f.impressions, results: f.results, costPerResult: f.costPerResult, cpm: f.cpm, hookRate: f.hookRate, holdRate: f.holdRate }; }); })();
   const bm = {}; try { ['meta.hookRate', 'meta.holdRate', 'meta.cpm.travel'].forEach(k => { const b = benchGet(k); if (b) bm[k] = { label: b.label, values: b.values, tier: b.tier, sourceName: b.sourceName, sourceUrl: b.sourceUrl, asOf: b.asOf, caveat: b.caveat, definition: b.definition, basis: b.basis, fitNote: b.fitNote, fit: benchFitFor(accountId, k) }; }); } catch (e) {}
-  return { benchmarks: bm, level, from: R.from, to: R.to, days: R.nDays, prevFrom: pFrom, prevTo: pTo, fields, rows: out.slice(0, 2000), totals, prevTotals, series,
+  return { benchmarks: bm, level, parent, from: R.from, to: R.to, days: R.nDays, prevFrom: pFrom, prevTo: pTo, fields, rows: out.slice(0, 2000), totals, prevTotals, series,
     commentary: metaCommentary(rows, prevRows, adMap, R.from, R.to, R.nDays, accountId), covered: { days: totals.days, extras: totals.extras } };
 }
 function metaBuildGeo(accountId, u){
@@ -39429,7 +39435,7 @@ async function handleRequestInner(req, res) {
         dbReachable, dbMs, ...(dbError ? { dbError } : {}),
         queues: { claude: aiQueues.anthropic.snapshot(), openai: aiQueues.openai.snapshot(), xai: aiQueues.xai.snapshot(), gemini: aiQueues.gemini.snapshot(), voice: voiceQueue.snapshot() },
         dbHost: (() => { try { return process.env.DATABASE_URL ? new URL(process.env.DATABASE_URL).hostname : null; } catch (e){ return 'unparseable DATABASE_URL'; } })(),
-        buildStamp: '2026-12-31-meta-exec-2', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
+        buildStamp: '2026-12-31-ga4-manage-1', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
         interviewWeeklyCap: INTERVIEW_WEEKLY_CAP,
         xaiPrModel: (process.env.XAI_PR_MODEL || '').trim() || null,
         // 2026-09-27 — which vendor integrations this running instance has
@@ -39655,7 +39661,7 @@ async function handleRequestInner(req, res) {
           detail: 'Same demo-only gate — no live SEO/AEO/GEO or press-monitoring vendor is connected yet.'
         }
       ];
-      return sendJson(res, 200, { integrations, notBuilt, buildStamp: '2026-12-31-meta-exec-2' });
+      return sendJson(res, 200, { integrations, notBuilt, buildStamp: '2026-12-31-ga4-manage-1' });
     }
 
     // GET /api/ops/docs-search?q=... — 2026-09-12, per direct instruction
@@ -45636,11 +45642,21 @@ Submit your response via the campaign_intake_turn tool.`;
     }
 
     // GA4 history: the client's own switch (Train the Brain > Connect a Data Source), plus status and a read of the stored detail.
-    if (parts.length === 4 && parts[0] === 'api' && parts[1] === 'accounts' && parts[3] === 'ga4-history-settings' && (req.method === 'GET' || req.method === 'POST')){
+    if (parts.length === 4 && parts[0] === 'api' && parts[1] === 'accounts' && parts[3] === 'ga4-history-settings' && (req.method === 'GET' || req.method === 'POST' || req.method === 'DELETE')){
       const accountId = decodeURIComponent(parts[2]);
       if (!requireAccount(req, res, accountId)) return;
       const account = db.prepare('SELECT * FROM accounts WHERE accountId = ?').get(accountId);
       if (!account) return sendJson(res, 404, { error: 'account not found' });
+      if (req.method === 'DELETE'){
+        // Stop the daily pull; optionally delete what is stored. Access itself is removed by the client in GA4.
+        const now = new Date().toISOString();
+        db.prepare(`INSERT INTO account_ga4_history_settings (accountid, enabled, sets, updatedat) VALUES (?,?,?,?)
+          ON CONFLICT(accountid) DO UPDATE SET enabled=0, updatedat=excluded.updatedat`).run(accountId, 0, '[]', now);
+        if (new URL(req.url, 'http://x').searchParams.get('deleteData') === '1'){
+          db.prepare('DELETE FROM account_ga4_daily WHERE accountid = ?').run(accountId);
+          db.prepare('DELETE FROM account_ga4_detail WHERE accountid = ?').run(accountId);
+        }
+      }
       if (req.method === 'POST'){
         const body = await readBody(req).catch(() => ({})) || {};
         const wantOn = !!body.enabled;
@@ -45652,7 +45668,8 @@ Submit your response via the campaign_intake_turn tool.`;
           ON CONFLICT(accountid) DO UPDATE SET enabled=excluded.enabled, sets=excluded.sets, activatedat=COALESCE(account_ga4_history_settings.activatedat, excluded.activatedat), activatedby=COALESCE(account_ga4_history_settings.activatedby, excluded.activatedby), updatedat=excluded.updatedat`)
           .run(accountId, wantOn ? 1 : 0, JSON.stringify(sets), wantOn ? now : null, wantOn ? String(body.by || '').slice(0, 120) : null, now);
         // Turning it on (or adding a set) starts the pull now rather than waiting for the next hourly look; the page shows progress.
-        if (wantOn && (ga4ServiceAccount || ga4OauthConn(accountId)) && (!prev.enabled || sets.some(k => !prev.sets.includes(k)))){
+        const runningNow = db.prepare("SELECT 1 FROM ga4_pull_runs WHERE accountid = ? AND status = 'running' AND startedat > ?").get(accountId, new Date(Date.now() - 30 * 60 * 1000).toISOString());
+        if (wantOn && !runningNow && (ga4ServiceAccount || ga4OauthConn(accountId))){
           pdPullGa4Account(account, false).catch(e => console.error('[ga4-daily] start failed:', accountId, e && e.message));
         }
       }
@@ -45662,7 +45679,7 @@ Submit your response via the campaign_intake_turn tool.`;
       const detail = db.prepare('SELECT kind, MIN(day) AS first, MAX(day) AS last, COUNT(*) AS n FROM account_ga4_detail WHERE accountid = ? GROUP BY kind').all(accountId);
       return sendJson(res, 200, {
         configured: !!ga4ServiceAccount || googleOauthReady(), viaGoogle: !!ga4OauthConn(accountId), serviceAccountEmail: (ga4ServiceAccount && !ga4OauthConn(accountId)) ? ga4ServiceAccount.client_email : null,
-        propertyOnFile: !!account.analyticsGa4PropertyId, timeZone: PD_TZ, historyMonths: 25,
+        propertyOnFile: !!account.analyticsGa4PropertyId, propertyId: account.analyticsGa4PropertyId || null, timeZone: PD_TZ, historyMonths: 25,
         enabled: st.enabled, sets: st.sets, activatedAt: st.activatedAt,
         available: Object.keys(GA4_DETAIL_SETS).map(k => ({ key: k, label: GA4_DETAIL_SETS[k].label, help: GA4_DETAIL_SETS[k].help })),
         lastRun, coverage: { base, detail }
