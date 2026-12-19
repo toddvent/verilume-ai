@@ -27534,6 +27534,44 @@ createTableIfNeeded(`
     PRIMARY KEY (accountid, kind)
   );
 `);
+createTableIfNeeded(`
+  CREATE TABLE IF NOT EXISTS ga4_pull_log (
+    id TEXT PRIMARY KEY,
+    accountid TEXT NOT NULL,
+    runid TEXT,
+    kind TEXT,
+    fromday TEXT,
+    today TEXT,
+    ms INTEGER,
+    ok INTEGER,
+    rowcount INTEGER,
+    err TEXT,
+    at TEXT NOT NULL
+  );
+`);
+// One line per GA4 request, so a slow or failing report can be diagnosed from facts. Old lines are trimmed at each pull.
+function pdLog(accountId, runId, kind, a, b, ms, ok, rowCount, err){
+  try { db.prepare('INSERT INTO ga4_pull_log (id, accountid, runid, kind, fromday, today, ms, ok, rowcount, err, at) VALUES (?,?,?,?,?,?,?,?,?,?,?)')
+    .run((crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random()), accountId, runId, kind, a, b, Math.round(ms), ok ? 1 : 0, rowCount == null ? null : rowCount, err ? String(err).slice(0, 200) : null, new Date().toISOString()); } catch (e){}
+}
+// Timed probe at the start of each pull: the same one-day and one-week requests with and without the campaign name, one after another.
+async function pdProbe(account, runId, toDay){
+  const tests = [
+    ['probe: channel + source, 1 day', toDay, toDay, ['sessionDefaultChannelGroup', 'sessionSourceMedium']],
+    ['probe: + campaign name, 1 day', toDay, toDay, ['sessionDefaultChannelGroup', 'sessionSourceMedium', 'sessionCampaignName']],
+    ['probe: campaign name only, 1 day', toDay, toDay, ['sessionCampaignName']],
+    ['probe: + campaign name, 7 days', pdAddDays(toDay, -6), toDay, ['sessionDefaultChannelGroup', 'sessionSourceMedium', 'sessionCampaignName']],
+    ['probe: campaign ID (UTM), 7 days', pdAddDays(toDay, -6), toDay, ['sessionSourceMedium', 'sessionManualCampaignId']]
+  ];
+  for (const t of tests){
+    const t0 = Date.now();
+    try {
+      const r = await fetchGa4Set(account.analyticsGa4PropertyId, t[1], t[2], { dims: t[3], metrics: ['sessions', 'keyEvents'] }, await ga4TokenForAccount(account.accountId));
+      pdLog(account.accountId, runId, t[0], t[1], t[2], Date.now() - t0, true, r.rows.length, null);
+    } catch (e){ pdLog(account.accountId, runId, t[0], t[1], t[2], Date.now() - t0, false, null, e && e.message); }
+  }
+}
+
 // Optional detail sets a client can switch on. Rows are stored in account_ga4_detail with the dimension values in d1..d4
 // and the metric values in m1..m6, in the order listed here. The base daily pull (channel/source/campaign) is always on once history is on.
 createTableIfNeeded(`
@@ -27652,6 +27690,8 @@ async function pdPullGa4Account(account, forceBackfill){
   const settings = pdHistorySettings(account.accountId);
   const kinds = ['base'].concat(settings.sets);
   db.prepare('INSERT INTO ga4_pull_runs (id, accountid, startedat, status, fromday, today) VALUES (?,?,?,?,?,?)').run(id, account.accountId, new Date().toISOString(), 'running', pdAddDays(today, -settings.historyDays), toDay);
+  try { db.prepare('DELETE FROM ga4_pull_log WHERE at < ?').run(new Date(Date.now() - 14 * 86400000).toISOString()); } catch (e){}
+  pdProbe(account, id, toDay).catch(() => {});
   let stored = 0, truncated = false, sampled = false; const notes = []; let failed = null;
   const failedWin = []; const backfillKinds = {}; const unresolved = {}; let reqMs = 0, reqN = 0;
   const pullKind = async (kind) => {
@@ -27678,13 +27718,14 @@ async function pdPullGa4Account(account, forceBackfill){
           } catch (eS){}
         }
         if (skip){ b = pdAddDays(a, -1); continue; }
+        const t0 = Date.now();
         try {
-          const t0 = Date.now();
           const r = await fetchGa4Set(account.analyticsGa4PropertyId, a, b, kind === 'base' ? null : GA4_DETAIL_SETS[kind], await ga4TokenForAccount(account.accountId));
           reqMs += Date.now() - t0; reqN++;
+          pdLog(account.accountId, id, kind, a, b, Date.now() - t0, true, r.rows.length, null);
           kindRows += pdStoreRows(account.accountId, kind, r.rows);
           kindTrunc = kindTrunc || r.truncated; truncated = truncated || r.truncated; sampled = sampled || r.sampled;
-        } catch (e){ badChunks++; lastErr = String(e && e.message || e).slice(0, 120); failedWin.push({ kind, a, b, err: lastErr }); }
+        } catch (e){ badChunks++; lastErr = String(e && e.message || e).slice(0, 120); failedWin.push({ kind, a, b, err: lastErr }); pdLog(account.accountId, id, kind, a, b, Date.now() - t0, false, null, lastErr); }
         try { db.prepare('UPDATE ga4_pull_runs SET rowsstored=?, message=? WHERE id=?').run(stored + kindRows, ('in progress, ' + kind + ' through ' + a + ' · ' + failedWin.length + ' window(s) to retry · avg ' + (reqN ? Math.round(reqMs / reqN / 1000) : 0) + 's per request · ' + notes.join(' · ')).slice(0, 900), id); } catch (e2){}
         b = pdAddDays(a, -1);
       }
@@ -39501,7 +39542,7 @@ async function handleRequestInner(req, res) {
         dbReachable, dbMs, ...(dbError ? { dbError } : {}),
         queues: { claude: aiQueues.anthropic.snapshot(), openai: aiQueues.openai.snapshot(), xai: aiQueues.xai.snapshot(), gemini: aiQueues.gemini.snapshot(), voice: voiceQueue.snapshot() },
         dbHost: (() => { try { return process.env.DATABASE_URL ? new URL(process.env.DATABASE_URL).hostname : null; } catch (e){ return 'unparseable DATABASE_URL'; } })(),
-        buildStamp: '2026-12-31-ga4-manage-7', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
+        buildStamp: '2026-12-31-ga4-manage-8', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
         interviewWeeklyCap: INTERVIEW_WEEKLY_CAP,
         xaiPrModel: (process.env.XAI_PR_MODEL || '').trim() || null,
         // 2026-09-27 — which vendor integrations this running instance has
@@ -39727,7 +39768,7 @@ async function handleRequestInner(req, res) {
           detail: 'Same demo-only gate — no live SEO/AEO/GEO or press-monitoring vendor is connected yet.'
         }
       ];
-      return sendJson(res, 200, { integrations, notBuilt, buildStamp: '2026-12-31-ga4-manage-7' });
+      return sendJson(res, 200, { integrations, notBuilt, buildStamp: '2026-12-31-ga4-manage-8' });
     }
 
     // GET /api/ops/docs-search?q=... — 2026-09-12, per direct instruction
