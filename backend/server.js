@@ -27795,7 +27795,7 @@ async function pdPullGa4Account(account, forceBackfill){
 
 
 // ---------------------------------------------------------------------
-// GA4 history loader as saved jobs (2026-12-31, build ga4-worker-3).
+// GA4 history loader as saved jobs (2026-12-31, build ga4-worker-4).
 // One job per account and data set. A job keeps its own place (nextday = the newest day still to read, working backwards), a heartbeat
 // and its failed windows, so a restart or deploy resumes where it stopped. Roles (env VERILUME_ROLE): 'all' (default, one service does
 // both), 'api' (queues jobs and shows progress only) and 'worker' (runs jobs only). With a separate worker service, API deploys never touch a load.
@@ -28027,6 +28027,8 @@ function startGa4DailySchedule(){
   setTimeout(tick, 3 * 60 * 1000);
   pdGa4Timer = setInterval(tick, 60 * 60 * 1000);
 }
+// A worker-only service gets no web traffic, so it cannot wait for a first request to start. It starts the loader on its own a few seconds after loading.
+if (VL_ROLE === 'worker') setTimeout(() => { try { startGa4Worker(); startGa4DailySchedule(); } catch (e){ console.error('[ga4-worker] could not start:', e && e.message); } }, 8000);
 
 
 // ---------------------------------------------------------------------
@@ -39775,7 +39777,7 @@ async function handleRequestInner(req, res) {
         dbReachable, dbMs, ...(dbError ? { dbError } : {}),
         queues: { claude: aiQueues.anthropic.snapshot(), openai: aiQueues.openai.snapshot(), xai: aiQueues.xai.snapshot(), gemini: aiQueues.gemini.snapshot(), voice: voiceQueue.snapshot() },
         dbHost: (() => { try { return process.env.DATABASE_URL ? new URL(process.env.DATABASE_URL).hostname : null; } catch (e){ return 'unparseable DATABASE_URL'; } })(),
-        buildStamp: '2026-12-31-ga4-worker-3', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
+        buildStamp: '2026-12-31-ga4-worker-4', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
         interviewWeeklyCap: INTERVIEW_WEEKLY_CAP,
         xaiPrModel: (process.env.XAI_PR_MODEL || '').trim() || null,
         // 2026-09-27 — which vendor integrations this running instance has
@@ -40001,7 +40003,7 @@ async function handleRequestInner(req, res) {
           detail: 'Same demo-only gate — no live SEO/AEO/GEO or press-monitoring vendor is connected yet.'
         }
       ];
-      return sendJson(res, 200, { integrations, notBuilt, buildStamp: '2026-12-31-ga4-worker-3' });
+      return sendJson(res, 200, { integrations, notBuilt, buildStamp: '2026-12-31-ga4-worker-4' });
     }
 
     // GET /api/ops/docs-search?q=... — 2026-09-12, per direct instruction
