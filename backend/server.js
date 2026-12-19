@@ -27687,6 +27687,16 @@ function pdStoreRows(accountId, kind, rows){
   return rows.length;
 }
 
+// Store rows in chunks and let the server answer other requests between chunks (the database bridge is synchronous, so a big batch would otherwise freeze this process).
+async function pdStoreRowsYield(accountId, kind, rows){
+  let n = 0;
+  for (let i = 0; i < rows.length; i += 150){
+    n += pdStoreRows(accountId, kind, rows.slice(i, i + 150));
+    await new Promise(r => setImmediate(r));
+  }
+  return n;
+}
+
 function pdHistorySettings(accountId){
   const r = db.prepare('SELECT enabled, sets, activatedat, activatedby, historymonths FROM account_ga4_history_settings WHERE accountid = ?').get(accountId);
   let sets = []; try { sets = JSON.parse(r && r.sets || '[]').filter(k => GA4_DETAIL_SETS[k]); } catch (e){ sets = []; }
@@ -27785,7 +27795,7 @@ async function pdPullGa4Account(account, forceBackfill){
 
 
 // ---------------------------------------------------------------------
-// GA4 history loader as saved jobs (2026-12-31, build ga4-worker-2).
+// GA4 history loader as saved jobs (2026-12-31, build ga4-worker-3).
 // One job per account and data set. A job keeps its own place (nextday = the newest day still to read, working backwards), a heartbeat
 // and its failed windows, so a restart or deploy resumes where it stopped. Roles (env VERILUME_ROLE): 'all' (default, one service does
 // both), 'api' (queues jobs and shows progress only) and 'worker' (runs jobs only). With a separate worker service, API deploys never touch a load.
@@ -27908,7 +27918,7 @@ async function pdRunJob(jobId){
         const r = await fetchGa4Set(account.analyticsGa4PropertyId, a, b, set, await ga4TokenForAccount(account.accountId));
         reqMs += Date.now() - t0; reqN++;
         pdLog(account.accountId, job.runid, kind, a, b, Date.now() - t0, true, r.rows.length, null);
-        rowsDone += pdStoreRows(account.accountId, kind, r.rows);
+        rowsDone += await pdStoreRowsYield(account.accountId, kind, r.rows);
         kindTrunc = kindTrunc || r.truncated; trunc = trunc || r.truncated; samp = samp || r.sampled;
       } catch (e){
         const msg = String(e && e.message || e).slice(0, 120);
@@ -27926,12 +27936,12 @@ async function pdRunJob(jobId){
     const w = failed[0]; let n = 0, ok = true;
     try {
       const r = await fetchGa4Set(account.analyticsGa4PropertyId, w.a, w.b, set, await ga4TokenForAccount(account.accountId));
-      n = pdStoreRows(account.accountId, kind, r.rows); trunc = trunc || r.truncated; samp = samp || r.sampled;
+      n = await pdStoreRowsYield(account.accountId, kind, r.rows); trunc = trunc || r.truncated; samp = samp || r.sampled;
     } catch (e1){
       for (let d = w.b; d >= w.a; d = pdAddDays(d, -1)){
         try {
           const r = await fetchGa4Set(account.analyticsGa4PropertyId, d, d, set, await ga4TokenForAccount(account.accountId));
-          n += pdStoreRows(account.accountId, kind, r.rows);
+          n += await pdStoreRowsYield(account.accountId, kind, r.rows);
         } catch (e2){ ok = false; lastErr = String(e2 && e2.message || e2).slice(0, 120); }
       }
     }
@@ -27954,7 +27964,9 @@ async function pdWorkerTick(){
     db.prepare("UPDATE ga4_jobs SET status='queued', claimedby=NULL WHERE status='running' AND heartbeat < ?").run(new Date(Date.now() - 5 * 60 * 1000).toISOString());
     const cand = db.prepare("SELECT id FROM ga4_jobs WHERE status = 'queued' ORDER BY createdat, ord LIMIT 1").get();
     if (!cand) return;
-    const got = db.prepare("UPDATE ga4_jobs SET status='running', claimedby=?, heartbeat=? WHERE id=? AND status='queued'").run(VL_WORKER_ID, new Date().toISOString(), cand.id);
+    // One job at a time across all processes: claim only when no other job has a fresh heartbeat.
+    const got = db.prepare("UPDATE ga4_jobs SET status='running', claimedby=?, heartbeat=? WHERE id=? AND status='queued' AND NOT EXISTS (SELECT 1 FROM ga4_jobs j2 WHERE j2.status='running' AND j2.heartbeat > ?)")
+      .run(VL_WORKER_ID, new Date().toISOString(), cand.id, new Date(Date.now() - 2 * 60 * 1000).toISOString());
     if (!got || !Number(got.changes)) return;
     vlLastJob = cand.id; vlBeat();
     await pdRunJob(cand.id);
@@ -39763,7 +39775,7 @@ async function handleRequestInner(req, res) {
         dbReachable, dbMs, ...(dbError ? { dbError } : {}),
         queues: { claude: aiQueues.anthropic.snapshot(), openai: aiQueues.openai.snapshot(), xai: aiQueues.xai.snapshot(), gemini: aiQueues.gemini.snapshot(), voice: voiceQueue.snapshot() },
         dbHost: (() => { try { return process.env.DATABASE_URL ? new URL(process.env.DATABASE_URL).hostname : null; } catch (e){ return 'unparseable DATABASE_URL'; } })(),
-        buildStamp: '2026-12-31-ga4-worker-2', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
+        buildStamp: '2026-12-31-ga4-worker-3', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
         interviewWeeklyCap: INTERVIEW_WEEKLY_CAP,
         xaiPrModel: (process.env.XAI_PR_MODEL || '').trim() || null,
         // 2026-09-27 — which vendor integrations this running instance has
@@ -39989,7 +40001,7 @@ async function handleRequestInner(req, res) {
           detail: 'Same demo-only gate — no live SEO/AEO/GEO or press-monitoring vendor is connected yet.'
         }
       ];
-      return sendJson(res, 200, { integrations, notBuilt, buildStamp: '2026-12-31-ga4-worker-2' });
+      return sendJson(res, 200, { integrations, notBuilt, buildStamp: '2026-12-31-ga4-worker-3' });
     }
 
     // GET /api/ops/docs-search?q=... — 2026-09-12, per direct instruction
