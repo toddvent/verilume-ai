@@ -28306,7 +28306,7 @@ async function metaFetchInsights(adAccountId, since, until, token){
   }
   return rows;
 }
-function metaStoreRows(accountId, rows){
+function metaStoreRowsSingle(accountId, rows){
   const stamp = new Date().toISOString();
   const up = db.prepare(`INSERT INTO account_meta_daily (accountid, day, campaignid, campaignname, adsetid, adsetname, adid, adname, impressions, reach, spend, clicks, currency, pulledat)
     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
@@ -28320,6 +28320,40 @@ function metaStoreRows(accountId, rows){
       num(r.impressions), num(r.reach), num(r.spend), num(r.clicks), r.account_currency || null, stamp);
     n++;
   });
+  return n;
+}
+// Batched version (same rule as the GA4 loader): one statement per 200 rows instead of one per row. A repeated key inside one
+// statement is rejected by the database, so the last copy wins; if a batch is refused for any reason it is saved row by row.
+function metaStoreRows(accountId, rows){
+  const stamp = new Date().toISOString();
+  const num = v => (v === undefined || v === null || v === '') ? null : Number(v);
+  const clean = (rows || []).filter(r => r && r.ad_id && pdDay(r.date_start));
+  const BATCH = 200;
+  for (let i = 0; i < clean.length; i += BATCH){
+    const part = clean.slice(i, i + BATCH);
+    const seen = new Map(); part.forEach(r => seen.set(r.date_start + '\u0001' + r.ad_id, r));
+    const list = Array.from(seen.values()); if (!list.length) continue;
+    try {
+      const params = [];
+      list.forEach(r => params.push(accountId, r.date_start, r.campaign_id || '', r.campaign_name || null, r.adset_id || '', r.adset_name || null, r.ad_id, r.ad_name || null,
+        num(r.impressions), num(r.reach), num(r.spend), num(r.clicks), r.account_currency || null, stamp));
+      db.prepare(`INSERT INTO account_meta_daily (accountid, day, campaignid, campaignname, adsetid, adsetname, adid, adname, impressions, reach, spend, clicks, currency, pulledat) VALUES `
+        + list.map(() => '(?,?,?,?,?,?,?,?,?,?,?,?,?,?)').join(',')
+        + ` ON CONFLICT(accountid, day, adid) DO UPDATE SET campaignid=excluded.campaignid, campaignname=excluded.campaignname, adsetid=excluded.adsetid, adsetname=excluded.adsetname, adname=excluded.adname,
+      impressions=excluded.impressions, reach=excluded.reach, spend=excluded.spend, clicks=excluded.clicks, currency=excluded.currency, pulledat=excluded.pulledat`).run(...params);
+    } catch (eB){ metaStoreRowsSingle(accountId, list); }
+  }
+  return clean.length;
+}
+// Chunked so the server can answer other requests between chunks (the database bridge is synchronous).
+async function metaStoreRowsY(accountId, rows){
+  let n = 0;
+  for (let i = 0; i < rows.length; i += 400){ n += metaStoreRows(accountId, rows.slice(i, i + 400)); await new Promise(r => setImmediate(r)); }
+  return n;
+}
+async function metaStoreExtrasY(accountId, rows){
+  let n = 0;
+  for (let i = 0; i < rows.length; i += 400){ n += metaStoreExtras(accountId, rows.slice(i, i + 400)); await new Promise(r => setImmediate(r)); }
   return n;
 }
 
@@ -28897,14 +28931,14 @@ async function metaPullAccount(accountId, forceBackfill){
     let a = fromDay;
     while (a <= toDay){
       const b = pdAddDays(a, 29) < toDay ? pdAddDays(a, 29) : toDay;
-      stored += metaStoreRows(accountId, await metaFetchInsights(conn.adaccountid, a, b, token));
+      stored += await metaStoreRowsY(accountId, await metaFetchInsights(conn.adaccountid, a, b, token));
       a = pdAddDays(b, 1);
     }
     if (backfill) db.prepare('UPDATE account_meta_connections SET backfilldoneat = ? WHERE accountid = ?').run(new Date().toISOString(), accountId);
     // Extra fields, ad details and geo. Each step is separate and never fails the pull: the main numbers above are already stored.
     try {
       const exBack = !conn.extrasdoneat; const exFrom = pdAddDays(today, exBack ? -META_BACKFILL_DAYS : -META_REPULL_DAYS);
-      let x = exFrom; while (x <= toDay){ const y = pdAddDays(x, 29) < toDay ? pdAddDays(x, 29) : toDay; metaStoreExtras(accountId, await metaFetchExtras(conn.adaccountid, x, y, token)); x = pdAddDays(y, 1); }
+      let x = exFrom; while (x <= toDay){ const y = pdAddDays(x, 29) < toDay ? pdAddDays(x, 29) : toDay; await metaStoreExtrasY(accountId, await metaFetchExtras(conn.adaccountid, x, y, token)); x = pdAddDays(y, 1); }
       db.prepare('UPDATE account_meta_connections SET extrasdoneat = ? WHERE accountid = ?').run(new Date().toISOString(), accountId);
     } catch (e){ extraNote += ' | extra fields: ' + String(e.message).slice(0, 120); }
     try { await metaPullAdDetails(conn, token); } catch (e){ extraNote += ' | ad details: ' + String(e.message).slice(0, 120); }
@@ -28954,7 +28988,7 @@ let metaTimer = null;
 function startMetaDailySchedule(){
   if (metaTimer) return;
   const tick = () => metaTick().catch(e => console.error('[meta-daily] tick failed:', e && e.message));
-  setTimeout(tick, 4 * 60 * 1000);
+  setTimeout(tick, 4 * 60 * 1000 + Math.floor(Math.random() * 45000));
   metaTimer = setInterval(tick, 60 * 60 * 1000);
 }
 
@@ -29538,6 +29572,33 @@ function ga4OauthConn(accountId){ const c = googleConn(accountId, 'ga4'); return
 async function ga4TokenForAccount(accountId){ const c = ga4OauthConn(accountId); return c ? googleAccessToken(c) : getGa4AccessToken(); }
 
 const GADS_BACKFILL_DAYS = 760, GADS_REPULL_DAYS = 28;
+// Batched save (200 rows per statement, last copy wins on a repeated key, row by row if a batch is refused), chunked so the server stays responsive.
+function gadsRowParams(accountId, conn, r, now){
+  const m = r.metrics || {}; const day = r.segments && r.segments.date; if (!day || !r.campaign) return null;
+  return [accountId, day, String(r.campaign.id), r.campaign.name || null, Number(m.impressions || 0), Number(m.clicks || 0), Number(m.costMicros || 0) / 1e6, Number(m.conversions || 0), Number(m.conversionsValue || 0), (r.customer && r.customer.currencyCode) || conn.currency || null, now];
+}
+const GADS_UPSERT_TAIL = ` ON CONFLICT(accountid, day, campaignid) DO UPDATE SET campaignname=excluded.campaignname, impressions=excluded.impressions, clicks=excluded.clicks, spend=excluded.spend, conversions=excluded.conversions, conversionvalue=excluded.conversionvalue, currency=excluded.currency, pulledat=excluded.pulledat`;
+const GADS_INSERT_HEAD = 'INSERT INTO account_gads_daily (accountid, day, campaignid, campaignname, impressions, clicks, spend, conversions, conversionvalue, currency, pulledat) VALUES ';
+function gadsStoreRows(accountId, conn, rows){
+  const now = new Date().toISOString();
+  const all = []; (rows || []).forEach(r => { const p = gadsRowParams(accountId, conn, r, now); if (p) all.push(p); });
+  for (let i = 0; i < all.length; i += 200){
+    const seen = new Map(); all.slice(i, i + 200).forEach(p => seen.set(p[1] + '\u0001' + p[2], p));
+    const list = Array.from(seen.values()); if (!list.length) continue;
+    try {
+      db.prepare(GADS_INSERT_HEAD + list.map(() => '(?,?,?,?,?,?,?,?,?,?,?)').join(',') + GADS_UPSERT_TAIL).run(...[].concat(...list));
+    } catch (eB){
+      const one = db.prepare(GADS_INSERT_HEAD + '(?,?,?,?,?,?,?,?,?,?,?)' + GADS_UPSERT_TAIL);
+      list.forEach(p => one.run(...p));
+    }
+  }
+  return all.length;
+}
+async function gadsStoreRowsY(accountId, conn, rows){
+  let n = 0;
+  for (let i = 0; i < rows.length; i += 400){ n += gadsStoreRows(accountId, conn, rows.slice(i, i + 400)); await new Promise(r => setImmediate(r)); }
+  return n;
+}
 async function googleAdsPull(accountId, forceBackfill){
   const conn = googleConn(accountId, 'ads');
   if (!conn || !conn.resourceid) return { ok: false, reason: 'not_connected', message: 'No Google Ads account is connected.' };
@@ -29555,11 +29616,7 @@ async function googleAdsPull(accountId, forceBackfill){
       const b = pdAddDays(a, 89) < toDay ? pdAddDays(a, 89) : toDay;
       const rows = await googleAdsSearch(conn.resourceid, token,
         "SELECT segments.date, campaign.id, campaign.name, customer.currency_code, metrics.impressions, metrics.clicks, metrics.cost_micros, metrics.conversions, metrics.conversions_value FROM campaign WHERE segments.date BETWEEN '" + a + "' AND '" + b + "' AND campaign.status != 'REMOVED'", conn.loginid);
-      const ins = db.prepare(`INSERT INTO account_gads_daily (accountid, day, campaignid, campaignname, impressions, clicks, spend, conversions, conversionvalue, currency, pulledat) VALUES (?,?,?,?,?,?,?,?,?,?,?)
-        ON CONFLICT(accountid, day, campaignid) DO UPDATE SET campaignname=excluded.campaignname, impressions=excluded.impressions, clicks=excluded.clicks, spend=excluded.spend, conversions=excluded.conversions, conversionvalue=excluded.conversionvalue, currency=excluded.currency, pulledat=excluded.pulledat`);
-      const now = new Date().toISOString();
-      rows.forEach(r => { const m = r.metrics || {}; const day = r.segments && r.segments.date; if (!day || !r.campaign) return;
-        ins.run(accountId, day, String(r.campaign.id), r.campaign.name || null, Number(m.impressions || 0), Number(m.clicks || 0), Number(m.costMicros || 0) / 1e6, Number(m.conversions || 0), Number(m.conversionsValue || 0), (r.customer && r.customer.currencyCode) || conn.currency || null, now); stored++; });
+      stored += await gadsStoreRowsY(accountId, conn, rows);
       a = pdAddDays(b, 1);
     }
     if (backfill) db.prepare('UPDATE account_google_connections SET backfilldoneat = ? WHERE accountid = ? AND product = ?').run(new Date().toISOString(), accountId, 'ads');
@@ -29591,7 +29648,7 @@ let gadsTimer = null;
 function startGoogleAdsDailySchedule(){
   if (gadsTimer) return;
   const tick = () => googleAdsTick().catch(e => console.error('[gads-daily] tick failed:', e && e.message));
-  setTimeout(tick, 5 * 60 * 1000);
+  setTimeout(tick, 5 * 60 * 1000 + Math.floor(Math.random() * 45000));
   gadsTimer = setInterval(tick, 60 * 60 * 1000);
 }
 function googleConnectionView(accountId, product){
@@ -39810,7 +39867,7 @@ async function handleRequestInner(req, res) {
         dbReachable, dbMs, ...(dbError ? { dbError } : {}),
         queues: { claude: aiQueues.anthropic.snapshot(), openai: aiQueues.openai.snapshot(), xai: aiQueues.xai.snapshot(), gemini: aiQueues.gemini.snapshot(), voice: voiceQueue.snapshot() },
         dbHost: (() => { try { return process.env.DATABASE_URL ? new URL(process.env.DATABASE_URL).hostname : null; } catch (e){ return 'unparseable DATABASE_URL'; } })(),
-        buildStamp: '2026-12-31-ga4-worker-5', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
+        buildStamp: '2026-12-31-pull-worker-6', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
         interviewWeeklyCap: INTERVIEW_WEEKLY_CAP,
         xaiPrModel: (process.env.XAI_PR_MODEL || '').trim() || null,
         // 2026-09-27 — which vendor integrations this running instance has
@@ -40036,7 +40093,7 @@ async function handleRequestInner(req, res) {
           detail: 'Same demo-only gate — no live SEO/AEO/GEO or press-monitoring vendor is connected yet.'
         }
       ];
-      return sendJson(res, 200, { integrations, notBuilt, buildStamp: '2026-12-31-ga4-worker-5' });
+      return sendJson(res, 200, { integrations, notBuilt, buildStamp: '2026-12-31-pull-worker-6' });
     }
 
     // GET /api/ops/docs-search?q=... — 2026-09-12, per direct instruction
@@ -61954,11 +62011,11 @@ if (require.main === module) {
   } catch (e){ console.error('[cleanup] templated text purge failed:', e && e.message); }
   if (VL_ROLE !== 'worker') try { startMmmSchedule(); } catch (e){ console.error('[mmm-schedule] could not start:', e && e.message); }
   if (VL_ROLE !== 'api') try { startGa4Worker(); startGa4DailySchedule(); } catch (e){ console.error('[ga4-daily] could not start:', e && e.message); }
-  if (VL_ROLE !== 'worker') try { startMetaDailySchedule(); } catch (e){ console.error('[meta-daily] could not start:', e && e.message); }
+  if (VL_ROLE !== 'api') try { startMetaDailySchedule(); } catch (e){ console.error('[meta-daily] could not start:', e && e.message); }
   if (VL_ROLE !== 'worker') try { startBenchSchedule(); } catch (e){ console.error('[benchmarks] could not start:', e && e.message); }
   if (VL_ROLE !== 'worker') try { startCredentialReminders(); } catch (e){ console.error('[credentials] could not start:', e && e.message); }
   if (VL_ROLE !== 'worker') try { backfillClientStatus(); } catch (e){ console.error('[client-status] could not start:', e && e.message); }
-  if (VL_ROLE !== 'worker') try { startGoogleAdsDailySchedule(); } catch (e){ console.error('[gads-daily] could not start:', e && e.message); }
+  if (VL_ROLE !== 'api') try { startGoogleAdsDailySchedule(); } catch (e){ console.error('[gads-daily] could not start:', e && e.message); }
 }
 
 // 2026-08-23 fix — module load (and all ~230 top-level schema-setup
