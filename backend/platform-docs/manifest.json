@@ -184,11 +184,11 @@
     "id": "data_onboarding",
     "type": "file",
     "file": "DATA_ONBOARDING.pptx",
-    "title": "Data onboarding session (Atlas slides)",
+    "title": "Data onboarding session (slides)",
     "category": "Training",
-    "summary": "Working session: ask for the data, train the Brain, improve it weekly. 10 slides.",
+    "summary": "Working session: ask for the data, train the Brain, connect your sources, improve it weekly. 19 slides.",
     "audience": "Staff and clients",
-    "updated": "2026-11-25"
+    "updated": "2026-12-19"
   },
   {
     "id": "01-information-security-policy",
