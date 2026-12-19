@@ -27783,6 +27783,198 @@ async function pdPullGa4Account(account, forceBackfill){
   return failed ? { ok: false, stored, reason: failed.reason, message: failed.message, notes } : { ok: true, stored, truncated, sampled, notes };
 }
 
+
+// ---------------------------------------------------------------------
+// GA4 history loader as saved jobs (2026-12-31, build ga4-worker-1).
+// One job per account and data set. A job keeps its own place (nextday = the newest day still to read, working backwards), a heartbeat
+// and its failed windows, so a restart or deploy resumes where it stopped. Roles (env VERILUME_ROLE): 'all' (default, one service does
+// both), 'api' (queues jobs and shows progress only) and 'worker' (runs jobs only). With a separate worker service, API deploys never touch a load.
+// ---------------------------------------------------------------------
+const VL_ROLE = (process.env.VERILUME_ROLE || 'all').toLowerCase();
+const VL_WORKER_ID = 'w-' + process.pid + '-' + Math.random().toString(36).slice(2, 7);
+let vlStopping = false, vlBusy = false;
+createTableIfNeeded(`
+  CREATE TABLE IF NOT EXISTS ga4_jobs (
+    id TEXT PRIMARY KEY,
+    runid TEXT NOT NULL,
+    accountid TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    ord INTEGER NOT NULL DEFAULT 0,
+    startday TEXT NOT NULL,
+    nextday TEXT NOT NULL,
+    todayday TEXT NOT NULL,
+    backfill INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'queued',
+    claimedby TEXT,
+    heartbeat TEXT,
+    rowsstored INTEGER NOT NULL DEFAULT 0,
+    reqms INTEGER NOT NULL DEFAULT 0,
+    reqn INTEGER NOT NULL DEFAULT 0,
+    failed TEXT NOT NULL DEFAULT '[]',
+    note TEXT NOT NULL DEFAULT '',
+    truncated INTEGER NOT NULL DEFAULT 0,
+    sampled INTEGER NOT NULL DEFAULT 0,
+    createdat TEXT NOT NULL,
+    finishedat TEXT
+  );
+`);
+try { db.exec('CREATE INDEX IF NOT EXISTS ga4_jobs_status_idx ON ga4_jobs (status, createdat)'); } catch (e){}
+
+// Queue a pull for one account. Returns at once; the worker does the reading. One active run per account.
+function pdQueueGa4Account(account, forceBackfill){
+  const active = db.prepare("SELECT runid FROM ga4_jobs WHERE accountid = ? AND status IN ('queued','running') LIMIT 1").get(account.accountId);
+  if (active) return { runId: active.runid, alreadyQueued: true };
+  const runId = crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random();
+  const today = pdToday(); const toDay = pdAddDays(today, -1);
+  const settings = pdHistorySettings(account.accountId);
+  const ORDER = ['base', 'utm', 'engagement', 'landing', 'device_geo', 'events', 'ecommerce'];
+  const kinds = ['base'].concat(settings.sets).sort((x, y) => ORDER.indexOf(x) - ORDER.indexOf(y));
+  const now = new Date().toISOString();
+  db.prepare('INSERT INTO ga4_pull_runs (id, accountid, startedat, status, fromday, today, message) VALUES (?,?,?,?,?,?,?)')
+    .run(runId, account.accountId, now, 'running', pdAddDays(today, -settings.historyDays), toDay, 'queued');
+  kinds.forEach((kind, i) => {
+    const done = db.prepare('SELECT doneat FROM ga4_backfill_state WHERE accountid = ? AND kind = ?').get(account.accountId, kind);
+    const backfill = !!forceBackfill || !(done && done.doneat);
+    const startDay = pdAddDays(today, backfill ? -settings.historyDays : -PD_REPULL_DAYS);
+    db.prepare('INSERT INTO ga4_jobs (id, runid, accountid, kind, ord, startday, nextday, todayday, backfill, status, createdat) VALUES (?,?,?,?,?,?,?,?,?,?,?)')
+      .run(runId + ':' + kind, runId, account.accountId, kind, i, startDay, toDay, today, backfill ? 1 : 0, 'queued', now);
+  });
+  return { runId, queued: kinds.length };
+}
+
+// Keep the run row (what the portal shows) in step with its jobs; close it when every job has finished.
+function pdRunProgress(runId){
+  const jobs = db.prepare('SELECT * FROM ga4_jobs WHERE runid = ? ORDER BY ord').all(runId);
+  if (!jobs.length) return;
+  const open = jobs.filter(j => j.status === 'queued' || j.status === 'running');
+  const stored = jobs.reduce((s, j) => s + (Number(j.rowsstored) || 0), 0);
+  const reqMs = jobs.reduce((s, j) => s + (Number(j.reqms) || 0), 0), reqN = jobs.reduce((s, j) => s + (Number(j.reqn) || 0), 0);
+  const notes = jobs.filter(j => j.note).map(j => j.note);
+  if (open.length){
+    const cur = open.find(j => j.status === 'running') || open[0];
+    let nf = 0; jobs.forEach(j => { try { nf += JSON.parse(j.failed || '[]').length; } catch (e){} });
+    const msg = ('in progress, ' + cur.kind + (cur.status === 'running' ? ' through ' + cur.nextday : ' waiting') + ' · ' + nf + ' window(s) to retry · avg ' + (reqN ? Math.round(reqMs / reqN / 1000) : 0) + 's per request · ' + notes.join(' · ')).slice(0, 900);
+    db.prepare('UPDATE ga4_pull_runs SET rowsstored=?, message=? WHERE id=?').run(stored, msg, runId);
+    return;
+  }
+  const bad = jobs.some(j => j.status === 'failed');
+  const status = bad ? (stored ? 'partial' : 'failed') : 'ok';
+  db.prepare('UPDATE ga4_pull_runs SET status=?, finishedat=?, rowsstored=?, truncated=?, sampled=?, message=? WHERE id=?')
+    .run(status, new Date().toISOString(), stored, jobs.some(j => Number(j.truncated)) ? 1 : 0, jobs.some(j => Number(j.sampled)) ? 1 : 0, notes.join(' · ').slice(0, 900), runId);
+}
+
+async function pdRunJob(jobId){
+  let job = db.prepare('SELECT * FROM ga4_jobs WHERE id = ?').get(jobId);
+  if (!job) return;
+  const account = db.prepare('SELECT * FROM accounts WHERE accountId = ?').get(job.accountid);
+  const finish = (status, note) => {
+    db.prepare('UPDATE ga4_jobs SET status=?, note=?, finishedat=?, claimedby=NULL WHERE id=?').run(status, String(note || '').slice(0, 400), new Date().toISOString(), job.id);
+    pdRunProgress(job.runid);
+  };
+  if (!account || !account.analyticsGa4PropertyId) return finish('failed', job.kind + ': failed, no Google Analytics property on file');
+  const kind = job.kind, set = kind === 'base' ? null : GA4_DETAIL_SETS[kind];
+  const backfill = !!Number(job.backfill), today = job.todayday, toDay = pdAddDays(today, -1);
+  let failed = []; try { failed = JSON.parse(job.failed || '[]'); } catch (e){ failed = []; }
+  let rowsDone = Number(job.rowsstored) || 0, reqMs = Number(job.reqms) || 0, reqN = Number(job.reqn) || 0;
+  let trunc = !!Number(job.truncated), samp = !!Number(job.sampled), kindTrunc = false;
+  const save = (nextday) => {
+    db.prepare('UPDATE ga4_jobs SET nextday=?, heartbeat=?, rowsstored=?, reqms=?, reqn=?, failed=?, truncated=?, sampled=? WHERE id=?')
+      .run(nextday, new Date().toISOString(), rowsDone, reqMs, reqN, JSON.stringify(failed), trunc ? 1 : 0, samp ? 1 : 0, job.id);
+    pdRunProgress(job.runid);
+  };
+  const release = (nextday) => {   // safe stop: keep the place, give the job back
+    save(nextday);
+    db.prepare("UPDATE ga4_jobs SET status='queued', claimedby=NULL WHERE id=?").run(job.id);
+  };
+  if (kind === 'base' && !Number(job.rowsstored) && job.nextday === toDay && !failed.length) pdProbe(account, job.runid, toDay).catch(() => {});
+  const span = kind === 'base' ? 3 : (kind === 'utm' || kind === 'engagement') ? 30 : 7;
+  let b = job.nextday;
+  while (b >= job.startday){
+    if (vlStopping) return release(b);
+    const a = pdAddDays(b, -(span - 1)) > job.startday ? pdAddDays(b, -(span - 1)) : job.startday;
+    let skip = false;
+    if (backfill && b < pdAddDays(today, -PD_REPULL_DAYS)){
+      try {
+        const have = kind === 'base'
+          ? db.prepare('SELECT COUNT(DISTINCT day) AS n FROM account_ga4_daily WHERE accountid = ? AND day >= ? AND day <= ?').get(account.accountId, a, b)
+          : db.prepare('SELECT COUNT(DISTINCT day) AS n FROM account_ga4_detail WHERE accountid = ? AND kind = ? AND day >= ? AND day <= ?').get(account.accountId, kind, a, b);
+        const want = Math.round((new Date(b + 'T00:00:00Z') - new Date(a + 'T00:00:00Z')) / 86400000) + 1;
+        if (have && Number(have.n) >= want) skip = true;
+      } catch (eS){}
+    }
+    if (!skip){
+      const t0 = Date.now();
+      try {
+        const r = await fetchGa4Set(account.analyticsGa4PropertyId, a, b, set, await ga4TokenForAccount(account.accountId));
+        reqMs += Date.now() - t0; reqN++;
+        pdLog(account.accountId, job.runid, kind, a, b, Date.now() - t0, true, r.rows.length, null);
+        rowsDone += pdStoreRows(account.accountId, kind, r.rows);
+        kindTrunc = kindTrunc || r.truncated; trunc = trunc || r.truncated; samp = samp || r.sampled;
+      } catch (e){
+        const msg = String(e && e.message || e).slice(0, 120);
+        failed.push({ a, b, err: msg }); pdLog(account.accountId, job.runid, kind, a, b, Date.now() - t0, false, null, msg);
+      }
+    }
+    b = pdAddDays(a, -1);
+    save(b);
+  }
+  // Second pass: each failed window alone, newest first; if the whole window still fails, one day at a time.
+  failed.sort((x, y) => (x.b < y.b ? 1 : -1));
+  const unresolved = []; let lastErr = '';
+  while (failed.length){
+    if (vlStopping) return release(b);
+    const w = failed[0]; let n = 0, ok = true;
+    try {
+      const r = await fetchGa4Set(account.analyticsGa4PropertyId, w.a, w.b, set, await ga4TokenForAccount(account.accountId));
+      n = pdStoreRows(account.accountId, kind, r.rows); trunc = trunc || r.truncated; samp = samp || r.sampled;
+    } catch (e1){
+      for (let d = w.b; d >= w.a; d = pdAddDays(d, -1)){
+        try {
+          const r = await fetchGa4Set(account.analyticsGa4PropertyId, d, d, set, await ga4TokenForAccount(account.accountId));
+          n += pdStoreRows(account.accountId, kind, r.rows);
+        } catch (e2){ ok = false; lastErr = String(e2 && e2.message || e2).slice(0, 120); }
+      }
+    }
+    rowsDone += n; failed.shift();
+    if (!ok) unresolved.push(w);
+    save(b);
+  }
+  if (backfill && !unresolved.length){
+    db.prepare('INSERT INTO ga4_backfill_state (accountid, kind, doneat) VALUES (?,?,?) ON CONFLICT(accountid, kind) DO UPDATE SET doneat=excluded.doneat').run(account.accountId, kind, new Date().toISOString());
+  }
+  const note = kind + ': ' + (unresolved.length ? 'failed, ' + unresolved.length + ' window(s) did not load (' + lastErr + ') · ' : '') + rowsDone + (backfill ? ' (history)' : '') + (kindTrunc ? ' (some rows grouped as other)' : '');
+  finish(unresolved.length ? 'failed' : 'done', note);
+}
+
+// Look for work every few seconds. Jobs whose worker went quiet for 5 minutes go back to the queue and resume from their saved place.
+async function pdWorkerTick(){
+  if (vlBusy || vlStopping) return;
+  vlBusy = true;
+  try {
+    db.prepare("UPDATE ga4_jobs SET status='queued', claimedby=NULL WHERE status='running' AND heartbeat < ?").run(new Date(Date.now() - 5 * 60 * 1000).toISOString());
+    const cand = db.prepare("SELECT id FROM ga4_jobs WHERE status = 'queued' ORDER BY createdat, ord LIMIT 1").get();
+    if (!cand) return;
+    const got = db.prepare("UPDATE ga4_jobs SET status='running', claimedby=?, heartbeat=? WHERE id=? AND status='queued'").run(VL_WORKER_ID, new Date().toISOString(), cand.id);
+    if (!got || !Number(got.changes)) return;
+    await pdRunJob(cand.id);
+  } catch (e){ console.error('[ga4-worker]', e && e.message); }
+  finally { vlBusy = false; }
+}
+let pdWorkerTimer = null;
+function startGa4Worker(){
+  if (pdWorkerTimer) return;
+  try {   // runs the old loader left "running" with no jobs behind them (a restart killed them); they are closed so the page does not claim a load in progress
+    db.prepare("UPDATE ga4_pull_runs SET status='failed', finishedat=?, message='Stopped by a restart. The loader now resumes on its own.' WHERE status='running' AND id NOT IN (SELECT runid FROM ga4_jobs WHERE status IN ('queued','running'))").run(new Date().toISOString());
+  } catch (e){}
+  pdWorkerTimer = setInterval(() => { pdWorkerTick().catch(() => {}); }, 5000);
+}
+function vlHandleStop(sig){
+  vlStopping = true;
+  console.log('[ga4-worker] ' + sig + ': finishing the current window and saving the place');
+  const t0 = Date.now();
+  const iv = setInterval(() => { if (!vlBusy || Date.now() - t0 > 25000){ clearInterval(iv); process.exit(0); } }, 250);
+}
+
 // Hourly look; each opted-in account is pulled once per Eastern day (after 4am Eastern so GA4 has settled).
 async function pdGa4Tick(){
   const hour = Number(new Intl.DateTimeFormat('en-US', { timeZone: PD_TZ, hour: '2-digit', hour12: false }).format(new Date()));
@@ -27797,9 +27989,7 @@ async function pdGa4Tick(){
     const sets = pdHistorySettings(acct.accountId).sets;
     const pending = ['base'].concat(sets).some(k => !db.prepare('SELECT doneat FROM ga4_backfill_state WHERE accountid = ? AND kind = ? AND doneat IS NOT NULL').get(acct.accountId, k));
     if (last && fmt.format(new Date(last.startedat)) === todayEt && !pending) continue;
-    const running = db.prepare("SELECT 1 FROM ga4_pull_runs WHERE accountid = ? AND status = 'running' AND startedat > ?").get(acct.accountId, new Date(Date.now() - 30 * 60 * 1000).toISOString());
-    if (running) continue;
-    try { await pdPullGa4Account(acct, false); } catch (e){ console.error('[ga4-daily]', acct.accountId, e && e.message); }
+    try { pdQueueGa4Account(acct, false); } catch (e){ console.error('[ga4-daily]', acct.accountId, e && e.message); }
   }
 }
 let pdGa4Timer = null;
@@ -39556,7 +39746,7 @@ async function handleRequestInner(req, res) {
         dbReachable, dbMs, ...(dbError ? { dbError } : {}),
         queues: { claude: aiQueues.anthropic.snapshot(), openai: aiQueues.openai.snapshot(), xai: aiQueues.xai.snapshot(), gemini: aiQueues.gemini.snapshot(), voice: voiceQueue.snapshot() },
         dbHost: (() => { try { return process.env.DATABASE_URL ? new URL(process.env.DATABASE_URL).hostname : null; } catch (e){ return 'unparseable DATABASE_URL'; } })(),
-        buildStamp: '2026-12-31-ga4-manage-10', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
+        buildStamp: '2026-12-31-ga4-worker-1', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
         interviewWeeklyCap: INTERVIEW_WEEKLY_CAP,
         xaiPrModel: (process.env.XAI_PR_MODEL || '').trim() || null,
         // 2026-09-27 — which vendor integrations this running instance has
@@ -39782,7 +39972,7 @@ async function handleRequestInner(req, res) {
           detail: 'Same demo-only gate — no live SEO/AEO/GEO or press-monitoring vendor is connected yet.'
         }
       ];
-      return sendJson(res, 200, { integrations, notBuilt, buildStamp: '2026-12-31-ga4-manage-10' });
+      return sendJson(res, 200, { integrations, notBuilt, buildStamp: '2026-12-31-ga4-worker-1' });
     }
 
     // GET /api/ops/docs-search?q=... — 2026-09-12, per direct instruction
@@ -45794,9 +45984,8 @@ Submit your response via the campaign_intake_turn tool.`;
           db.prepare('DELETE FROM ga4_backfill_state WHERE accountid = ?').run(accountId);  // re-check the new window; days already stored are skipped
         }
         // Turning it on (or adding a set) starts the pull now rather than waiting for the next hourly look; the page shows progress.
-        const runningNow = db.prepare("SELECT 1 FROM ga4_pull_runs WHERE accountid = ? AND status = 'running' AND startedat > ?").get(accountId, new Date(Date.now() - 30 * 60 * 1000).toISOString());
-        if (wantOn && !runningNow && (ga4ServiceAccount || ga4OauthConn(accountId))){
-          pdPullGa4Account(account, false).catch(e => console.error('[ga4-daily] start failed:', accountId, e && e.message));
+        if (wantOn && (ga4ServiceAccount || ga4OauthConn(accountId))){
+          try { pdQueueGa4Account(account, false); } catch (e){ console.error('[ga4-daily] queue failed:', accountId, e && e.message); }
         }
       }
       const st = pdHistorySettings(accountId);
@@ -45844,8 +46033,8 @@ Submit your response via the campaign_intake_turn tool.`;
       const account = db.prepare('SELECT * FROM accounts WHERE accountId = ?').get(decodeURIComponent(parts[3]));
       if (!account || !account.analyticsGa4PropertyId) return sendJson(res, 404, { error: 'account or GA4 property not found' });
       const u = new URL(req.url, 'http://x');
-      const result = await pdPullGa4Account(account, u.searchParams.get('mode') === 'backfill');
-      return sendJson(res, 200, result);
+      const result = pdQueueGa4Account(account, u.searchParams.get('mode') === 'backfill');
+      return sendJson(res, 200, Object.assign({ ok: true }, result));
     }
 
     // POST /api/accounts/:id/snowflake-connector-config — 2026-09-13,
@@ -61665,11 +61854,12 @@ function enforceRlsOnPublicTables(){
 if (require.main === module) {
   const server = http.createServer(handleRequest);
   const PORT = process.env.PORT || 8787;
-  setInterval(() => { nightlyDemoReset().catch(e => console.error('[demo-reset]', e.message)); }, 20 * 60 * 1000);
-  server.listen(PORT, () => { console.log(`CXMedia.AI demo backend listening on http://localhost:${PORT}`); setTimeout(enforceRlsEverywhere, 20000); setInterval(enforceRlsEverywhere, 10 * 60 * 1000); });
-  setTimeout(enforceRlsOnPublicTables, 5000);
-  try { startModelWatch(); } catch (e){ console.error('[model-watch] could not start:', e && e.message); }
-  try { startWebsiteMonitor(); startPriceQuarterly(); startCompetitorEventsWatch(); startAicWeekly(); startUploadChecks(); } catch (e){ console.error('[website-monitor] could not start:', e && e.message); }
+  process.on('SIGTERM', () => vlHandleStop('SIGTERM')); process.on('SIGINT', () => vlHandleStop('SIGINT'));
+  if (VL_ROLE !== 'worker') setInterval(() => { nightlyDemoReset().catch(e => console.error('[demo-reset]', e.message)); }, 20 * 60 * 1000);
+  server.listen(PORT, () => { console.log(`CXMedia.AI demo backend listening on http://localhost:${PORT}`); if (VL_ROLE !== 'worker'){ setTimeout(enforceRlsEverywhere, 20000); setInterval(enforceRlsEverywhere, 10 * 60 * 1000); } });
+  if (VL_ROLE !== 'worker') setTimeout(enforceRlsOnPublicTables, 5000);
+  if (VL_ROLE !== 'worker') try { startModelWatch(); } catch (e){ console.error('[model-watch] could not start:', e && e.message); }
+  if (VL_ROLE !== 'worker') try { startWebsiteMonitor(); startPriceQuarterly(); startCompetitorEventsWatch(); startAicWeekly(); startUploadChecks(); } catch (e){ console.error('[website-monitor] could not start:', e && e.message); }
   // One-time cleanup: earlier builds saved templated "Claude reasoning from
   // known category patterns" trends text and templated competitor notes into
   // account records. Those must never display, so blank them (idempotent).
@@ -61698,13 +61888,13 @@ if (require.main === module) {
     });
     if (fixed) console.log('[cleanup] cleared templated competitor text on ' + fixed + ' account(s)');
   } catch (e){ console.error('[cleanup] templated text purge failed:', e && e.message); }
-  try { startMmmSchedule(); } catch (e){ console.error('[mmm-schedule] could not start:', e && e.message); }
-  try { startGa4DailySchedule(); } catch (e){ console.error('[ga4-daily] could not start:', e && e.message); }
-  try { startMetaDailySchedule(); } catch (e){ console.error('[meta-daily] could not start:', e && e.message); }
-  try { startBenchSchedule(); } catch (e){ console.error('[benchmarks] could not start:', e && e.message); }
-  try { startCredentialReminders(); } catch (e){ console.error('[credentials] could not start:', e && e.message); }
-  try { backfillClientStatus(); } catch (e){ console.error('[client-status] could not start:', e && e.message); }
-  try { startGoogleAdsDailySchedule(); } catch (e){ console.error('[gads-daily] could not start:', e && e.message); }
+  if (VL_ROLE !== 'worker') try { startMmmSchedule(); } catch (e){ console.error('[mmm-schedule] could not start:', e && e.message); }
+  if (VL_ROLE !== 'api') try { startGa4Worker(); startGa4DailySchedule(); } catch (e){ console.error('[ga4-daily] could not start:', e && e.message); }
+  if (VL_ROLE !== 'worker') try { startMetaDailySchedule(); } catch (e){ console.error('[meta-daily] could not start:', e && e.message); }
+  if (VL_ROLE !== 'worker') try { startBenchSchedule(); } catch (e){ console.error('[benchmarks] could not start:', e && e.message); }
+  if (VL_ROLE !== 'worker') try { startCredentialReminders(); } catch (e){ console.error('[credentials] could not start:', e && e.message); }
+  if (VL_ROLE !== 'worker') try { backfillClientStatus(); } catch (e){ console.error('[client-status] could not start:', e && e.message); }
+  if (VL_ROLE !== 'worker') try { startGoogleAdsDailySchedule(); } catch (e){ console.error('[gads-daily] could not start:', e && e.message); }
 }
 
 // 2026-08-23 fix — module load (and all ~230 top-level schema-setup
