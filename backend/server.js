@@ -27785,7 +27785,7 @@ async function pdPullGa4Account(account, forceBackfill){
 
 
 // ---------------------------------------------------------------------
-// GA4 history loader as saved jobs (2026-12-31, build ga4-worker-1).
+// GA4 history loader as saved jobs (2026-12-31, build ga4-worker-2).
 // One job per account and data set. A job keeps its own place (nextday = the newest day still to read, working backwards), a heartbeat
 // and its failed windows, so a restart or deploy resumes where it stopped. Roles (env VERILUME_ROLE): 'all' (default, one service does
 // both), 'api' (queues jobs and shows progress only) and 'worker' (runs jobs only). With a separate worker service, API deploys never touch a load.
@@ -27956,9 +27956,24 @@ async function pdWorkerTick(){
     if (!cand) return;
     const got = db.prepare("UPDATE ga4_jobs SET status='running', claimedby=?, heartbeat=? WHERE id=? AND status='queued'").run(VL_WORKER_ID, new Date().toISOString(), cand.id);
     if (!got || !Number(got.changes)) return;
+    vlLastJob = cand.id; vlBeat();
     await pdRunJob(cand.id);
-  } catch (e){ console.error('[ga4-worker]', e && e.message); }
+  } catch (e){ vlLastErr = String(e && e.message || e); console.error('[ga4-worker]', vlLastErr); vlBeat(); }
   finally { vlBusy = false; }
+}
+createTableIfNeeded(`
+  CREATE TABLE IF NOT EXISTS ga4_worker_status (
+    workerid TEXT PRIMARY KEY, role TEXT, startedat TEXT, lastbeat TEXT, lastjob TEXT, lasterror TEXT, ticks INTEGER NOT NULL DEFAULT 0
+  );
+`);
+let vlTicks = 0, vlLastErr = '', vlLastJob = '', vlStartedAt = new Date().toISOString();
+function vlBeat(){
+  try {
+    db.prepare(`INSERT INTO ga4_worker_status (workerid, role, startedat, lastbeat, lastjob, lasterror, ticks) VALUES (?,?,?,?,?,?,?)
+      ON CONFLICT(workerid) DO UPDATE SET lastbeat=excluded.lastbeat, lastjob=excluded.lastjob, lasterror=excluded.lasterror, ticks=excluded.ticks`)
+      .run(VL_WORKER_ID, VL_ROLE, vlStartedAt, new Date().toISOString(), vlLastJob, vlLastErr.slice(0, 300), vlTicks);
+    db.prepare('DELETE FROM ga4_worker_status WHERE lastbeat < ?').run(new Date(Date.now() - 3 * 86400000).toISOString());
+  } catch (e){}
 }
 let pdWorkerTimer = null;
 function startGa4Worker(){
@@ -27966,7 +27981,8 @@ function startGa4Worker(){
   try {   // runs the old loader left "running" with no jobs behind them (a restart killed them); they are closed so the page does not claim a load in progress
     db.prepare("UPDATE ga4_pull_runs SET status='failed', finishedat=?, message='Stopped by a restart. The loader now resumes on its own.' WHERE status='running' AND id NOT IN (SELECT runid FROM ga4_jobs WHERE status IN ('queued','running'))").run(new Date().toISOString());
   } catch (e){}
-  pdWorkerTimer = setInterval(() => { pdWorkerTick().catch(() => {}); }, 5000);
+  pdWorkerTimer = setInterval(() => { vlTicks++; pdWorkerTick().catch(() => {}); if (vlTicks % 6 === 1) vlBeat(); }, 5000);
+  vlBeat();
 }
 function vlHandleStop(sig){
   vlStopping = true;
@@ -38706,6 +38722,7 @@ function handleRequest(req, res){
   return queueAccountStore.run({ accountId }, () => handleRequestInner(req, res));
 }
 async function handleRequestInner(req, res) {
+  if (!pdWorkerTimer && VL_ROLE !== 'api'){ try { startGa4Worker(); startGa4DailySchedule(); } catch (eW){ vlLastErr = String(eW && eW.message || eW); } }
   applyApiSecurityHeaders(req, res);
   if (req.method === 'OPTIONS'){
     res.writeHead(204);
@@ -39746,7 +39763,7 @@ async function handleRequestInner(req, res) {
         dbReachable, dbMs, ...(dbError ? { dbError } : {}),
         queues: { claude: aiQueues.anthropic.snapshot(), openai: aiQueues.openai.snapshot(), xai: aiQueues.xai.snapshot(), gemini: aiQueues.gemini.snapshot(), voice: voiceQueue.snapshot() },
         dbHost: (() => { try { return process.env.DATABASE_URL ? new URL(process.env.DATABASE_URL).hostname : null; } catch (e){ return 'unparseable DATABASE_URL'; } })(),
-        buildStamp: '2026-12-31-ga4-worker-1', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
+        buildStamp: '2026-12-31-ga4-worker-2', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
         interviewWeeklyCap: INTERVIEW_WEEKLY_CAP,
         xaiPrModel: (process.env.XAI_PR_MODEL || '').trim() || null,
         // 2026-09-27 — which vendor integrations this running instance has
@@ -39972,7 +39989,7 @@ async function handleRequestInner(req, res) {
           detail: 'Same demo-only gate — no live SEO/AEO/GEO or press-monitoring vendor is connected yet.'
         }
       ];
-      return sendJson(res, 200, { integrations, notBuilt, buildStamp: '2026-12-31-ga4-worker-1' });
+      return sendJson(res, 200, { integrations, notBuilt, buildStamp: '2026-12-31-ga4-worker-2' });
     }
 
     // GET /api/ops/docs-search?q=... — 2026-09-12, per direct instruction
