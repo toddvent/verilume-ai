@@ -21490,14 +21490,14 @@ const DQ_SETS = {
       ga4KeyEvents: { label: 'GA4 key events', syn: ['ga4 key events', 'key events', 'key event conversions', 'ga4 conversions'], aggs: ['sum', 'avg', 'min', 'max'], kind: 'int', field: 'keyevents' }
     },
     dims: { campaign: { label: 'UTM campaign', syn: ['utm campaign', 'utm campaigns', 'ga4 campaign', 'ga4 campaigns'], filter: true }, sourceMedium: { label: 'Source / medium', syn: ['source medium', 'source and medium', 'utm source', 'utm medium', 'sources and mediums'], filter: true } }, dimsOk: ['year', 'quarter', 'month', 'week'],
-    load(id){ return dqSelect('SELECT * FROM account_ga4_sources WHERE accountId = ?', id).map(r => ({ year: dqNum(aliasVal(r, 'year')), week: dqNum(aliasVal(r, 'week')) || 0, campaign: dqStr(aliasVal(r, 'campaign')), sourceMedium: dqStr(aliasVal(r, 'sourcemedium')), sessions: dqNum(aliasVal(r, 'sessions')), engaged: dqNum(aliasVal(r, 'engaged')), keyevents: dqNum(aliasVal(r, 'keyevents')) })); },
+    load(id){ return ga4Weekly(id, 'sources').rows.map(r => ({ year: dqNum(aliasVal(r, 'year')), week: dqNum(aliasVal(r, 'week')) || 0, campaign: dqStr(aliasVal(r, 'campaign')), sourceMedium: dqStr(aliasVal(r, 'sourcemedium')), sessions: dqNum(aliasVal(r, 'sessions')), engaged: dqNum(aliasVal(r, 'engaged')), keyevents: dqNum(aliasVal(r, 'keyevents')) })); },
     note: 'GA4 sources come from the weekly GA4 export by campaign and source / medium.'
   },
   ga4Events: {
     label: 'GA4 key events by name', table: 'account_ga4_keyevents', unit: 'week', need: 'the weekly GA4 key events by name file (Train the Brain, GA4 card)',
     measures: { ga4EventCount: { label: 'GA4 key events by name', syn: ['key events by name', 'key event names', 'phone call events', 'form submit events', 'event counts'], aggs: ['sum', 'avg', 'min', 'max'], kind: 'int', field: 'keyevents' } },
     dims: { eventName: { label: 'Key event name', syn: ['key event name', 'event name', 'event names', 'event'], filter: true }, sourceMedium: { label: 'Source / medium', syn: ['source medium', 'source and medium'], filter: true } }, dimsOk: ['year', 'quarter', 'month', 'week'],
-    load(id){ return dqSelect('SELECT * FROM account_ga4_keyevents WHERE accountId = ?', id).map(r => ({ year: dqNum(aliasVal(r, 'year')), week: dqNum(aliasVal(r, 'week')) || 0, sourceMedium: dqStr(aliasVal(r, 'sourcemedium')), eventName: dqStr(aliasVal(r, 'eventname')), keyevents: dqNum(aliasVal(r, 'keyevents')) })); },
+    load(id){ return ga4Weekly(id, 'keyevents').rows.map(r => ({ year: dqNum(aliasVal(r, 'year')), week: dqNum(aliasVal(r, 'week')) || 0, sourceMedium: dqStr(aliasVal(r, 'sourcemedium')), eventName: dqStr(aliasVal(r, 'eventname')), keyevents: dqNum(aliasVal(r, 'keyevents')) })); },
     note: 'GA4 key events by name come from the weekly GA4 export by source / medium and event name.'
   },
   ga4Search: {
@@ -21508,7 +21508,7 @@ const DQ_SETS = {
       searchKeyEvents: { label: 'Paid search key events (GA4)', syn: ['paid search key events', 'google ads key events', 'keyword key events', 'search key events'], aggs: ['sum', 'avg', 'min', 'max'], kind: 'int', field: 'keyevents' }
     },
     dims: { adCampaign: { label: 'Google Ads campaign', syn: ['google ads campaign', 'google ads campaigns', 'ad campaign', 'ad campaigns'], filter: true }, adGroup: { label: 'Ad group', syn: ['ad group', 'ad groups'], filter: true }, keyword: { label: 'Keyword', syn: ['keyword', 'keywords', 'search term', 'search terms'], filter: true }, network: { label: 'Network', syn: ['network', 'networks'], filter: true } }, dimsOk: ['year', 'quarter', 'month', 'week'],
-    load(id){ return dqSelect('SELECT * FROM account_ga4_search WHERE accountId = ?', id).map(r => ({ year: dqNum(aliasVal(r, 'year')), week: dqNum(aliasVal(r, 'week')) || 0, adCampaign: dqStr(aliasVal(r, 'adcampaign')), adGroup: dqStr(aliasVal(r, 'adgroup')), keyword: dqStr(aliasVal(r, 'keyword')), network: dqStr(aliasVal(r, 'network')), sessions: dqNum(aliasVal(r, 'sessions')), engaged: dqNum(aliasVal(r, 'engaged')), keyevents: dqNum(aliasVal(r, 'keyevents')) })); },
+    load(id){ return ga4Weekly(id, 'search').rows.map(r => ({ year: dqNum(aliasVal(r, 'year')), week: dqNum(aliasVal(r, 'week')) || 0, adCampaign: dqStr(aliasVal(r, 'adcampaign')), adGroup: dqStr(aliasVal(r, 'adgroup')), keyword: dqStr(aliasVal(r, 'keyword')), network: dqStr(aliasVal(r, 'network')), sessions: dqNum(aliasVal(r, 'sessions')), engaged: dqNum(aliasVal(r, 'engaged')), keyevents: dqNum(aliasVal(r, 'keyevents')) })); },
     note: 'GA4 paid search comes from the weekly GA4 Google Ads export by campaign, ad group, keyword and network.'
   },
   metaAds: {
@@ -23007,7 +23007,11 @@ function buildRefreshStatus(accountId){
     const where = d.byCampaign ? 'campaignId IN (SELECT id FROM campaigns WHERE accountId = ?)' : (d.where || 'accountId = ?');
     let rows = 0, last = null;
     try { rows = Number(db.prepare(`SELECT COUNT(*) AS n FROM ${d.table} WHERE ${where}`).get(accountId).n) || 0; } catch (e) { rows = 0; }
-    if (rows > 0){
+    // Connected Google Analytics replaces the weekly GA4 uploads: when it has data, freshness reads the pull, not the file.
+    let viaConn = false;
+    if (d.key === 'ga4Sources' || d.key === 'ga4Search'){ const w = ga4Weekly(accountId, d.key === 'ga4Sources' ? 'sources' : 'search'); if (w.source === 'connected'){ rows = w.rows.length; last = w.updatedAt; viaConn = true; } }
+    const cadenceDays = viaConn ? 2 : d.cadence;
+    if (rows > 0 && !viaConn){
       for (const col of ['updatedAt', 'updated_at', 'createdAt', 'uploadedAt', 'confirmedAt']){
         try { const r = db.prepare(`SELECT MAX(${col}) AS m FROM ${d.table} WHERE ${where}`).get(accountId); const v = r && (r.m !== undefined ? r.m : Object.values(r)[0]); if (v){ last = String(v); break; } } catch (e) {}
       }
@@ -23015,11 +23019,11 @@ function buildRefreshStatus(accountId){
     let ageDays = null, status = 'empty';
     if (rows > 0){
       const t = last ? Date.parse(last) : NaN;
-      if (isFinite(t)){ ageDays = Math.max(0, Math.floor((now - t) / 86400000)); status = ageDays <= d.cadence ? 'current' : (ageDays <= d.cadence * 2 ? 'due' : 'overdue'); }
+      if (isFinite(t)){ ageDays = Math.max(0, Math.floor((now - t) / 86400000)); status = ageDays <= cadenceDays ? 'current' : (ageDays <= cadenceDays * 2 ? 'due' : 'overdue'); }
       else status = 'current';
     }
     out.summary[status] += 1;
-    out.datasets.push({ key: d.key, label: d.label, step: d.step, cadenceDays: d.cadence, rows, lastUpdated: last, ageDays, status });
+    out.datasets.push({ key: d.key, label: d.label, step: d.step, cadenceDays, rows, lastUpdated: last, ageDays, status, connected: viaConn });
   });
   try {
     const pv = applyLoopStageRules(accountId, { apply: false });
@@ -24475,11 +24479,68 @@ function ga4SearchKind(campaign){
   if (/brand/i.test(c) && !/non[-_ ]?brand/i.test(c)) return 'Brand Search';
   return 'Non-Brand Search';
 }
+// ===== Connected GA4 over the weekly uploads (2026-12-31) =====
+// Rule (Todd): when Connect GA4 has pulled data for a set, the readers use ONLY that, never the uploaded file and never a mix.
+// An uploaded file is used only when nothing has been pulled for that set. Pulled daily rows are grouped into GA4's own weeks
+// (a week starts on Sunday and 1 January is always in week 01) so every reader keeps the weekly shape the uploads had.
+function ga4WeekOf(day){
+  const y = Number(String(day).slice(0, 4)); const t = Date.UTC(y, Number(String(day).slice(5, 7)) - 1, Number(String(day).slice(8, 10)));
+  const jan1 = Date.UTC(y, 0, 1); const dow = new Date(jan1).getUTCDay();
+  return { year: y, week: Math.floor((Math.round((t - jan1) / 864e5) + dow) / 7) + 1 };
+}
+const GA4_WEEKLY_CACHE = new Map();
+const GA4_WEEKLY_UPLOAD_TABLE = { sources: 'account_ga4_sources', keyevents: 'account_ga4_keyevents', utm: 'account_ga4_utm', search: 'account_ga4_search' };
+const GA4_WEEKLY_PULL_KIND = { sources: 'base', keyevents: 'events', utm: 'utm', search: 'search' };
+function ga4PulledWeekly(accountId, set){
+  const key = accountId + '|' + set; const hit = GA4_WEEKLY_CACHE.get(key);
+  if (hit && Date.now() - hit.t < 60000) return hit.v;
+  const agg = new Map(); let from = null, to = null, upd = null; const n = v => Number(v) || 0;
+  const bump = (day, pulledat) => { if (!from || day < from) from = day; if (!to || day > to) to = day; if (pulledat && (!upd || pulledat > upd)) upd = pulledat; };
+  const put = (k, mk, add) => { let o = agg.get(k); if (!o){ o = mk(); agg.set(k, o); } add(o); };
+  try {
+    if (set === 'sources'){
+      db.prepare('SELECT day, campaign, sourcemedium, sessions, engagedsessions, keyevents, pulledat FROM account_ga4_daily WHERE accountid = ?').all(accountId).forEach(r => {
+        const w = ga4WeekOf(r.day); bump(r.day, r.pulledat);
+        put([w.year, w.week, r.campaign || '', r.sourcemedium || ''].join('\u0001'), () => ({ accountId, year: w.year, week: w.week, campaign: r.campaign || '', sourcemedium: r.sourcemedium || '', sessions: 0, engaged: 0, keyevents: 0, updatedAt: null }), o => { o.sessions += n(r.sessions); o.engaged += n(r.engagedsessions); o.keyevents += n(r.keyevents); o.updatedAt = r.pulledat; });
+      });
+    } else if (GA4_WEEKLY_PULL_KIND[set]){
+      db.prepare('SELECT day, d1, d2, d3, d4, m1, m2, m3, m4, pulledat FROM account_ga4_detail WHERE accountid = ? AND kind = ?').all(accountId, GA4_WEEKLY_PULL_KIND[set]).forEach(r => {
+        const w = ga4WeekOf(r.day);
+        if (set === 'keyevents'){
+          if (!(n(r.m2) > 0)) return;   // only events that counted as key events
+          bump(r.day, r.pulledat);
+          put([w.year, w.week, r.d2 || '', r.d1 || ''].join('\u0001'), () => ({ accountId, year: w.year, week: w.week, sourcemedium: r.d2 || '', eventname: r.d1 || '', keyevents: 0, updatedAt: null }), o => { o.keyevents += n(r.m2); o.updatedAt = r.pulledat; });
+        } else if (set === 'utm'){
+          bump(r.day, r.pulledat);
+          put([w.year, w.week, r.d1, r.d2, r.d3, r.d4].join('\u0001'), () => ({ accountId, year: w.year, week: w.week, utmid: r.d2 || '', campaign: '', sourcemedium: r.d1 || '', content: r.d4 || '', term: r.d3 || '', format: '', tactic: '', platform: '', sessions: 0, engaged: 0, keyevents: 0, updatedAt: null }), o => { o.sessions += n(r.m1); o.engaged += n(r.m2); o.keyevents += n(r.m4); o.updatedAt = r.pulledat; });
+        } else if (set === 'search'){
+          bump(r.day, r.pulledat);
+          put([w.year, w.week, r.d1, r.d2, r.d3, r.d4].join('\u0001'), () => ({ accountId, year: w.year, week: w.week, adcampaign: r.d1 || '', adgroup: r.d2 || '', keyword: r.d3 || '', network: r.d4 || '', sessions: 0, engaged: 0, keyevents: 0, updatedAt: null }), o => { o.sessions += n(r.m1); o.engaged += n(r.m2); o.keyevents += n(r.m3); o.updatedAt = r.pulledat; });
+        }
+      });
+    }
+  } catch (e){ console.warn('[ga4-weekly] could not read pulled data:', e && e.message); }
+  const v = { rows: Array.from(agg.values()), from, to, updatedAt: upd };
+  GA4_WEEKLY_CACHE.set(key, { t: Date.now(), v });
+  return v;
+}
+// set: 'sources' | 'keyevents' | 'utm' | 'search'. Returns { rows, source: 'connected' | 'upload', from, to, updatedAt }.
+function ga4Weekly(accountId, set){
+  const p = ga4PulledWeekly(accountId, set);
+  if (p.rows.length) return { rows: p.rows, source: 'connected', from: p.from, to: p.to, updatedAt: p.updatedAt };
+  let rows = []; try { rows = db.prepare('SELECT * FROM ' + GA4_WEEKLY_UPLOAD_TABLE[set] + ' WHERE accountId = ?').all(accountId); } catch (e){ rows = []; }
+  return { rows, source: 'upload', from: null, to: null, updatedAt: null };
+}
+function ga4ConnectedMeta(w, label){
+  return { fileName: 'Connected Google Analytics', rows: w.rows.length, truncated: false, from: w.from, to: w.to, updatedAt: w.updatedAt, source: 'connected',
+    note: label + ' come from your connected Google Analytics. Any uploaded file is kept but not used while the connection has data.' };
+}
 function buildGa4Scorecard(accountId){
-  const src = db.prepare('SELECT * FROM account_ga4_sources WHERE accountId = ?').all(accountId);
-  const evs = db.prepare('SELECT * FROM account_ga4_keyevents WHERE accountId = ?').all(accountId);
-  const srch = db.prepare('SELECT * FROM account_ga4_search WHERE accountId = ?').all(accountId);
+  const wSrc = ga4Weekly(accountId, 'sources'), wEv = ga4Weekly(accountId, 'keyevents'), wSr = ga4Weekly(accountId, 'search');
+  const src = wSrc.rows, evs = wEv.rows, srch = wSr.rows;
   const meta = {}; db.prepare('SELECT * FROM account_ga4_meta WHERE accountId = ?').all(accountId).forEach(m => { meta[m.kind] = { fileName: m.filename, rows: m.rowsin, truncated: !!m.truncated, from: m.rangefrom, to: m.rangeto, updatedAt: m.updatedAt, note: m.note }; });
+  if (wSrc.source === 'connected') meta.sources = ga4ConnectedMeta(wSrc, 'Sources and key events');
+  if (wSr.source === 'connected') meta.search = ga4ConnectedMeta(wSr, 'Google Ads search');
   const n = v => Number(v) || 0; const r1 = x => Math.round(x * 10) / 10; const r3 = x => Math.round(x * 1000) / 1000;
   const by = {}; src.forEach(r => { const k = r.sourcemedium; const o = by[k] = by[k] || { sourceMedium: k, sessions: 0, engaged: 0, keyEvents: 0 }; o.sessions += n(r.sessions); o.engaged += n(r.engaged); o.keyEvents += n(r.keyevents); });
   const sources = Object.values(by).map(o => Object.assign(o, { cls: ga4MediumClass(o.sourceMedium), keyRatePct: o.sessions ? r3(o.keyEvents / o.sessions * 100) : null, engagedPct: o.sessions ? r1(o.engaged / o.sessions * 100) : null })).sort((a, b) => b.sessions - a.sessions);
@@ -25188,8 +25249,8 @@ function buildTrainTheBrain(accountId){
       { label: 'Transactions or booking file', done: txnDone, gain: 'Lets the forecast learn from what actually sold.', step: 'bulkUpload' },
       { label: 'Website users by month', done: rowsOf('account_website_users_monthly') > 0, rows: rowsOf('account_website_users_monthly'), gain: 'Sets the reach and cost per website user the forecast starts from.', step: 'websiteUsers' },
       { label: 'Website engagement by channel group', done: rowsOf('account_website_engagement') > 0, rows: rowsOf('account_website_engagement'), gain: 'Shows which channels bring visitors who stay.', step: 'websiteEngagement' },
-      { label: 'GA4 sources and key events (weekly)', done: rowsOf('account_ga4_sources') > 0, rows: rowsOf('account_ga4_sources'), gain: 'Shows which sources bring visits that take action, beyond brand search and remarketing.', step: 'ga4Sources' },
-      { label: 'GA4 Google Ads search (weekly)', done: rowsOf('account_ga4_search') > 0, rows: rowsOf('account_ga4_search'), gain: 'Splits brand from non-brand search and ranks keywords by key events.', step: 'ga4Search' },
+      { label: 'GA4 sources and key events', done: ga4Weekly(accountId, 'sources').rows.length > 0, rows: ga4Weekly(accountId, 'sources').rows.length, connected: ga4Weekly(accountId, 'sources').source === 'connected', gain: 'Shows which sources bring visits that take action, beyond brand search and remarketing.', step: 'ga4Sources' },
+      { label: 'GA4 Google Ads search', done: ga4Weekly(accountId, 'search').rows.length > 0, rows: ga4Weekly(accountId, 'search').rows.length, connected: ga4Weekly(accountId, 'search').source === 'connected', gain: 'Splits brand from non-brand search and ranks keywords by key events.', step: 'ga4Search' },
       { label: 'Leads by type, by month', done: rowsOf('account_lead_counts') > 0, rows: rowsOf('account_lead_counts'), gain: 'Follows leads through to bookings.', step: 'leadCounts' },
       { label: 'Call center calls by month and location', done: cnt('SELECT COUNT(*) AS n FROM account_call_counts WHERE account_id = ?', accountId) > 0, rows: cnt('SELECT COUNT(*) AS n FROM account_call_counts WHERE account_id = ?', accountId), gain: 'Counts Inbound Consumer Reservation calls as their own direct sales line in the plan and forecast.', step: 'callCounts' },
       { label: 'Digital performance', done: rowsOf('account_digital_performance') > 0, rows: rowsOf('account_digital_performance'), gain: 'Spend, impressions and clicks by channel, publisher and tactic.', step: 'digitalPerformance' },
@@ -27605,7 +27666,10 @@ const GA4_DETAIL_SETS = {
     metrics: ['sessions', 'engagedSessions', 'keyEvents'] },
   device_geo: { label: 'Device and location', help: 'Device type, country and region.',
     dims: ['deviceCategory', 'country', 'region'],
-    metrics: ['sessions', 'engagedSessions', 'totalUsers', 'keyEvents'] }
+    metrics: ['sessions', 'engagedSessions', 'totalUsers', 'keyEvents'] },
+  search: { label: 'Google Ads search', help: 'Google Ads campaign, ad group, keyword and network, with sessions, engagement and key events. Replaces the weekly Google Ads search file.',
+    dims: ['sessionGoogleAdsCampaignName', 'sessionGoogleAdsAdGroupName', 'sessionGoogleAdsKeyword', 'sessionGoogleAdsAdNetworkType'],
+    metrics: ['sessions', 'engagedSessions', 'keyEvents'] }
 };
 
 // One GA4 report for a date window. `set` = null for the base daily report, else a GA4_DETAIL_SETS entry.
@@ -39867,7 +39931,7 @@ async function handleRequestInner(req, res) {
         dbReachable, dbMs, ...(dbError ? { dbError } : {}),
         queues: { claude: aiQueues.anthropic.snapshot(), openai: aiQueues.openai.snapshot(), xai: aiQueues.xai.snapshot(), gemini: aiQueues.gemini.snapshot(), voice: voiceQueue.snapshot() },
         dbHost: (() => { try { return process.env.DATABASE_URL ? new URL(process.env.DATABASE_URL).hostname : null; } catch (e){ return 'unparseable DATABASE_URL'; } })(),
-        buildStamp: '2026-12-31-pull-worker-6', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
+        buildStamp: '2026-12-31-ga4-fold-7', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
         interviewWeeklyCap: INTERVIEW_WEEKLY_CAP,
         xaiPrModel: (process.env.XAI_PR_MODEL || '').trim() || null,
         // 2026-09-27 — which vendor integrations this running instance has
@@ -40093,7 +40157,7 @@ async function handleRequestInner(req, res) {
           detail: 'Same demo-only gate — no live SEO/AEO/GEO or press-monitoring vendor is connected yet.'
         }
       ];
-      return sendJson(res, 200, { integrations, notBuilt, buildStamp: '2026-12-31-pull-worker-6' });
+      return sendJson(res, 200, { integrations, notBuilt, buildStamp: '2026-12-31-ga4-fold-7' });
     }
 
     // GET /api/ops/docs-search?q=... — 2026-09-12, per direct instruction
@@ -58631,7 +58695,9 @@ Submit the rewritten copy with the submit_copy tool.`;
       const out = commitMonthlyUpload(accountId, isSrc ? 'ga4_sources' : 'ga4_search', body.fileName, stmts, fileMap, readBack, [{ key: 'sessions', label: 'Sessions' }, { key: 'keyevents', label: 'Key events' }], skipped, now);
       if (out.error) return sendJson(res, 500, { error: out.error });
       try { aiBrainCtxInvalidatePrefix(`acct:${accountId}:budgetPerf:`); } catch (e){}
-      return sendJson(res, 200, { accountId, saved: fileMap.size, updatedAt: now, receipt: out.receipt, truncated: !!body.truncated });
+      GA4_WEEKLY_CACHE.clear();
+      const usedConn = ga4Weekly(accountId, isSrc ? 'sources' : 'search').source === 'connected';
+      return sendJson(res, 200, { accountId, saved: fileMap.size, updatedAt: now, receipt: out.receipt, truncated: !!body.truncated, ignoredBecauseConnected: usedConn, note: usedConn ? 'Your connected Google Analytics already has this data, so it is used instead. The file is saved but not used while the connection has data.' : undefined });
     }
 
     // GET /api/accounts/:id/website-engagement[?year=YYYY] — GA4 channel-
@@ -60896,8 +60962,15 @@ Submit the rewritten copy with the submit_copy tool.`;
         const split = v => String(v || '').split(',').map(x => x.trim()).filter(Boolean);
         const pgs = split(aliasVal(camp, 'productGroups') || aliasVal(camp, 'productGroup')), cgs = split(aliasVal(camp, 'creativeFocusGroups') || aliasVal(camp, 'creativeFocusGroup'));
         const pgBy = {}; pgs.forEach(g => { pgBy[slug(g)] = g; }); const cgBy = {}; cgs.forEach(g => { cgBy[slug(g)] = g; });
-        const all = db.prepare('SELECT * FROM account_ga4_utm WHERE accountId = ?').all(camp.accountId);
-        const mine = all.filter(r => String(r.utmid || '').toLowerCase() === want || String(r.campaign || '').toLowerCase().split('_').includes(want));
+        const wUtm = ga4Weekly(camp.accountId, 'utm');
+        let all = wUtm.rows;
+        let mine = all.filter(r => String(r.utmid || '').toLowerCase() === want || String(r.campaign || '').toLowerCase().split('_').includes(want));
+        if (wUtm.source === 'connected' && !mine.length){
+          // The connected pull has the campaign ID but not the utm_campaign text, so fall back to the session campaign name (sessions, engagement and key events only).
+          const wBase = ga4Weekly(camp.accountId, 'sources');
+          if (wBase.source === 'connected') mine = wBase.rows.filter(r => String(r.campaign || '').toLowerCase().split(/[_\s]+/).includes(want)).map(r => Object.assign({}, r, { utmid: '', content: '', term: '', tactic: '', format: '', platform: '' }));
+          all = all.length ? all : mine;
+        }
         const n = v => Number(v) || 0;
         const roll = (keyFn) => { const m = {}; mine.forEach(r => { const k = keyFn(r); if (k == null) return; const o = m[k] = m[k] || { key: k, sessions: 0, engaged: 0, keyEvents: 0 }; o.sessions += n(r.sessions); o.engaged += n(r.engaged); o.keyEvents += n(r.keyevents); }); return Object.values(m).sort((a, b) => b.sessions - a.sessions); };
         const parseContent = c => { const p = String(c || '').split('.'); return { asset: p[0] || '', cg: p[1] && p[1] !== '_' ? p[1] : '', pg: p[2] && p[2] !== '_' ? p[2] : '' };
