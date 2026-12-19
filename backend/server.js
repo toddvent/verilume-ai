@@ -27671,7 +27671,7 @@ async function fetchGa4Set(propertyId, fromDay, toDay, set, tokenIn){
   return { rows, truncated, sampled };
 }
 
-function pdStoreRows(accountId, kind, rows){
+function pdStoreRowsSingle(accountId, kind, rows){
   const stamp = new Date().toISOString();
   if (kind === 'base'){
     const up = db.prepare(`INSERT INTO account_ga4_daily (accountid, day, channelgroup, sourcemedium, campaign, sessions, engagedsessions, users, keyevents, pulledat)
@@ -27687,11 +27687,44 @@ function pdStoreRows(accountId, kind, rows){
   return rows.length;
 }
 
+function pdStoreRows(accountId, kind, rows){
+  // One statement per batch of rows instead of one per row (the database round trip, not the data, was the slow part).
+  const stamp = new Date().toISOString();
+  const BATCH = 200;
+  for (let i = 0; i < rows.length; i += BATCH){
+    const part = rows.slice(i, i + BATCH);
+    const seen = new Map();   // a repeated key inside one statement would be rejected, so keep the last copy
+    if (kind === 'base'){
+      part.forEach(r => seen.set([r.day, r.dims[0], r.dims[1], r.dims[2]].join('\u0001'), r));
+      const list = Array.from(seen.values()); if (!list.length) continue;
+      const params = [];
+      try {
+      list.forEach(r => params.push(accountId, r.day, r.dims[0], r.dims[1], r.dims[2], r.mets[0], r.mets[1], r.mets[2], r.mets[3], stamp));
+      db.prepare(`INSERT INTO account_ga4_daily (accountid, day, channelgroup, sourcemedium, campaign, sessions, engagedsessions, users, keyevents, pulledat) VALUES `
+        + list.map(() => '(?,?,?,?,?,?,?,?,?,?)').join(',')
+        + ` ON CONFLICT(accountid, day, channelgroup, sourcemedium, campaign) DO UPDATE SET sessions=excluded.sessions, engagedsessions=excluded.engagedsessions, users=excluded.users, keyevents=excluded.keyevents, pulledat=excluded.pulledat`).run(...params);
+      } catch (eB){ pdStoreRowsSingle(accountId, kind, list); }
+    } else {
+      const norm = part.map(r => ({ day: r.day, d: r.dims.concat(['', '', '', '']).slice(0, 4), m: r.mets.concat([null, null, null, null, null, null]).slice(0, 6) }));
+      norm.forEach(r => seen.set([r.day].concat(r.d).join('\u0001'), r));
+      const list = Array.from(seen.values()); if (!list.length) continue;
+      const params = [];
+      try {
+      list.forEach(r => params.push(accountId, kind, r.day, r.d[0], r.d[1], r.d[2], r.d[3], r.m[0], r.m[1], r.m[2], r.m[3], r.m[4], r.m[5], stamp));
+      db.prepare(`INSERT INTO account_ga4_detail (accountid, kind, day, d1, d2, d3, d4, m1, m2, m3, m4, m5, m6, pulledat) VALUES `
+        + list.map(() => '(?,?,?,?,?,?,?,?,?,?,?,?,?,?)').join(',')
+        + ` ON CONFLICT(accountid, kind, day, d1, d2, d3, d4) DO UPDATE SET m1=excluded.m1, m2=excluded.m2, m3=excluded.m3, m4=excluded.m4, m5=excluded.m5, m6=excluded.m6, pulledat=excluded.pulledat`).run(...params);
+      } catch (eB){ pdStoreRowsSingle(accountId, kind, list.map(r => ({ day: r.day, dims: r.d, mets: r.m }))); }
+    }
+  }
+  return rows.length;
+}
+
 // Store rows in chunks and let the server answer other requests between chunks (the database bridge is synchronous, so a big batch would otherwise freeze this process).
 async function pdStoreRowsYield(accountId, kind, rows){
   let n = 0;
-  for (let i = 0; i < rows.length; i += 150){
-    n += pdStoreRows(accountId, kind, rows.slice(i, i + 150));
+  for (let i = 0; i < rows.length; i += 400){
+    n += pdStoreRows(accountId, kind, rows.slice(i, i + 400));
     await new Promise(r => setImmediate(r));
   }
   return n;
@@ -27795,7 +27828,7 @@ async function pdPullGa4Account(account, forceBackfill){
 
 
 // ---------------------------------------------------------------------
-// GA4 history loader as saved jobs (2026-12-31, build ga4-worker-4).
+// GA4 history loader as saved jobs (2026-12-31, build ga4-worker-5).
 // One job per account and data set. A job keeps its own place (nextday = the newest day still to read, working backwards), a heartbeat
 // and its failed windows, so a restart or deploy resumes where it stopped. Roles (env VERILUME_ROLE): 'all' (default, one service does
 // both), 'api' (queues jobs and shows progress only) and 'worker' (runs jobs only). With a separate worker service, API deploys never touch a load.
@@ -39777,7 +39810,7 @@ async function handleRequestInner(req, res) {
         dbReachable, dbMs, ...(dbError ? { dbError } : {}),
         queues: { claude: aiQueues.anthropic.snapshot(), openai: aiQueues.openai.snapshot(), xai: aiQueues.xai.snapshot(), gemini: aiQueues.gemini.snapshot(), voice: voiceQueue.snapshot() },
         dbHost: (() => { try { return process.env.DATABASE_URL ? new URL(process.env.DATABASE_URL).hostname : null; } catch (e){ return 'unparseable DATABASE_URL'; } })(),
-        buildStamp: '2026-12-31-ga4-worker-4', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
+        buildStamp: '2026-12-31-ga4-worker-5', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
         interviewWeeklyCap: INTERVIEW_WEEKLY_CAP,
         xaiPrModel: (process.env.XAI_PR_MODEL || '').trim() || null,
         // 2026-09-27 — which vendor integrations this running instance has
@@ -40003,7 +40036,7 @@ async function handleRequestInner(req, res) {
           detail: 'Same demo-only gate — no live SEO/AEO/GEO or press-monitoring vendor is connected yet.'
         }
       ];
-      return sendJson(res, 200, { integrations, notBuilt, buildStamp: '2026-12-31-ga4-worker-4' });
+      return sendJson(res, 200, { integrations, notBuilt, buildStamp: '2026-12-31-ga4-worker-5' });
     }
 
     // GET /api/ops/docs-search?q=... — 2026-09-12, per direct instruction
