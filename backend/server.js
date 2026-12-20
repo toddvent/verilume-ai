@@ -10451,6 +10451,7 @@ function getEffectiveMmmTotals(accountId){
   // stands for the days in that month no campaign covers.
   campaignMonthlyFromDaily(getCampaignDailyMedia(accountId)).forEach(c => {
     const key = `${c.periodLabel}||${c.category}`;
+    if (digitalKeys.has(key)) return;
     const t = touch(key, c.periodLabel, c.category);
     if (t.hasManual){
       const dim = dmDim(Number(c.periodLabel.slice(0, 4)), Number(c.periodLabel.slice(5, 7)));
@@ -10462,8 +10463,15 @@ function getEffectiveMmmTotals(accountId){
     if (c.impressions != null) t.impressions = (t.impressions || 0) + c.impressions;
     t.hasCampaign = true;
   });
-  // 2026-12-20 — agency digital actuals are NOT recognized as spend (Todd: no agency spend unless a
-  // monthly campaign exists; campaign spend is the record). They stay in digitalTotals for reconciliation only.
+  digitalTotals.forEach(d => {
+    const periodLabel = `${d.year}-${String(d.month).padStart(2, '0')}`;
+    const key = `${periodLabel}||${d.channel}`;
+    const t = touch(key, periodLabel, d.channel);
+    if (t.hasManual) return;
+    t.spend = (t.spend || 0) + d.spend;
+    t.impressions = (t.impressions || 0) + d.impressions;
+    t.hasDigital = true;
+  });
   return { totals: Object.values(byKey), manualRows, campaignRollup, digitalTotals };
 }
 
@@ -19841,8 +19849,8 @@ function sgSpendByChannel(src, from, to){
   for (let t = s; t <= e; t += 864e5){
     const d = dmIso(t), pl = d.slice(0, 7), dim = dmDim(Number(d.slice(0, 4)), Number(d.slice(5, 7)));
     src.cats.forEach(cat => {
-      const man = src.manualBy[`${pl}||${cat}`]; const cc = src.camp[cat] && src.camp[cat][d]; // 2026-12-20: agency spend is never recognized as spend (reconciliation only)
-      let v = null; if (cc){ v = cc.spend; } else { const b = man; if (b && b.spend != null) v = b.spend / dim; }
+      const man = src.manualBy[`${pl}||${cat}`], dig = src.digitalBy[`${pl}||${cat}`]; const cc = !dig && src.camp[cat] && src.camp[cat][d];
+      let v = null; if (cc){ v = cc.spend; } else { const b = man || dig; if (b && b.spend != null) v = b.spend / dim; }
       if (v != null && isFinite(v) && v > 0) out[cat] = (out[cat] || 0) + v;
     });
   }
@@ -20068,7 +20076,7 @@ function buildBudgetFlow(accountId, opts){
   let completed = null;
   try {
     const from = `${year}-01-01`; const to = year < curY ? `${year}-12-31` : (year > curY ? null : todayIso);
-    if (to){ const src = dmLoadSources(accountId, { spendOnly: true }); const dm = dmDailyMetrics(src, from, to); const v = dmSum(dm.days, 'spend'); completed = Math.round(v); }
+    if (to){ const src = dmLoadSources(accountId, { spendOnly: true, campaignOnly: true }); const dm = dmDailyMetrics(src, from, to); const v = dmSum(dm.days, 'spend'); completed = Math.round(v); }
     else completed = 0;
   } catch (e){ completed = null; }
   // Pending: scheduled media dated from today (or the whole year when the year is still ahead).
@@ -20260,7 +20268,7 @@ function dmLoadSources(accountId, opts){
   } else if (txn.source){
     txn.rows.forEach(r => { const k = `${r.year}-${dmPad(r.month)}`; const a = monthlyTxn[k] || (monthlyTxn[k] = { transactions: 0, revenue: 0 }); a.transactions += r.transactions; a.revenue += r.revenue; });
   }
-  return { manualBy, digitalBy, camp, cats: Array.from(cats), txn, guestByDate, guestUndated, monthlyTxn };
+  return { campaignOnly: !!(opts && opts.campaignOnly), manualBy, digitalBy, camp, cats: Array.from(cats), txn, guestByDate, guestUndated, monthlyTxn };
 }
 function dmAdd(cell, f, v){ if (v == null || !isFinite(v)) return; cell[f] = (cell[f] || 0) + v; }
 // One row per day: spend, impressions, revenue, transactions. `estimated` names the
@@ -20273,10 +20281,10 @@ function dmDailyMetrics(src, from, to){
     const fullMonth = from <= `${pl}-01` && to >= `${pl}-${dmPad(dim)}`;
     const cell = days[d] = { spend: null, impressions: null, revenue: null, transactions: null };
     src.cats.forEach(cat => {
-      const key = `${pl}||${cat}`; const man = src.manualBy[key]; // agency digital spend is reconciliation only (2026-12-20)
-      const cc = src.camp[cat] && src.camp[cat][d];
+      const key = `${pl}||${cat}`; const man = src.manualBy[key], dig = src.campaignOnly ? null : src.digitalBy[key]; // campaignOnly (budget views): agency spend never recognized
+      const cc = !dig && src.camp[cat] && src.camp[cat][d];
       if (cc){ dmAdd(cell, 'spend', cc.spend); dmAdd(cell, 'impressions', cc.impressions); }
-      else { const b = man; if (b){ dmAdd(cell, 'spend', b.spend == null ? null : b.spend / dim); dmAdd(cell, 'impressions', b.impressions == null ? null : b.impressions / dim); if (!fullMonth && (b.spend || b.impressions)) estimated.add(`media|${pl}`); } }
+      else { const b = man || dig; if (b){ dmAdd(cell, 'spend', b.spend == null ? null : b.spend / dim); dmAdd(cell, 'impressions', b.impressions == null ? null : b.impressions / dim); if (!fullMonth && (b.spend || b.impressions)) estimated.add(`media|${pl}`); } }
     });
     if (src.txn.source === 'account_guest_bookings'){
       const g = src.guestByDate[d]; if (g){ dmAdd(cell, 'transactions', g.codes.size); dmAdd(cell, 'revenue', g.revenue); }
@@ -20701,6 +20709,21 @@ function sotSpendMonthly(accountId){
         const v = dmSum(dm.days, 'spend'); if (v) out[k] = v;
       });
     } catch (e){ console.warn('[sot] reported spend failed', e && e.message); }
+    return out;
+  });
+}
+// Budget views only: campaign-recognized spend (agency digital never counted without a campaign).
+function sotCampaignSpendMonthly(accountId){
+  return sotCached(accountId, 'campaignSpend', 30000, () => {
+    const out = {};
+    try {
+      const src = dmLoadSources(accountId, { spendOnly: true, campaignOnly: true }); const months = new Set();
+      Object.keys(src.manualBy).forEach(k => months.add(k.split('||')[0]));
+      Object.keys(src.camp || {}).forEach(c => Object.keys(src.camp[c] || {}).forEach(d => months.add(d.slice(0, 7))));
+      Array.from(months).filter(k => /^\d{4}-\d{2}$/.test(k)).sort().forEach(k => {
+        const y = Number(k.slice(0, 4)), m = Number(k.slice(5, 7)); const v = dmSum(dmDailyMetrics(src, `${k}-01`, `${k}-${dmPad(dmDim(y, m))}`).days, 'spend'); if (v) out[k] = v;
+      });
+    } catch (e){ console.warn('[sot] campaign spend failed', e && e.message); }
     return out;
   });
 }
@@ -22356,7 +22379,7 @@ function vizBudgetBuild(accountId, key, text, opts){
     return Object.assign(base, { basis: 'working', title: `Budget committed, ${yr} (working media)`, sentence: `${money(spent + sched)} of the ${money(f.planned)} working media budget is committed (${Math.round((spent + sched) / f.planned * 100)}%): ${money(spent)} spent and ${money(sched)} scheduled. ${money(rest)} is not yet scheduled${f.over ? `; scheduling is ${money(f.over)} over budget` : ''}.`, labels: ['Spent', 'Scheduled', 'Not yet scheduled'], series: [{ name: 'Working media', values: [spent, sched, rest] }], labelName: 'Status', suggestType: 'pie', notes: (f.notes || []).concat(base.notes) });
   }
   if (key === 'vs_spend'){
-    const bm = sotBudgetMonthly(accountId, { working: true }), sp = sotSpendMonthly(accountId); const labels = [], b = [], a = [];
+    const bm = sotBudgetMonthly(accountId, { working: true }), sp = sotCampaignSpendMonthly(accountId); const labels = [], b = [], a = [];
     for (let mo = 1; mo <= 12; mo++){ const k = `${yr}-${String(mo).padStart(2, '0')}`; if (bm[k] == null && sp[k] == null) continue; labels.push(k); b.push(bm[k] || 0); a.push(sp[k] || 0); }
     if (!labels.length) return { notOnFile: `reported spend or a monthly budget for ${yr}`, years };
     const tb = b.reduce((x, y) => x + y, 0), ta = a.reduce((x, y) => x + y, 0);
@@ -40311,7 +40334,7 @@ async function handleRequestInner(req, res) {
         dbReachable, dbMs, ...(dbError ? { dbError } : {}),
         queues: { claude: aiQueues.anthropic.snapshot(), openai: aiQueues.openai.snapshot(), xai: aiQueues.xai.snapshot(), gemini: aiQueues.gemini.snapshot(), voice: voiceQueue.snapshot() },
         dbHost: (() => { try { return process.env.DATABASE_URL ? new URL(process.env.DATABASE_URL).hostname : null; } catch (e){ return 'unparseable DATABASE_URL'; } })(),
-        buildStamp: '2026-12-31-recon-22', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
+        buildStamp: '2026-12-31-recon-23', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
         interviewWeeklyCap: INTERVIEW_WEEKLY_CAP,
         xaiPrModel: (process.env.XAI_PR_MODEL || '').trim() || null,
         // 2026-09-27 — which vendor integrations this running instance has
@@ -40537,7 +40560,7 @@ async function handleRequestInner(req, res) {
           detail: 'Same demo-only gate — no live SEO/AEO/GEO or press-monitoring vendor is connected yet.'
         }
       ];
-      return sendJson(res, 200, { integrations, notBuilt, buildStamp: '2026-12-31-recon-22' });
+      return sendJson(res, 200, { integrations, notBuilt, buildStamp: '2026-12-31-recon-23' });
     }
 
     // GET /api/ops/docs-search?q=... — 2026-09-12, per direct instruction
