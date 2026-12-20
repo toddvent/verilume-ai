@@ -20450,7 +20450,13 @@ const FD_REGISTRY = [
   { key: 'roas', mount: 'roas', functions: ['Performance Marketing'], roles: ['Marketer'], title: 'Performance (ROAS and CAC)', tab: 'marketer', tabLabel: 'Growth & Performance', subjects: [], needs: [], words: ['roas', 'cac', 'performance card'] },
   { key: 'pacing', mount: 'pacing', functions: ['Performance Marketing'], roles: ['Marketer'], title: 'Demand pacing', tab: 'marketer', tabLabel: 'Growth & Performance', subjects: [], needs: [], words: ['demand pacing', 'pacing'] },
   { key: 'kpi', mount: 'kpi', functions: ['Performance Marketing'], roles: ['Marketer'], title: 'KPI story', tab: 'marketer', tabLabel: 'Growth & Performance', subjects: [], needs: [], words: ['kpi story'] },
-  { key: 'budget-explorer', mount: 'budget-explorer', functions: ['Budgeting', 'Strategy'], roles: ['Executive', 'Marketer'], title: 'Marketing budget by year: working and non-working', tab: 'accountManagement', tabLabel: 'Train the Brain', subjects: [], needs: [], words: ['marketing budget', 'working media', 'non-working', 'budget by category', 'budget by month'] },
+  { key: 'budget-explorer', mount: 'budget-explorer', functions: ['Budgeting', 'Strategy'], roles: ['Executive', 'Marketer'], title: 'Marketing budget by year: working and non-working', tab: 'strategy', tabLabel: 'Planning', subjects: [], needs: [], words: ['marketing budget', 'working media', 'non-working', 'budget by category', 'budget by month'] },
+  { key: 'plan-budget-flow', mount: 'plan-budget-flow', functions: ['Budgeting', 'Strategy'], roles: ['Executive', 'Marketer'], title: '[Year] Budget Flow', tab: 'strategy', tabLabel: 'Planning', subjects: [], needs: [], words: ['budget flow', 'spent', 'scheduled', 'not yet scheduled'] },
+  { key: 'plan-budget-tracking', mount: 'plan-budget-tracking', functions: ['Budgeting', 'Strategy'], roles: ['Executive', 'Marketer'], title: '[Year] Budget Tracking', tab: 'strategy', tabLabel: 'Planning', subjects: [], needs: [], words: ['budget tracking', 'unplanned', 'planned spend', 'active spend', 'completed spend'] },
+  { key: 'plan-pacing', mount: 'plan-pacing', functions: ['Budgeting', 'Strategy'], roles: ['Executive', 'Marketer'], title: '[Year] Plan Pacing', tab: 'strategy', tabLabel: 'Planning', subjects: [], needs: [], words: ['plan pacing', 'pacing', 'committed'] },
+  { key: 'plan-loop-spend', mount: 'plan-loop-spend', functions: ['Budgeting', 'Strategy'], roles: ['Executive', 'Marketer'], title: '[Year] Marketing Loop Spend Distribution', tab: 'strategy', tabLabel: 'Planning', subjects: [], needs: [], words: ['loop spend', 'marketing loop', 'stage spend'] },
+  { key: 'plan-media-mix', mount: 'plan-media-mix', functions: ['Budgeting', 'Strategy'], roles: ['Executive', 'Marketer'], title: '[Year] Media Mix', tab: 'strategy', tabLabel: 'Planning', subjects: [], needs: [], words: ['media mix', 'channel mix', 'channel media mix'] },
+  { key: 'plan-roas', mount: 'plan-roas', functions: ['Budgeting', 'Strategy'], roles: ['Executive', 'Marketer'], title: '[Year] ROAS', tab: 'strategy', tabLabel: 'Planning', subjects: [], needs: [], words: ['roas', 'return on ad spend', 'return on spend'] },
   { key: 'geo-top', mount: 'geo-top', functions: ['Strategy', 'Media Science'], roles: ['Executive', 'Analyst'], title: 'Geographic: customers by region, top markets, classification and territories', tab: 'dataScientist', tabLabel: 'Media Science', subjects: [], needs: [], words: ['geographic', 'markets', 'region', 'territories', 'dma'] },
   { key: 'ms-core', mount: 'ms-core', functions: ['Performance Marketing', 'Media Science'], roles: ['Analyst', 'Marketer'], title: 'Core elements: impressions, reach and frequency, cost per lead, lead to booking', tab: 'dataScientist', tabLabel: 'Media Science', subjects: [], needs: [], words: ['core elements', 'impressions', 'reach and frequency', 'cost per lead'] },
   { key: 'cx-core', mount: 'cx-core', functions: ['Creative'], roles: ['Marketer'], title: 'Creative delivery: assets due, in QA and cost per engagement', tab: 'brand', tabLabel: 'Customer Experiences', subjects: [], needs: [], words: ['creative schedule', 'customer experiences'] },
@@ -20589,6 +20595,29 @@ createTableIfNeeded(`
     note TEXT
   );
 `);
+createTableIfNeeded(`
+  CREATE TABLE IF NOT EXISTS budget_change_log (
+    id TEXT NOT NULL PRIMARY KEY,
+    accountid TEXT NOT NULL,
+    uploadid TEXT NOT NULL,
+    year INTEGER,
+    kind TEXT NOT NULL,
+    category TEXT,
+    oldvalue REAL,
+    newvalue REAL,
+    changedby TEXT,
+    changedat TEXT NOT NULL
+  );
+`);
+// 2026-12-20: who changed which budget figure, and when. One row per changed category.
+function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
+  try {
+    if ((oldV == null && newV == null) || (oldV != null && newV != null && Math.round(oldV) === Math.round(newV))) return;
+    let who = 'account user'; try { const sess = authenticate(req); if (sess) who = String(sess.email || sess.name || sess.userId || who).slice(0, 120); else if (adminTokenOk && adminTokenOk(req)) who = 'Verilume admin'; } catch (e){ /* keep default */ }
+    db.prepare('INSERT INTO budget_change_log (id, accountid, uploadid, year, kind, category, oldvalue, newvalue, changedby, changedat) VALUES (?,?,?,?,?,?,?,?,?,?)')
+      .run(generateId('BCL'), accountId, upload.id, upload.year || null, kind, String(category || '').slice(0, 160), oldV == null ? null : Number(oldV), newV == null ? null : Number(newV), who, new Date().toISOString());
+  } catch (e){ console.warn('[budget log] failed', e && e.message); }
+}
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -40334,7 +40363,7 @@ async function handleRequestInner(req, res) {
         dbReachable, dbMs, ...(dbError ? { dbError } : {}),
         queues: { claude: aiQueues.anthropic.snapshot(), openai: aiQueues.openai.snapshot(), xai: aiQueues.xai.snapshot(), gemini: aiQueues.gemini.snapshot(), voice: voiceQueue.snapshot() },
         dbHost: (() => { try { return process.env.DATABASE_URL ? new URL(process.env.DATABASE_URL).hostname : null; } catch (e){ return 'unparseable DATABASE_URL'; } })(),
-        buildStamp: '2026-12-31-recon-23', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
+        buildStamp: '2026-12-31-audit-25', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
         interviewWeeklyCap: INTERVIEW_WEEKLY_CAP,
         xaiPrModel: (process.env.XAI_PR_MODEL || '').trim() || null,
         // 2026-09-27 — which vendor integrations this running instance has
@@ -40560,7 +40589,7 @@ async function handleRequestInner(req, res) {
           detail: 'Same demo-only gate — no live SEO/AEO/GEO or press-monitoring vendor is connected yet.'
         }
       ];
-      return sendJson(res, 200, { integrations, notBuilt, buildStamp: '2026-12-31-recon-23' });
+      return sendJson(res, 200, { integrations, notBuilt, buildStamp: '2026-12-31-audit-25' });
     }
 
     // GET /api/ops/docs-search?q=... — 2026-09-12, per direct instruction
@@ -57902,6 +57931,26 @@ Submit the rewritten copy with the submit_copy tool.`;
       return sendJson(res, 200, { uploadId, status: 'pending_category_mapping', lineItemsInserted: inserted, rowsSkipped: skipped, receipt: out.receipt });
     }
 
+    // GET /api/accounts/:id/marketing-budget-uploads/:uploadId/audit — per category: the figure in the file, the figure now in use,
+    // and the recorded change history (who, when, from, to). Read-only.
+    if (req.method === 'GET' && parts.length === 6 && parts[0] === 'api' && parts[1] === 'accounts' && parts[3] === 'marketing-budget-uploads' && parts[5] === 'audit'){
+      const accountId = decodeURIComponent(parts[2]);
+      const uploadId = parts[4];
+      if (!requireAccount(req, res, accountId)) return;
+      const upload = db.prepare('SELECT * FROM marketing_budget_uploads WHERE id = ? AND accountId = ?').get(uploadId, accountId);
+      if (!upload) return sendJson(res, 404, { error: 'no such marketing budget upload on this account' });
+      const ledger = mbuCategoryLedgerForUpload(uploadId).filter(c => !mbuIsTotalLikeCategoryLabel(c.category));
+      const fileBy = {}; ledger.filter(c => c.status === 'working').forEach(c => { const k = c.verilumeCategory || c.category; fileBy[k] = (fileBy[k] || 0) + (Number(c.total) || 0); });
+      const ov = {}; db.prepare('SELECT verilumeCategory, overrideTotal, updatedAt FROM marketing_budget_category_overrides WHERE uploadId = ?').all(uploadId).forEach(r => { ov[r.verilumeCategory] = r; });
+      const cats = Array.from(new Set(Object.keys(fileBy).concat(Object.keys(ov)))).sort();
+      const working = cats.map(k => { const f = Math.round(fileBy[k] || 0); const o = ov[k]; const cur = o ? Math.round(Number(o.overrideTotal)) : f; return { category: k, fileTotal: f, currentTotal: cur, edited: !!o && cur !== f, editedAt: o ? o.updatedAt : null }; });
+      const nonWorking = ledger.filter(c => c.status === 'nonworking').map(c => ({ category: c.category, total: Math.round(Number(c.total) || 0) }));
+      const log = db.prepare('SELECT kind, category, oldvalue, newvalue, changedby, changedat FROM budget_change_log WHERE accountid = ? AND uploadid = ? ORDER BY changedat DESC').all(accountId, uploadId).slice(0, 200)
+        .map(r => ({ kind: r.kind, category: r.category, from: r.oldvalue == null ? null : Math.round(r.oldvalue), to: r.newvalue == null ? null : Math.round(r.newvalue), by: r.changedby, at: r.changedat }));
+      const sum = a => a.reduce((t, r) => t + (r.total != null ? r.total : (r.currentTotal || 0)), 0);
+      return sendJson(res, 200, { uploadId, year: upload.year, fileName: upload.fileName || null, status: upload.status, working, nonWorking,
+        totals: { workingFile: working.reduce((t, r) => t + r.fileTotal, 0), workingCurrent: working.reduce((t, r) => t + r.currentTotal, 0), nonWorking: nonWorking.reduce((t, r) => t + r.total, 0) }, log });
+    }
     // GET /api/accounts/:id/marketing-budget-uploads/:uploadId/category-mapping
     // — the visual mapping view. Round 2026-09-05, per direct product
     // simplification ("We only need to map working media. Non-working will
@@ -58041,6 +58090,9 @@ Submit the rewritten copy with the submit_copy tool.`;
       if (!upload) return sendJson(res, 404, { error: 'no such marketing budget upload on this account' });
       const body = await readBody(req);
       const lines = Array.isArray(body && body.lines) ? body.lines : [];
+      const nwBefore = {}; db.prepare('SELECT category, annualTotal FROM marketing_budget_line_items WHERE uploadId = ? AND sourceRowIndex = ? AND status = ?').all(uploadId, MBU_MANUAL_LINE_SOURCE_ROW, 'nonworking').forEach(r => { nwBefore[r.category] = (nwBefore[r.category] || 0) + (Number(aliasVal(r, 'annualTotal')) || 0); });
+      const nwAfter = {}; lines.forEach(l => { const c = String((l && l.category) || '').trim().slice(0, 120), t = Number(l && l.total); if (c && !isNaN(t) && t >= 0) nwAfter[c] = (nwAfter[c] || 0) + Math.round(t); });
+      Array.from(new Set(Object.keys(nwBefore).concat(Object.keys(nwAfter)))).forEach(c => budgetLogChange(req, accountId, upload, 'non-working line', c, nwBefore[c] == null ? null : nwBefore[c], nwAfter[c] == null ? null : nwAfter[c]));
       db.prepare('DELETE FROM marketing_budget_line_items WHERE uploadId = ? AND sourceRowIndex = ? AND status = ?').run(uploadId, MBU_MANUAL_LINE_SOURCE_ROW, 'nonworking');
       const ins = db.prepare(`INSERT INTO marketing_budget_line_items (id, uploadId, accountId, category, status, month, amount, annualTotal, sourceRowIndex) VALUES (?,?,?,?,?,?,?,?,?)`);
       const saved = [];
@@ -58193,6 +58245,8 @@ Submit the rewritten copy with the submit_copy tool.`;
       if (!body.overrides || typeof body.overrides !== 'object') return sendJson(res, 400, { error: 'overrides ({verilumeCategory: amount|null}) is required' });
       const now3b = new Date().toISOString();
       Object.entries(body.overrides).forEach(([verilumeCategory, amount]) => {
+        const prevRow = db.prepare('SELECT overrideTotal FROM marketing_budget_category_overrides WHERE uploadId = ? AND verilumeCategory = ?').get(uploadId, verilumeCategory);
+        budgetLogChange(req, accountId, upload, (amount === null || amount === '' || amount === undefined) ? 'restored to file' : 'edited', verilumeCategory, prevRow ? prevRow.overrideTotal : null, (amount === null || amount === '' || amount === undefined) ? null : Number(amount));
         if (amount === null || amount === '' || amount === undefined){
           db.prepare('DELETE FROM marketing_budget_category_overrides WHERE uploadId = ? AND verilumeCategory = ?').run(uploadId, verilumeCategory);
         } else {
