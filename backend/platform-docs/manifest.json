@@ -15,7 +15,7 @@
     "category": "Product",
     "summary": "Index of the six Product groups, each Product doc, and the client training guides.",
     "audience": "Product and engineering",
-    "updated": "2026-12-17"
+    "updated": "2026-12-20"
   },
   {
     "id": "product-data-uploads",
@@ -49,9 +49,9 @@
     "type": "html",
     "title": "Media Plan & Budget",
     "category": "Product",
-    "summary": "Plan setup, budget upload and mapping, manual media plan wizard, International scope, reporting.",
+    "summary": "Plan setup, budget upload and mapping, manual media plan wizard, International scope, reporting; dashboards, My reporting cards picker, one date window and Compare to.",
     "audience": "Product and engineering",
-    "updated": "2026-12-17"
+    "updated": "2026-12-20"
   },
   {
     "id": "product-meta",
