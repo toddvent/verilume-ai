@@ -20627,7 +20627,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-window-31';
+const BUILD_STAMP = '2026-12-31-window-35';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -45618,14 +45618,53 @@ async function handleRequestInner(req, res) {
           const ids = refs.filter(r => r.startsWith('chart:')).map(r => r.slice(6));
           const charts = ids.map(id => db.prepare('SELECT * FROM account_charts WHERE id = ? AND accountid = ?').get(id, accountId)).filter(Boolean).map(r => out(r, true));
           const cards = refs.filter(r => !r.startsWith('chart:') && FD_REGISTRY.some(x => x.mount === r));
-          return sendJson(res, 200, { tab, charts, cards });
+          const seededTabs = (getUserPref(accountId, pinOwner, 'dashSeeded') || {}).tabs || [];
+          return sendJson(res, 200, { tab, charts, cards, seeded: seededTabs.includes(tab) });
+        }
+        // POST /visualize/dashboards/:tab/seed { cards:[mount keys] } -> first visit only: the starting set of reports on this dashboard (2026-12-20).
+        // The Brain Dump home starts from whatever the person had already saved to home. After this, the person's own choices are the only source.
+        if (req.method === 'POST' && parts.length === 7 && sub === 'dashboards' && parts[6] === 'seed'){
+          const tab = decodeURIComponent(parts[5]);
+          if (!VIZ_DASHBOARDS.includes(tab)) return sendJson(res, 404, { error: 'That dashboard was not found.' });
+          const b = await readBody(req) || {};
+          const rec = getUserPref(accountId, pinOwner, 'dashSeeded') || {}; const done = Array.isArray(rec.tabs) ? rec.tabs : [];
+          if (!done.includes(tab)){
+            let want = Array.isArray(b.cards) ? b.cards.map(String) : [];
+            if (tab === 'dailyBrief'){ const hc = getUserPref(accountId, pinOwner, 'homeCards'); want = hc && Array.isArray(hc.cards) ? hc.cards.map(c => String(c && c.key || '')) : []; }
+            Array.from(new Set(want)).filter(r => FD_REGISTRY.some(x => x.mount === r)).slice(0, tab === 'dailyBrief' ? 4 : 24).forEach(r => {
+              const tabs = pinMap()[r] || []; if (!tabs.includes(tab)) setPins(r, tabs.concat(tab));
+            });
+            setUserPref(accountId, pinOwner, 'dashSeeded', { tabs: done.concat(tab) });
+          }
+          const refs = myPins().filter(p => p.tab === tab).map(p => p.ref);
+          return sendJson(res, 200, { tab, seeded: true, cards: refs.filter(r => !r.startsWith('chart:') && FD_REGISTRY.some(x => x.mount === r)) });
+        }
+        // POST /visualize/dashboards/:tab/cards { ref, on } -> add or remove ONE report on this dashboard without touching the person's other dashboards. No duplicates.
+        if (req.method === 'POST' && parts.length === 7 && sub === 'dashboards' && parts[6] === 'cards'){
+          const tab = decodeURIComponent(parts[5]);
+          if (!VIZ_DASHBOARDS.includes(tab)) return sendJson(res, 404, { error: 'That dashboard was not found.' });
+          const b = await readBody(req) || {}; const ref = String(b.ref || '');
+          if (!FD_REGISTRY.some(x => x.mount === ref)) return sendJson(res, 404, { error: 'That report was not found.' });
+          const tabs = pinMap()[ref] || [];
+          if (b.on){
+            if (!tabs.includes(tab)){
+              if (tab === 'dailyBrief' && myPins().filter(p => p.tab === 'dailyBrief' && !p.ref.startsWith('chart:')).length >= 4) return sendJson(res, 409, { error: 'You can save up to 4 reports on your home page. Remove one to add another.' });
+              setPins(ref, tabs.concat(tab));
+            }
+          } else if (tabs.includes(tab)) setPins(ref, tabs.filter(t => t !== tab));
+          const rec = getUserPref(accountId, pinOwner, 'dashSeeded') || {}; const done = Array.isArray(rec.tabs) ? rec.tabs : [];
+          if (!done.includes(tab)) setUserPref(accountId, pinOwner, 'dashSeeded', { tabs: done.concat(tab) });
+          const refs = myPins().filter(p => p.tab === tab).map(p => p.ref);
+          return sendJson(res, 200, { tab, cards: refs.filter(r => !r.startsWith('chart:') && FD_REGISTRY.some(x => x.mount === r)) });
         }
         // POST /visualize/pins { ref, tabs } -> where this person shows a chart or card
         if (req.method === 'POST' && parts.length === 5 && sub === 'pins'){
           const b = await readBody(req) || {}; const ref = String(b.ref || '');
           const ok = ref.startsWith('chart:') ? !!db.prepare('SELECT id FROM account_charts WHERE id = ? AND accountid = ?').get(ref.slice(6), accountId) : FD_REGISTRY.some(x => x.mount === ref);
           if (!ok) return sendJson(res, 404, { error: 'That chart was not found.' });
-          setPins(ref, cleanDash(b.tabs));
+          const want = cleanDash(b.tabs);
+          if (want.includes('dailyBrief') && !(pinMap()[ref] || []).includes('dailyBrief') && myPins().filter(p => p.tab === 'dailyBrief' && !p.ref.startsWith('chart:')).length >= 4) return sendJson(res, 409, { error: 'You can save up to 4 reports on your home page. Remove one to add another.' });
+          setPins(ref, want);
           return sendJson(res, 200, { ref, tabs: pinMap()[ref] || [] });
         }
         // GET /visualize/library
@@ -45791,6 +45830,14 @@ async function handleRequestInner(req, res) {
           : parts[4] === 'budget-flow' ? budgetFlowCached(accountId, qs.year)
           : parts[4] === 'budget-benchmarks' ? buildBudgetBenchmarks(accountId, opts)
           : buildStoryAudienceGrowth(accountId, opts);
+        // Compare to: the same report over a second window (cmpAsOf YYYY-MM, cmpMonths), attached as data.compare.
+        if (data && qs.cmpAsOf && /^\d{4}-\d{2}$/.test(String(qs.cmpAsOf)) && ['media-science', 'price-volume', 'audience-growth', 'creative-media', 'growth-performance'].includes(parts[4])){
+          try {
+            const o2 = Object.assign({}, opts, { asOf: storyAsOf({ asOf: qs.cmpAsOf }), months: qs.cmpMonths || qs.months });
+            const c = parts[4] === 'media-science' ? buildMediaScience(accountId, o2) : parts[4] === 'creative-media' ? buildCreativeMedia(accountId, o2) : parts[4] === 'growth-performance' ? buildGrowthPerformance(accountId, o2) : parts[4] === 'price-volume' ? buildStoryPriceVolume(accountId, o2) : buildStoryAudienceGrowth(accountId, o2);
+            data.compare = c;
+          } catch (e){ data.compare = null; data.compareError = 'The comparison window could not be built.'; }
+        }
         if (data && (parts[4] === 'story' || parts[4] === 'growth-performance')){ try { data.provenance = buildProvenance(accountId); } catch (e){ data.provenance = null; } }
         return sendJson(res, 200, data);
       } catch (e){ console.warn('[analytics/' + parts[4] + '] failed:', e.message, (e.stack || '').split('\n').slice(1, 3).join(' | ')); return sendJson(res, 500, { error: 'could not build ' + parts[4] }); }
