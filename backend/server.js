@@ -39208,7 +39208,8 @@ async function handleRequestInner(req, res) {
     if (req.method === 'GET' && parts[0] === 'api' && parts[1] === 'accounts' && parts[2] && parts[3] && !/(status|progress|job|pull|runs?|receipt|export|download|stream|events|session|login|logout|notification|voice|ask|chat|health|poll|queue)/i.test(url.pathname)){
       const rcKey = decodeURIComponent(parts[2]) + '|resp|' + require('crypto').createHash('sha1').update(String(req.headers.authorization || '') + '|' + String(req.headers.cookie || '') + '|' + String(req.headers['x-verilume-session'] || '')).digest('hex').slice(0, 16) + '|' + url.pathname + url.search;
       const rcHit = sotCache.get(rcKey);
-      if (rcHit && Date.now() - rcHit.t < 120000 && rcHit.v && typeof rcHit.v.body === 'string'){
+      let rcOk = false; try { const rcS = authenticate(req); rcOk = adminTokenOk(req) || !!(rcS && rcS.accountId === decodeURIComponent(parts[2])); } catch (e){ rcOk = false; }
+      if (rcOk && rcHit && Date.now() - rcHit.t < 120000 && rcHit.v && typeof rcHit.v.body === 'string'){
         res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store, must-revalidate', 'X-Content-Type-Options': 'nosniff', 'X-Verilume-Cache': 'hit' });
         return res.end(rcHit.v.body);
       }
@@ -40235,7 +40236,7 @@ async function handleRequestInner(req, res) {
         dbReachable, dbMs, ...(dbError ? { dbError } : {}),
         queues: { claude: aiQueues.anthropic.snapshot(), openai: aiQueues.openai.snapshot(), xai: aiQueues.xai.snapshot(), gemini: aiQueues.gemini.snapshot(), voice: voiceQueue.snapshot() },
         dbHost: (() => { try { return process.env.DATABASE_URL ? new URL(process.env.DATABASE_URL).hostname : null; } catch (e){ return 'unparseable DATABASE_URL'; } })(),
-        buildStamp: '2026-12-31-speed-16', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
+        buildStamp: '2026-12-31-speed-17', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
         interviewWeeklyCap: INTERVIEW_WEEKLY_CAP,
         xaiPrModel: (process.env.XAI_PR_MODEL || '').trim() || null,
         // 2026-09-27 — which vendor integrations this running instance has
@@ -40461,7 +40462,7 @@ async function handleRequestInner(req, res) {
           detail: 'Same demo-only gate — no live SEO/AEO/GEO or press-monitoring vendor is connected yet.'
         }
       ];
-      return sendJson(res, 200, { integrations, notBuilt, buildStamp: '2026-12-31-speed-16' });
+      return sendJson(res, 200, { integrations, notBuilt, buildStamp: '2026-12-31-speed-17' });
     }
 
     // GET /api/ops/docs-search?q=... — 2026-09-12, per direct instruction
