@@ -20456,6 +20456,7 @@ const FD_REGISTRY = [
   { key: 'plan-pacing', mount: 'plan-pacing', functions: ['Budgeting', 'Strategy'], roles: ['Executive', 'Marketer'], title: '[Year] Plan Pacing', tab: 'strategy', tabLabel: 'Planning', subjects: [], needs: [], words: ['plan pacing', 'pacing', 'committed'] },
   { key: 'plan-loop-spend', mount: 'plan-loop-spend', functions: ['Budgeting', 'Strategy'], roles: ['Executive', 'Marketer'], title: '[Year] Marketing Loop Spend Distribution', tab: 'strategy', tabLabel: 'Planning', subjects: [], needs: [], words: ['loop spend', 'marketing loop', 'stage spend'] },
   { key: 'plan-media-mix', mount: 'plan-media-mix', functions: ['Budgeting', 'Strategy'], roles: ['Executive', 'Marketer'], title: '[Year] Media Mix', tab: 'strategy', tabLabel: 'Planning', subjects: [], needs: [], words: ['media mix', 'channel mix', 'channel media mix'] },
+  { key: 'plan-monthly', mount: 'plan-monthly', functions: ['Budgeting', 'Strategy'], roles: ['Executive', 'Marketer'], title: '[Year] Monthly Budget by Channel', tab: 'strategy', tabLabel: 'Planning', subjects: [], needs: [], words: ['monthly budget', 'budget by month', 'monthly by channel', 'working and non-working', 'budget detail'] },
   { key: 'plan-roas', mount: 'plan-roas', functions: ['Budgeting', 'Strategy'], roles: ['Executive', 'Marketer'], title: '[Year] ROAS', tab: 'strategy', tabLabel: 'Planning', subjects: [], needs: [], words: ['roas', 'return on ad spend', 'return on spend'] },
   { key: 'geo-top', mount: 'geo-top', functions: ['Strategy', 'Media Science'], roles: ['Executive', 'Analyst'], title: 'Geographic: customers by region, top markets, classification and territories', tab: 'dataScientist', tabLabel: 'Media Science', subjects: [], needs: [], words: ['geographic', 'markets', 'region', 'territories', 'dma'] },
   { key: 'ms-core', mount: 'ms-core', functions: ['Performance Marketing', 'Media Science'], roles: ['Analyst', 'Marketer'], title: 'Core elements: impressions, reach and frequency, cost per lead, lead to booking', tab: 'dataScientist', tabLabel: 'Media Science', subjects: [], needs: [], words: ['core elements', 'impressions', 'reach and frequency', 'cost per lead'] },
@@ -22400,6 +22401,23 @@ function vizBudgetBuild(accountId, key, text, opts){
     const tot = labels.map((_, i) => series.reduce((a, x) => a + x.values[i], 0)); const pk = tot.indexOf(Math.max(...tot));
     const grand = basis === 'working' ? working : basis === 'non' ? non : working + non;
     return Object.assign(base, { title: `Marketing budget by month, ${yr} (${bl})`, sentence: `The ${yr} ${bl} budget is ${money(grand)}. ${MON[Number(labels[pk].slice(5)) - 1]} is the largest month at ${money(tot[pk])}.`, labels, series, labelName: 'Month', suggestType: series.length > 1 ? 'stacked' : 'column' });
+  }
+  if (key === 'by_month_channel'){
+    // Channel by month, working and non-working kept apart, with subtotals and a grand total. The detail table behind the monthly view.
+    const catOf2 = r => r.working ? (r.verilumeCategory || r.category || 'Other') : (r.category || 'Other');
+    const build = rows => { const m = {}; rows.forEach(r => { if (!r.month) return; const c = catOf2(r); (m[c] = m[c] || new Array(12).fill(0))[r.month - 1] += r.amount; }); return m; };
+    const mw = build(W), mn = build(N);
+    const labels = [], vals = []; const tot = a => a.reduce((x, y) => x + y, 0);
+    const add = (label, arr) => { labels.push(label); vals.push(arr.concat([tot(arr)])); };
+    const addSection = (title, m) => { const names = Object.keys(m).sort((a, b) => tot(m[b]) - tot(m[a])); if (!names.length) return null; names.forEach(c => add(c, m[c])); const sub = new Array(12).fill(0); names.forEach(c => m[c].forEach((v, i) => { sub[i] += v; })); add(title, sub); return sub; };
+    let sw = null, sn = null;
+    if (basis !== 'non') sw = addSection('Working media total', mw);
+    if (basis !== 'working') sn = addSection('Non-working total', mn);
+    if (!labels.length) return { notOnFile: `monthly lines in the ${yr} budget`, years };
+    if (sw && sn) add('Total budget', sw.map((v, i) => v + sn[i]));
+    const series = MON.map((mname, i) => ({ name: mname, values: vals.map(v => v[i]) })).concat([{ name: 'Total', values: vals.map(v => v[12]) }]);
+    const grand = basis === 'working' ? working : basis === 'non' ? non : working + non;
+    return Object.assign(base, { title: `Monthly budget by channel, ${yr} (${bl})`, sentence: `The ${yr} ${bl} budget is ${money(grand)}, by channel and month. Working media and non-working are totalled separately.`, labels, series, labelName: 'Channel', suggestType: 'table', notes: base.notes });
   }
   if (key === 'allocation'){
     let f; try { f = buildBudgetFlow(accountId, { year: yr }); } catch (e){ f = null; }
@@ -40363,7 +40381,7 @@ async function handleRequestInner(req, res) {
         dbReachable, dbMs, ...(dbError ? { dbError } : {}),
         queues: { claude: aiQueues.anthropic.snapshot(), openai: aiQueues.openai.snapshot(), xai: aiQueues.xai.snapshot(), gemini: aiQueues.gemini.snapshot(), voice: voiceQueue.snapshot() },
         dbHost: (() => { try { return process.env.DATABASE_URL ? new URL(process.env.DATABASE_URL).hostname : null; } catch (e){ return 'unparseable DATABASE_URL'; } })(),
-        buildStamp: '2026-12-31-audit-25', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
+        buildStamp: '2026-12-31-monthly-26', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
         interviewWeeklyCap: INTERVIEW_WEEKLY_CAP,
         xaiPrModel: (process.env.XAI_PR_MODEL || '').trim() || null,
         // 2026-09-27 — which vendor integrations this running instance has
@@ -40589,7 +40607,7 @@ async function handleRequestInner(req, res) {
           detail: 'Same demo-only gate — no live SEO/AEO/GEO or press-monitoring vendor is connected yet.'
         }
       ];
-      return sendJson(res, 200, { integrations, notBuilt, buildStamp: '2026-12-31-audit-25' });
+      return sendJson(res, 200, { integrations, notBuilt, buildStamp: '2026-12-31-monthly-26' });
     }
 
     // GET /api/ops/docs-search?q=... — 2026-09-12, per direct instruction
@@ -45543,7 +45561,7 @@ async function handleRequestInner(req, res) {
 
         // POST /visualize/budget { view, year, basis } -> a budget chart for a plan year, working / non-working / both
         if (req.method === 'POST' && parts.length === 5 && sub === 'budget'){
-          const b = await readBody(req) || {}; const view = ['by_category', 'by_month', 'allocation', 'vs_spend'].includes(b.view) ? b.view : 'by_category';
+          const b = await readBody(req) || {}; const view = ['by_category', 'by_month', 'by_month_channel', 'allocation', 'vs_spend'].includes(b.view) ? b.view : 'by_category';
           const years = vizBudgetYears(accountId); if (!years.length) return sendJson(res, 200, { status: 'not_on_file', what: 'a confirmed marketing budget upload (Train the Brain, Annual Media Plan)', years });
           const r = vizBudgetBuild(accountId, view, '', { year: b.year, basis: b.basis });
           if (r.notOnFile) return sendJson(res, 200, { status: 'not_on_file', what: r.notOnFile, years });
