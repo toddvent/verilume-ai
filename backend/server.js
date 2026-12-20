@@ -2417,6 +2417,32 @@ createTableIfNeeded(`
 // 2026-10-17 — each actuals row can carry the ad product it belongs to (a CHANNEL_PRODUCT_FAMILIES product key).
 // Untagged rows fall back to the default for their channel (see productForPerfRow). Added here, after the table exists.
 ensureColumn('account_digital_performance', 'resultType', 'TEXT');
+// 2026-12-20 — weekly agency actuals. Agency exports that carry a Week Ending column are kept here at their own grain (week ending date).
+// Whole months the weeks fully cover are ALSO written to account_digital_performance by the browser (day-share split), so every monthly report keeps working.
+createTableIfNeeded(`
+  CREATE TABLE IF NOT EXISTS account_digital_performance_weekly (
+    id TEXT PRIMARY KEY,
+    accountId TEXT NOT NULL,
+    weekEnding TEXT NOT NULL,
+    grain TEXT NOT NULL,
+    channel TEXT NOT NULL,
+    sourceChannel TEXT,
+    publisher TEXT NOT NULL DEFAULT '',
+    tactic TEXT NOT NULL DEFAULT '',
+    region TEXT NOT NULL DEFAULT '',
+    creativeOffer TEXT NOT NULL DEFAULT '',
+    impressions REAL,
+    clicks REAL,
+    spend REAL,
+    leads REAL,
+    calls REAL,
+    leadsByFormJson TEXT,
+    sourceSheet TEXT,
+    updatedAt TEXT NOT NULL,
+    UNIQUE (accountId, weekEnding, grain, channel, publisher, tactic, region, creativeOffer),
+    FOREIGN KEY (accountId) REFERENCES accounts(accountId)
+  );
+`);
 // Lead form → lead type, per account. mappingJson: { "<form key>": "High
 // Value" | "Growth" | "Prospect" }. Unmapped forms fall back to
 // suggestLeadTypeForForm() (generic keywords) and are flagged suggested.
@@ -9306,6 +9332,7 @@ const CHANNEL_TIMING_OVERRIDE_SOURCES = ['dma_test', 'manual'];
 // covering every table added 2026-09-28 (all created above this point).
 repairFoldedColumns([
   ['account_digital_performance', ['accountId', 'sourceChannel', 'keywordType', 'creativeOffer', 'leadsByFormJson', 'sourceSheet', 'updatedAt', 'resultType']],
+  ['account_digital_performance_weekly', ['accountId', 'weekEnding', 'sourceChannel', 'creativeOffer', 'leadsByFormJson', 'sourceSheet', 'updatedAt']],
   ['account_lead_form_settings', ['accountId', 'mappingJson', 'updatedAt']],
   ['account_dm_cost_per_piece', ['accountId', 'costPerPiece', 'updatedAt']],
   ['account_dm_format_cost', ['accountId', 'formatName', 'costPerPiece', 'updatedAt']],
@@ -25067,6 +25094,7 @@ const DATA_CATALOG = [
   { key: 'guest_bookings', label: 'Customer transaction file', table: 'account_guest_bookings', period: 'ym', dashboard: 'Strategy', grain: 'one row per customer line within a transaction', kind: 'manual', keywords: ['guest', 'booking', 'cruise', 'customer file', 'gross price', 'trip days', 'order size', 'units', 'daily revenue'], usedBy: ['forecast', 'ask'], status: 'current' },
   { key: 'leads', label: 'Leads by month', table: 'account_lead_counts', period: 'ym', dashboard: 'Media Science', grain: 'month by source, lead type and form', kind: 'manual', keywords: ['leads', 'forms', 'prospect', 'growth', 'value leads', 'cpl'], usedBy: ['forecast', 'ask', 'voice', 'brain dump'], status: 'current' },
   { key: 'digital', label: 'Digital actuals', table: 'account_digital_performance', period: 'ym', dashboard: 'Media Science', grain: 'month by channel, publisher and tactic', kind: 'manual', keywords: ['impressions', 'clicks', 'spend', 'channel', 'search', 'social', 'display'], usedBy: ['forecast', 'ask', 'voice'], status: 'current' },
+  { key: 'digitalWeekly', label: 'Digital actuals, weekly', table: 'account_digital_performance_weekly', period: 'weekEnding', dashboard: 'Media Science', grain: 'week ending by channel, publisher, tactic, region and creative offer', kind: 'manual', keywords: ['weekly', 'week', 'week ending', 'impressions', 'clicks', 'spend', 'search', 'social', 'display'], usedBy: ['ask', 'voice'], status: 'current' },
   { key: 'meta_daily', label: 'Meta ads, daily (connected)', table: 'account_meta_daily', period: null, dashboard: 'Media Science', grain: 'day by campaign, ad set and ad', kind: 'connected', keywords: ['meta', 'facebook', 'instagram', 'paid social', 'spend', 'impressions', 'reach', 'clicks', 'ctr', 'cpc'], usedBy: ['ask', 'voice', 'brain dump', 'ai brain'], status: 'current' },
   { key: 'gads_daily', label: 'Google Ads, daily (connected)', table: 'account_gads_daily', period: null, dashboard: 'Media Science', grain: 'day by campaign', kind: 'connected', keywords: ['google ads', 'search', 'performance max', 'youtube', 'spend', 'clicks', 'conversions', 'cost per conversion'], usedBy: ['ask', 'voice', 'brain dump', 'ai brain'], status: 'current' },
   { key: 'ga4_daily', label: 'Google Analytics 4, daily (connected)', table: 'account_ga4_daily', period: null, dashboard: 'Media Science', grain: 'day by channel group, source / medium and campaign', kind: 'connected', keywords: ['ga4', 'sessions', 'engaged sessions', 'users', 'key events', 'traffic'], usedBy: ['ask', 'voice', 'brain dump'], status: 'current' },
@@ -25299,6 +25327,7 @@ function buildTrainTheBrain(accountId){
     const rows = cnt(`SELECT COUNT(*) AS n FROM ${c.table} WHERE accountId = ?`, accountId);
     let latest = null;
     if (rows && c.period === 'ym'){ try { const r = db.prepare(`SELECT year, month FROM ${c.table} WHERE accountId = ? ORDER BY year DESC, month DESC LIMIT 1`).get(accountId); if (r && r.year){ latest = r.month ? `${r.year}-${String(r.month).padStart(2, '0')}` : String(r.year); } } catch (e) {} }
+    else if (rows && c.period === 'weekEnding'){ try { const r = db.prepare(`SELECT "weekEnding" FROM ${c.table} WHERE accountId = ? ORDER BY "weekEnding" DESC LIMIT 1`).get(accountId); if (r) latest = String(aliasVal(r, 'weekEnding')).slice(0, 10); } catch (e) {} }
     else if (rows && c.period === 'year'){ try { const r = db.prepare(`SELECT year FROM ${c.table} WHERE accountId = ? ORDER BY year DESC LIMIT 1`).get(accountId); if (r) latest = String(r.year); } catch (e) {} }
     else if (rows && c.period === 'period'){ try { const r = db.prepare(`SELECT period FROM ${c.table} WHERE accountId = ? AND period <> 'current' ORDER BY period DESC LIMIT 1`).get(accountId); if (r) latest = String(r.period); } catch (e) {} }
     return { key: c.key, label: c.label, dashboard: c.dashboard, grain: c.grain, kind: c.kind, keywords: c.keywords, usedBy: c.usedBy, status: c.status, rows, latest };
@@ -25367,7 +25396,7 @@ function r1PaidChoice(accountId){
 function buildReport1(accountId, from, to, view){
   const out = { accountId, from, to, view, status: 'ok', notes: [], lines: [], generatedAt: new Date().toISOString() };
   const kd = r1KeyEventDef(accountId); out.keyEventDefinition = { set: kd.set, events: kd.events, definition: kd.definition };
-  if (!kd.set){ out.status = 'needs_key_event_definition'; out.message = 'Tell Verilume what counts as a key event for your business (pick the events and write one sentence) before this report can run.'; return out; }
+  out.keyEventDefined = !!kd.set; // The report runs without a definition (GA4's own key-event total); the definition is collected in Train the Brain.
   const n = v => Number(v) || 0; const days = pdDaysBetween(from, to) + 1;
   const months = []; { let y = Number(from.slice(0, 4)), m = Number(from.slice(5, 7)); const ye = Number(to.slice(0, 4)), me = Number(to.slice(5, 7)); while (y < ye || (y === ye && m <= me)){ months.push([y, m]); m++; if (m > 12){ m = 1; y++; } } }
   const prorated = months.some(([y, m]) => { const sh = r1MonthShare(y, m, from, to); return sh > 0 && sh < 0.999; });
@@ -25409,12 +25438,12 @@ function buildReport1(accountId, from, to, view){
   out.notes.push('Website users are the sum of the daily GA4 users, so a person who visits on several days, or reaches the site through several channels in a day, counts more than once. Engaged users are GA4 engaged sessions.');
   // Key events: the client's own definition (event names) when the events set is loaded, else GA4's key-event total.
   let keyEvents = null, keySource = 'ga4';
-  try {
+  if (kd.set) try {
     const ph = kd.events.map(() => '?').join(',');
     const e = db.prepare('SELECT COUNT(*) AS c, SUM(m1) AS cnt FROM account_ga4_detail WHERE accountid = ? AND kind = \'events\' AND day >= ? AND day <= ? AND d1 IN (' + ph + ')').get(accountId, from, to, ...kd.events);
     if (e && n(e.c) > 0){ keyEvents = n(e.cnt); keySource = 'definition'; }
   } catch (err){}
-  if (keyEvents == null){ keyEvents = g.ke == null ? null : n(g.ke); out.notes.push('Key events use GA4\'s own key-event total because the events set is not loaded for this range, so your definition is not applied yet.'); }
+  if (keyEvents == null){ keyEvents = g.ke == null ? null : n(g.ke); out.notes.push(kd.set ? 'Key events use GA4\'s own key-event total because the events set is not loaded for this range, so your definition is not applied yet.' : 'Key events use GA4\'s own key-event total. Define what counts as a key event in Train the Brain to sharpen this.'); }
   // ---- Month-grain actuals ----
   const leadRows = db.prepare('SELECT year, month, leadType, SUM(count) AS c FROM account_lead_counts WHERE accountId = ? GROUP BY year, month, leadType').all(accountId);
   const leadsOf = t => leadRows.filter(r => aliasVal(r, 'leadType') === t);
@@ -40079,7 +40108,7 @@ async function handleRequestInner(req, res) {
         dbReachable, dbMs, ...(dbError ? { dbError } : {}),
         queues: { claude: aiQueues.anthropic.snapshot(), openai: aiQueues.openai.snapshot(), xai: aiQueues.xai.snapshot(), gemini: aiQueues.gemini.snapshot(), voice: voiceQueue.snapshot() },
         dbHost: (() => { try { return process.env.DATABASE_URL ? new URL(process.env.DATABASE_URL).hostname : null; } catch (e){ return 'unparseable DATABASE_URL'; } })(),
-        buildStamp: '2026-12-31-report1-9', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
+        buildStamp: '2026-12-31-weekly-11', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
         interviewWeeklyCap: INTERVIEW_WEEKLY_CAP,
         xaiPrModel: (process.env.XAI_PR_MODEL || '').trim() || null,
         // 2026-09-27 — which vendor integrations this running instance has
@@ -40305,7 +40334,7 @@ async function handleRequestInner(req, res) {
           detail: 'Same demo-only gate — no live SEO/AEO/GEO or press-monitoring vendor is connected yet.'
         }
       ];
-      return sendJson(res, 200, { integrations, notBuilt, buildStamp: '2026-12-31-report1-9' });
+      return sendJson(res, 200, { integrations, notBuilt, buildStamp: '2026-12-31-weekly-11' });
     }
 
     // GET /api/ops/docs-search?q=... — 2026-09-12, per direct instruction
@@ -58899,6 +58928,60 @@ Submit the rewritten copy with the submit_copy tool.`;
     // GET /api/accounts/:id/digital-performance[?year=] — rows + monthly
     // channel totals (lead types applied) + evergreen calibration + the
     // observed lead forms with their current mapping.
+    // POST /api/accounts/:id/digital-performance-weekly — { rows:[{weekEnding:'YYYY-MM-DD', grain, sourceChannel, publisher, tactic, region, creativeOffer, impressions, clicks, spend, leads, calls, leadsByForm}], fileName }
+    // Weekly agency rows at their own grain. A re-upload of the same week/line overwrites it; nothing else is touched.
+    if (req.method === 'POST' && parts.length === 4 && parts[0] === 'api' && parts[1] === 'accounts' && parts[3] === 'digital-performance-weekly'){
+      const accountId = decodeURIComponent(parts[2]);
+      if (!requireAccount(req, res, accountId)) return;
+      const body = await readBody(req);
+      const rowsIn = Array.isArray(body.rows) ? body.rows : [];
+      if (!rowsIn.length) return sendJson(res, 400, { error: 'rows is required' });
+      if (rowsIn.length > 20000) return sendJson(res, 400, { error: 'capped at 20,000 rows per upload' });
+      const num = v => { if (v === null || v === undefined || v === '') return null; const n = Number(String(v).replace(/[$,%\s]/g, '')); return Number.isFinite(n) ? n : null; };
+      const now = new Date().toISOString(); const seen = new Map(); let invalid = 0;
+      rowsIn.forEach(r => {
+        const we = String(r.weekEnding || '').slice(0, 10);
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(we) || Number.isNaN(Date.parse(we))) { invalid++; return; }
+        const grain = ['overview', 'split', 'detail'].includes(r.grain) ? r.grain : 'overview';
+        const sourceChannel = String(r.sourceChannel || r.channel || '').trim();
+        const tactic = String(r.tactic || '').trim();
+        const channel = r.channel && MMM_CATEGORIES.includes(r.channel) ? r.channel : resolveDigitalChannel(sourceChannel, tactic, '');
+        const forms = {}; if (r.leadsByForm && typeof r.leadsByForm === 'object') Object.entries(r.leadsByForm).forEach(([k, v]) => { const n = num(v); if (n != null && k) forms[String(k).trim()] = n; });
+        const c = { we, grain, channel, sourceChannel, publisher: String(r.publisher || '').trim(), tactic, region: String(r.region || '').trim(), creativeOffer: String(r.creativeOffer || '').trim(),
+          impressions: num(r.impressions), clicks: num(r.clicks), spend: num(r.spend), leads: num(r.leads), calls: num(r.calls), forms: JSON.stringify(forms), sheet: String(r.sourceSheet || '').slice(0, 120) };
+        const k = [c.we, c.grain, c.channel, c.publisher, c.tactic, c.region, c.creativeOffer].join('||');
+        if (!seen.has(k)) seen.set(k, c);
+      });
+      if (!seen.size) return sendJson(res, 400, { error: 'no rows had a valid week ending date' });
+      const upsertSql = `INSERT INTO account_digital_performance_weekly (id, accountId, "weekEnding", grain, channel, "sourceChannel", publisher, tactic, region, "creativeOffer", impressions, clicks, spend, leads, calls, "leadsByFormJson", "sourceSheet", "updatedAt")
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+        ON CONFLICT(accountId, "weekEnding", grain, channel, publisher, tactic, region, "creativeOffer") DO UPDATE SET
+          "sourceChannel" = excluded."sourceChannel", impressions = excluded.impressions, clicks = excluded.clicks, spend = excluded.spend, leads = excluded.leads, calls = excluded.calls,
+          "leadsByFormJson" = excluded."leadsByFormJson", "sourceSheet" = excluded."sourceSheet", "updatedAt" = excluded."updatedAt"`;
+      const stmts = []; const fileMap = new Map();
+      seen.forEach((c, k) => {
+        stmts.push({ sql: upsertSql, params: [generateId('DGW'), accountId, c.we, c.grain, c.channel, c.sourceChannel, c.publisher, c.tactic, c.region, c.creativeOffer, c.impressions, c.clicks, c.spend, c.leads, c.calls, c.forms, c.sheet, now] });
+        const ov = c.grain === 'overview'; fileMap.set(k, { spend: ov ? (c.spend || 0) : 0, impressions: ov ? (c.impressions || 0) : 0, leads: ov ? (c.leads || 0) : 0 });
+      });
+      const readBack = () => { const m = new Map(); const wks = Array.from(new Set(Array.from(seen.values()).map(c => c.we)));
+        for (let i = 0; i < wks.length; i += 400){ const part = wks.slice(i, i + 400);
+          db.prepare(`SELECT * FROM account_digital_performance_weekly WHERE accountId = ? AND "weekEnding" IN (${part.map(() => '?').join(',')})`).all(accountId, ...part).forEach(r => {
+            const ov = r.grain === 'overview'; m.set([aliasVal(r, 'weekEnding'), r.grain, r.channel, r.publisher, r.tactic, r.region, aliasVal(r, 'creativeOffer')].join('||'), { spend: ov ? (Number(r.spend) || 0) : 0, impressions: ov ? (Number(r.impressions) || 0) : 0, leads: ov ? (Number(r.leads) || 0) : 0 }); }); }
+        return m; };
+      const out = commitMonthlyUpload(accountId, 'digital_performance_weekly', body.fileName, stmts, fileMap, readBack, [{ key: 'spend', label: 'Spend (overview rows)', money: true }, { key: 'impressions', label: 'Impressions (overview rows)' }, { key: 'leads', label: 'Leads (overview rows)' }], invalid, now);
+      if (out.error) return sendJson(res, 500, { error: out.error });
+      return sendJson(res, 200, { accountId, saved: seen.size, invalidSkipped: invalid, duplicatesSkipped: rowsIn.length - invalid - seen.size, updatedAt: now, receipt: body.fileName ? out.receipt : null });
+    }
+    // GET /api/accounts/:id/digital-performance-weekly[?from=YYYY-MM-DD&to=YYYY-MM-DD] — weekly overview totals by channel (what a weekly report reads)
+    if (req.method === 'GET' && parts.length === 4 && parts[0] === 'api' && parts[1] === 'accounts' && parts[3] === 'digital-performance-weekly'){
+      const accountId = decodeURIComponent(parts[2]);
+      if (!requireAccount(req, res, accountId)) return;
+      const u = new URL(req.url, 'http://localhost'); const from = u.searchParams.get('from') || '0000-01-01', to = u.searchParams.get('to') || '9999-12-31';
+      const rows = db.prepare('SELECT "weekEnding", channel, publisher, impressions, clicks, spend, leads, calls FROM account_digital_performance_weekly WHERE accountId = ? AND grain = ? AND "weekEnding" >= ? AND "weekEnding" <= ? ORDER BY "weekEnding" ASC').all(accountId, 'overview', from, to);
+      const by = {}; rows.forEach(r => { const we = aliasVal(r, 'weekEnding'); const k = we + '|' + r.channel; const o = by[k] || (by[k] = { weekEnding: we, channel: r.channel, impressions: 0, clicks: 0, spend: 0, leads: 0, calls: 0 });
+        ['impressions', 'clicks', 'spend', 'leads', 'calls'].forEach(f => { o[f] += Number(r[f]) || 0; }); });
+      return sendJson(res, 200, { accountId, weeks: Object.values(by), rowCount: rows.length });
+    }
     if (req.method === 'GET' && parts.length === 4 && parts[0] === 'api' && parts[1] === 'accounts' && parts[3] === 'digital-performance'){
       const accountId = decodeURIComponent(parts[2]);
       if (!requireAccount(req, res, accountId)) return;
@@ -58952,8 +59035,21 @@ Submit the rewritten copy with the submit_copy tool.`;
         });
       }
       if (!clean.length) return sendJson(res, 400, { error: 'no rows had a valid year and month' });
+      // Weekly-built months never double up with a monthly file: where a month/grain/channel is already loaded from a
+      // monthly file the weekly-built rows are dropped, and a later monthly row replaces the weekly-built ones for that slot.
+      const isWeeklyBuilt = sheet => /\(weekly\)\s*$/.test(String(sheet || ''));
+      const slotKey = c => [c.year, c.month, c.grain, c.channel].join('|');
+      let keptMonthly = 0; const dropWeeklySlots = new Map();
+      try {
+        const monthlySlots = new Set();
+        db.prepare('SELECT year, month, grain, channel, "sourceSheet" FROM account_digital_performance WHERE accountId = ?').all(accountId).forEach(r => { if (!isWeeklyBuilt(aliasVal(r, 'sourceSheet'))) monthlySlots.add(slotKey(r)); });
+        for (let i = clean.length - 1; i >= 0; i--) { if (isWeeklyBuilt(clean[i].sourceSheet) && monthlySlots.has(slotKey(clean[i]))) { clean.splice(i, 1); keptMonthly++; } }
+        clean.forEach(c => { if (!isWeeklyBuilt(c.sourceSheet)) dropWeeklySlots.set(slotKey(c), c); });
+      } catch (e){ console.warn('[digital_performance] weekly/monthly overlap check skipped:', e.message); }
+      if (!clean.length) return sendJson(res, 200, { accountId, saved: 0, keptMonthly, duplicatesSkipped: 0, invalidSkipped: rowsIn.length - keptMonthly, updatedAt: now, receipt: null });
       const replace = Array.isArray(body.replace) ? body.replace : [];
       const stmts = [];
+      dropWeeklySlots.forEach(c => { stmts.push({ sql: "DELETE FROM account_digital_performance WHERE accountId = ? AND year = ? AND month = ? AND grain = ? AND channel = ? AND \"sourceSheet\" LIKE '% (weekly)'", params: [accountId, c.year, c.month, c.grain, c.channel] }); });
       replace.forEach(rp => {
         const y = parseInt(rp.year, 10), m = parseInt(rp.month, 10);
         if (!(y >= 2000) || !(m >= 1 && m <= 12)) return;
@@ -58978,7 +59074,7 @@ Submit the rewritten copy with the submit_copy tool.`;
       const readBack = () => { const m = new Map(); const periods = new Set(clean.map(c => c.year + '-' + c.month)); periods.forEach(pk => { const [y, mo] = pk.split('-').map(Number); db.prepare('SELECT * FROM account_digital_performance WHERE accountId = ? AND year = ? AND month = ?').all(accountId, y, mo).forEach(r => { const ov = r.grain === 'overview'; m.set([r.year, r.month, r.grain, aliasVal(r, 'channel'), aliasVal(r, 'publisher') || '', aliasVal(r, 'tactic') || '', aliasVal(r, 'keywordType') || '', aliasVal(r, 'region') || '', aliasVal(r, 'creativeOffer') || ''].join('||'), { spend: ov ? (Number(r.spend) || 0) : 0, impressions: ov ? (Number(r.impressions) || 0) : 0, leads: ov ? (Number(r.leads) || 0) : 0 }); }); }); return m; };
       const out = commitMonthlyUpload(accountId, 'digital_performance', body.fileName, stmts, fileMap, readBack, [{ key: 'spend', label: 'Spend (overview rows)', money: true }, { key: 'impressions', label: 'Impressions (overview rows)' }, { key: 'leads', label: 'Leads (overview rows)' }], (rowsIn.length - clean.length) + (clean.length - saved), now);
       if (out.error) return sendJson(res, 500, { error: out.error });
-      return sendJson(res, 200, { accountId, saved, duplicatesSkipped: clean.length - saved, invalidSkipped: rowsIn.length - clean.length, updatedAt: now, receipt: body.fileName ? out.receipt : null });
+      return sendJson(res, 200, { accountId, saved, keptMonthly, duplicatesSkipped: clean.length - saved, invalidSkipped: rowsIn.length - clean.length - keptMonthly, updatedAt: now, receipt: body.fileName ? out.receipt : null });
     }
     // DELETE /api/accounts/:id/digital-performance?year=&month=[&grain=]
     if (req.method === 'DELETE' && parts.length === 4 && parts[0] === 'api' && parts[1] === 'accounts' && parts[3] === 'digital-performance'){
