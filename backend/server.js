@@ -20280,6 +20280,38 @@ function dmLoadSources(accountId, opts){
 function dmAdd(cell, f, v){ if (v == null || !isFinite(v)) return; cell[f] = (cell[f] || 0) + v; }
 // One row per day: spend, impressions, revenue, transactions. `estimated` names the
 // months whose figures were divided from a monthly total for a partial-month range.
+
+// 2026-12-20: Month to date reads in weeks. Digital actuals come from the weekly upload (weekEnding); transactions come from the booking date on the guest bookings.
+// Digital weeks count when at least four of their seven days fall in the window. Booking weeks run Monday to Sunday and are clipped to the window.
+function wkIsoAdd(iso, n){ const d = new Date(iso + 'T00:00:00Z'); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); }
+function wkWindowDigital(accountId, from, to){
+  const rows = db.prepare('SELECT "weekEnding", channel, "creativeOffer", impressions, clicks, spend, leads, calls FROM account_digital_performance_weekly WHERE accountId = ? AND grain = ? AND "weekEnding" >= ? AND "weekEnding" <= ?').all(accountId, 'overview', wkIsoAdd(from, 3), wkIsoAdd(to, 9));
+  const F = ['impressions', 'clicks', 'spend', 'leads', 'calls']; const weeks = {}, chans = {}, offers = {}; const tot = { impressions: 0, clicks: 0, spend: 0, leads: 0, calls: 0 };
+  const mk = o => Object.assign({ impressions: 0, clicks: 0, spend: 0, leads: 0, calls: 0 }, o);
+  let used = 0;
+  rows.forEach(r => { const we = String(aliasVal(r, 'weekEnding')).slice(0, 10); const mid = wkIsoAdd(we, -3); if (mid < from || mid > to) return; used++;
+    const w = weeks[we] || (weeks[we] = mk({ weekEnding: we })); const c = chans[r.channel] || (chans[r.channel] = mk({ channel: r.channel })); const oo = String(aliasVal(r, 'creativeOffer') || '').trim(); const o = oo ? (offers[oo] || (offers[oo] = mk({ offer: oo }))) : null;
+    F.forEach(f => { const v = Number(r[f]) || 0; w[f] += v; c[f] += v; tot[f] += v; if (o) o[f] += v; }); });
+  const fin = t => Object.assign(t, { cpl: t.leads ? Math.round(t.spend / t.leads * 100) / 100 : null, cpCall: t.calls ? Math.round(t.spend / t.calls * 100) / 100 : null, cpe: t.clicks ? Math.round(t.spend / t.clicks * 100) / 100 : null, ctr: t.impressions ? Math.round(t.clicks / t.impressions * 10000) / 100 : null });
+  const wl = Object.values(weeks).sort((a, b) => a.weekEnding < b.weekEnding ? -1 : 1).map(fin);
+  return { available: used > 0, weeks: wl, channels: Object.values(chans).map(fin).sort((a, b) => b.spend - a.spend), offers: Object.values(offers).map(fin).sort((a, b) => b.spend - a.spend), totals: used ? fin(tot) : null };
+}
+function wkWindowTxn(accountId, from, to){
+  let src; try { src = dmLoadSources(accountId, {}); } catch (e){ return { available: false, reason: 'Transactions could not be read.' }; }
+  if (!src.txn || src.txn.source !== 'account_guest_bookings') return { available: false, reason: src.txn && src.txn.source ? 'Transactions are loaded monthly for this account, so there is no daily or weekly view.' : 'No transactions are on file.' };
+  const weeks = {}; let rev = 0, cnt = 0, any = false;
+  for (let d = from; d <= to; d = wkIsoAdd(d, 1)){
+    const g = src.guestByDate[d]; if (!g) continue; any = true;
+    const dow = (new Date(d + 'T00:00:00Z').getUTCDay() + 6) % 7; const we = wkIsoAdd(d, 6 - dow);
+    const w = weeks[we] || (weeks[we] = { weekEnding: we, revenue: 0, transactions: 0 }); w.revenue += g.revenue || 0; w.transactions += g.codes ? g.codes.size : 0; rev += g.revenue || 0; cnt += g.codes ? g.codes.size : 0; }
+  const wl = Object.values(weeks).sort((a, b) => a.weekEnding < b.weekEnding ? -1 : 1).map(w => ({ weekEnding: w.weekEnding, revenue: Math.round(w.revenue), transactions: w.transactions, avgPrice: w.transactions ? Math.round(w.revenue / w.transactions) : null }));
+  return { available: any, reason: any ? null : 'No bookings are dated inside this window.', weeks: wl, totals: any ? { revenue: Math.round(rev), transactions: cnt, avgPrice: cnt ? Math.round(rev / cnt) : null } : null };
+}
+function buildWeeklyWindow(accountId, from, to, cmpFrom, cmpTo){
+  const out = { from, to, digital: wkWindowDigital(accountId, from, to), txn: wkWindowTxn(accountId, from, to), compare: null };
+  if (cmpFrom && cmpTo) out.compare = { from: cmpFrom, to: cmpTo, digital: wkWindowDigital(accountId, cmpFrom, cmpTo), txn: wkWindowTxn(accountId, cmpFrom, cmpTo) };
+  return out;
+}
 function dmDailyMetrics(src, from, to){
   const days = {}; const estimated = new Set();
   const s = dmParse(from), e = dmParse(to); if (s == null || e == null || e < s) return { days, estimated: [] };
@@ -20627,7 +20659,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-window-36';
+const BUILD_STAMP = '2026-12-31-window-37';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -59437,6 +59469,15 @@ Submit the rewritten copy with the submit_copy tool.`;
       if (out.error) return sendJson(res, 500, { error: out.error });
       const mo1 = applyMetaOverride(accountId);
       return sendJson(res, 200, { accountId, metaOverride: mo1, saved: seen.size, invalidSkipped: invalid, duplicatesSkipped: rowsIn.length - invalid - seen.size, updatedAt: now, receipt: body.fileName ? out.receipt : null });
+    }
+    // GET /api/accounts/:id/weekly-window?from&to[&cmpFrom&cmpTo] — month to date in weeks: weekly digital actuals and booking-dated transactions
+    if (req.method === 'GET' && parts.length === 4 && parts[0] === 'api' && parts[1] === 'accounts' && parts[3] === 'weekly-window'){
+      const accountId = decodeURIComponent(parts[2]);
+      if (!requireAccount(req, res, accountId)) return;
+      const q = new URL(req.url, 'http://x').searchParams; const from = pdDay(q.get('from')), to = pdDay(q.get('to')); const cF = pdDay(q.get('cmpFrom')), cT = pdDay(q.get('cmpTo'));
+      if (!from || !to || from > to || pdDaysBetween(from, to) > 120) return sendJson(res, 400, { error: 'Pick a start and end date within about four months.' });
+      try { return sendJson(res, 200, buildWeeklyWindow(accountId, from, to, cF && cT && cT >= cF ? cF : null, cF && cT && cT >= cF ? cT : null)); }
+      catch (e){ console.warn('[weekly-window] failed:', e && e.message); return sendJson(res, 500, { error: 'Could not build the weekly view just now.' }); }
     }
     // GET /api/accounts/:id/digital-performance-weekly[?from=YYYY-MM-DD&to=YYYY-MM-DD] — weekly overview totals by channel (what a weekly report reads)
     if (req.method === 'GET' && parts.length === 4 && parts[0] === 'api' && parts[1] === 'accounts' && parts[3] === 'digital-performance-weekly'){
