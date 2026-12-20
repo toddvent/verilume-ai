@@ -20591,13 +20591,13 @@ createTableIfNeeded(`
 `);
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
-function rcGet(accountId, key){
+function rcGet(accountId, key, maxAgeMs){
   const fk = accountId + '|' + key; const f = rcFront.get(fk);
-  if (f && Date.now() - f.at < 30000) return f.v;
+  if (f && Date.now() - f.at < 30000 && !maxAgeMs) return f.v;
   try {
     const r = db.prepare('SELECT valuejson, builtat FROM report_cache WHERE accountid = ? AND cachekey = ?').get(accountId, key);
     if (!r) return null;
-    const builtAt = r.builtat || r.builtAt; if (Date.now() - Date.parse(builtAt) > RC_MAX_AGE_MS) return null;
+    const builtAt = r.builtat || r.builtAt; if (Date.now() - Date.parse(builtAt) > (maxAgeMs || RC_MAX_AGE_MS)) return null;
     const v = { body: r.valuejson || r.valueJson, builtAt };
     rcFront.set(fk, { at: Date.now(), v }); if (rcFront.size > 400) rcFront.clear();
     return v;
@@ -20609,7 +20609,7 @@ function rcSet(accountId, key, url, body){
 }
 function rcPurgeAccount(accountId){
   try { Array.from(rcFront.keys()).forEach(k => { if (k.startsWith(accountId + '|')) rcFront.delete(k); }); } catch (e){}
-  try { db.prepare('DELETE FROM report_cache WHERE accountid = ?').run(accountId); } catch (e){}
+  try { db.prepare("DELETE FROM report_cache WHERE accountid = ? AND cachekey NOT LIKE 'ga4w|%'").run(accountId); } catch (e){}
 }
 function rcPurgeAll(){ rcFront.clear(); try { db.prepare('DELETE FROM report_cache').run(); } catch (e){} }
 function rcEasternParts(d){
@@ -20621,6 +20621,11 @@ function runMaintenanceWindow(reason){
   const started = Date.now();
   try { applyMetaOverrideAll(); } catch (e){ console.warn('[maintenance] meta override failed:', e.message); }
   try { rcPurgeAll(); } catch (e){}
+  try { GA4_WEEKLY_CACHE.clear(); } catch (e){}
+  try {
+    const accts = db.prepare('SELECT DISTINCT accountid FROM account_ga4_daily').all().map(r => r.accountid || r.accountId).filter(Boolean);
+    accts.forEach(a => { ['sources', 'keyevents', 'utm', 'search'].forEach(s => { try { ga4PulledWeekly(a, s); } catch (e){} }); });
+  } catch (e){ console.warn('[maintenance] GA4 warm-up failed:', e.message); }
   const id = 'run-' + new Date().toISOString();
   try { db.prepare('INSERT INTO report_cache_runs (id, ranat, note) VALUES (?,?,?)').run(id, new Date().toISOString(), (reason || 'scheduled') + ' · ' + (Date.now() - started) + ' ms'); db.prepare("DELETE FROM report_cache_runs WHERE ranat < ?").run(new Date(Date.now() - 30 * 86400000).toISOString()); } catch (e){}
   console.log('[maintenance] window run complete in ' + (Date.now() - started) + ' ms (' + (reason || 'scheduled') + ')');
@@ -24704,7 +24709,8 @@ const GA4_WEEKLY_UPLOAD_TABLE = { sources: 'account_ga4_sources', keyevents: 'ac
 const GA4_WEEKLY_PULL_KIND = { sources: 'base', keyevents: 'events', utm: 'utm', search: 'search' };
 function ga4PulledWeekly(accountId, set){
   const key = accountId + '|' + set; const hit = GA4_WEEKLY_CACHE.get(key);
-  if (hit && Date.now() - hit.t < 60000) return hit.v;
+  if (hit && Date.now() - hit.t < 300000) return hit.v;
+  try { const sv = rcGet(accountId, 'ga4w|' + set, 26 * 3600 * 1000); if (sv && sv.body){ const pv = JSON.parse(sv.body); GA4_WEEKLY_CACHE.set(key, { t: Date.now(), v: pv }); return pv; } } catch (e){ /* fall through to a fresh read */ }
   const agg = new Map(); let from = null, to = null, upd = null; const n = v => Number(v) || 0;
   const bump = (day, pulledat) => { if (!from || day < from) from = day; if (!to || day > to) to = day; if (pulledat && (!upd || pulledat > upd)) upd = pulledat; };
   const put = (k, mk, add) => { let o = agg.get(k); if (!o){ o = mk(); agg.set(k, o); } add(o); };
@@ -24733,6 +24739,7 @@ function ga4PulledWeekly(accountId, set){
   } catch (e){ console.warn('[ga4-weekly] could not read pulled data:', e && e.message); }
   const v = { rows: Array.from(agg.values()), from, to, updatedAt: upd };
   GA4_WEEKLY_CACHE.set(key, { t: Date.now(), v });
+  try { if (v.rows.length) rcSet(accountId, 'ga4w|' + set, 'ga4w', JSON.stringify(v)); } catch (e){}
   return v;
 }
 // set: 'sources' | 'keyevents' | 'utm' | 'search'. Returns { rows, source: 'connected' | 'upload', from, to, updatedAt }.
@@ -40312,7 +40319,7 @@ async function handleRequestInner(req, res) {
         dbReachable, dbMs, ...(dbError ? { dbError } : {}),
         queues: { claude: aiQueues.anthropic.snapshot(), openai: aiQueues.openai.snapshot(), xai: aiQueues.xai.snapshot(), gemini: aiQueues.gemini.snapshot(), voice: voiceQueue.snapshot() },
         dbHost: (() => { try { return process.env.DATABASE_URL ? new URL(process.env.DATABASE_URL).hostname : null; } catch (e){ return 'unparseable DATABASE_URL'; } })(),
-        buildStamp: '2026-12-31-cache-19', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
+        buildStamp: '2026-12-31-cache-20', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
         interviewWeeklyCap: INTERVIEW_WEEKLY_CAP,
         xaiPrModel: (process.env.XAI_PR_MODEL || '').trim() || null,
         // 2026-09-27 — which vendor integrations this running instance has
@@ -40538,7 +40545,7 @@ async function handleRequestInner(req, res) {
           detail: 'Same demo-only gate — no live SEO/AEO/GEO or press-monitoring vendor is connected yet.'
         }
       ];
-      return sendJson(res, 200, { integrations, notBuilt, buildStamp: '2026-12-31-cache-19' });
+      return sendJson(res, 200, { integrations, notBuilt, buildStamp: '2026-12-31-cache-20' });
     }
 
     // GET /api/ops/docs-search?q=... — 2026-09-12, per direct instruction
