@@ -19455,12 +19455,19 @@ function gpResolveRange(spec, now){
   } else if (preset === 'ytd'){
     from = `${y}-01-01`; through = today; compFrom = dmShiftYear(from, -1); compThrough = dmShiftYear(through, -1); name = 'Year to date'; compName = 'the same dates last year';
   }
+  if (spec && (spec.cmp === 'prev' || spec.cmp === 'ly') && from && through){
+    if (spec.cmp === 'ly'){ compFrom = dmShiftYear(from, -1); compThrough = dmShiftYear(through, -1); compName = 'the same dates last year'; }
+    else { const f0 = dmParse(from), t0 = dmParse(through), span = Math.round((t0 - f0) / 864e5) + 1; compThrough = dmIso(f0 - 864e5); compFrom = dmIso(f0 - span * 864e5); compName = 'the previous period'; }
+  }
   const periodEnd = preset === 'ytd' ? `${y}-12-31` : preset === 'qtd' ? periodQuarterBounds(Math.floor(mo / 3) + 1, y).to : preset === 'mom' ? dmIso(Date.UTC(y, mo + 1, 0)) : through;
   return { preset, from, through, periodEnd, compFrom, compThrough, name, label: `${name}: ${dmFmt(from)} to ${dmFmt(through)}`, compLabel: `Compared with ${compName}: ${dmFmt(compFrom)} to ${dmFmt(compThrough)}`, today, periods: PERIOD_REGISTRY };
 }
 function gpCleanSpec(q){
   const preset = q && GP_PRESETS.includes(q.preset) ? q.preset : 'ytd';
-  return preset === 'custom' ? { preset, from: q.from, to: q.to } : { preset };
+  const cmp = q && (q.cmp === 'prev' || q.cmp === 'ly') ? q.cmp : null; // "Compare to": previous period | same period last year; null keeps each card's own comparison
+  const o = preset === 'custom' ? { preset, from: q.from, to: q.to } : { preset };
+  if (cmp) o.cmp = cmp;
+  return o;
 }
 // Monthly total spread evenly by day over the days of the window. `partial` lists months only partly covered.
 function gpMonthlyIn(map, from, to){
@@ -20620,7 +20627,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-monthly-28';
+const BUILD_STAMP = '2026-12-31-window-30';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -22388,12 +22395,21 @@ function vizBudgetBuild(accountId, key, text, opts){
   const curY = new Date().getUTCFullYear(); const t = String(text || '').toLowerCase(); const years = vizBudgetYears(accountId);
   const ms = Array.from(t.matchAll(/\b(20\d\d)\b/g)); let yr = Number(opts.year) || (ms.length ? Number(ms[ms.length - 1][1]) : (/last year|prior year/.test(t) ? curY - 1 : (years.includes(curY) ? curY : years[years.length - 1])));
   const basis = ['working', 'non', 'both'].includes(opts.basis) ? opts.basis : (/non[- ]?working/.test(t) ? (/working media and non|both/.test(t) ? 'both' : 'non') : 'working');
-  const L = lines.filter(r => r.year === yr); if (!L.length) return { notOnFile: `a confirmed ${yr} marketing budget upload (Train the Brain, Annual Media Plan)`, years };
+  let L = lines.filter(r => r.year === yr);
+  // Date window: a budget is monthly, so a window inside the plan year keeps only the months it covers.
+  let winTxt = '';
+  { const wf = String(opts.from || ''), wt = String(opts.to || '');
+    if (/^\d{4}-\d{2}-\d{2}$/.test(wf) && /^\d{4}-\d{2}-\d{2}$/.test(wt) && wt >= wf){
+      const fm = Number(wf.slice(0, 4)) < yr ? 1 : Number(wf.slice(0, 4)) > yr ? 13 : Number(wf.slice(5, 7));
+      const tm = Number(wt.slice(0, 4)) > yr ? 12 : Number(wt.slice(0, 4)) < yr ? 0 : Number(wt.slice(5, 7));
+      if (fm > 1 || tm < 12){ L = L.filter(r => r.month && r.month >= fm && r.month <= tm); opts.__fm = fm; opts.__tm = tm; const MN = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec']; winTxt = fm <= tm ? (fm === tm ? MN[fm - 1] : MN[fm - 1] + ' to ' + MN[tm - 1]) : 'no months'; }
+    } }
+  if (!L.length) return { notOnFile: `a confirmed ${yr} marketing budget upload (Train the Brain, Annual Media Plan)`, years };
   const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
   const sum = rows => rows.reduce((a, r) => a + r.amount, 0);
   const W = L.filter(r => r.working), N = L.filter(r => !r.working); const working = sum(W), non = sum(N);
   const bl = basis === 'working' ? 'working media' : basis === 'non' ? 'non-working' : 'working and non-working';
-  const base = { period: `Plan year ${yr}`, years, year: yr, basis, notes: ['From the confirmed budget upload for the year. Working media is what is spent on media; non-working (fees, production and similar) is not media spend and is excluded from media totals.'], additive: true, kind: 'money' };
+  const base = { period: `Plan year ${yr}${winTxt ? ', ' + winTxt : ''}`, years, year: yr, basis, notes: ['From the confirmed budget upload for the year. Working media is what is spent on media; non-working (fees, production and similar) is not media spend and is excluded from media totals.'], additive: true, kind: 'money' };
   const pick = rows => basis === 'working' ? rows.filter(r => r.working) : basis === 'non' ? rows.filter(r => !r.working) : rows;
   if (key === 'by_month'){
     const labels = [], w = [], n = [];
@@ -22429,7 +22445,7 @@ function vizBudgetBuild(accountId, key, text, opts){
   }
   if (key === 'vs_spend'){
     const bm = sotBudgetMonthly(accountId, { working: true }), sp = sotCampaignSpendMonthly(accountId); const labels = [], b = [], a = [];
-    for (let mo = 1; mo <= 12; mo++){ const k = `${yr}-${String(mo).padStart(2, '0')}`; if (bm[k] == null && sp[k] == null) continue; labels.push(k); b.push(bm[k] || 0); a.push(sp[k] || 0); }
+    for (let mo = 1; mo <= 12; mo++){ if (opts.__fm && (mo < opts.__fm || mo > opts.__tm)) continue; const k = `${yr}-${String(mo).padStart(2, '0')}`; if (bm[k] == null && sp[k] == null) continue; labels.push(k); b.push(bm[k] || 0); a.push(sp[k] || 0); }
     if (!labels.length) return { notOnFile: `reported spend or a monthly budget for ${yr}`, years };
     const tb = b.reduce((x, y) => x + y, 0), ta = a.reduce((x, y) => x + y, 0);
     return Object.assign(base, { basis: 'working', title: `Budget versus reported spend, ${yr} (working media)`, sentence: `Across these months the budget is ${money(tb)} and reported spend is ${money(ta)}${tb ? ` (${Math.round(ta / tb * 100)}% of budget)` : ''}.`, labels, series: [{ name: 'Budget', values: b }, { name: 'Reported spend', values: a }], labelName: 'Month', additive: false, suggestType: 'column' });
@@ -45565,8 +45581,31 @@ async function handleRequestInner(req, res) {
         if (req.method === 'POST' && parts.length === 5 && sub === 'budget'){
           const b = await readBody(req) || {}; const view = ['by_category', 'by_month', 'by_month_channel', 'allocation', 'vs_spend'].includes(b.view) ? b.view : 'by_category';
           const years = vizBudgetYears(accountId); if (!years.length) return sendJson(res, 200, { status: 'not_on_file', what: 'a confirmed marketing budget upload (Train the Brain, Annual Media Plan)', years });
-          const r = vizBudgetBuild(accountId, view, '', { year: b.year, basis: b.basis });
+          const r = vizBudgetBuild(accountId, view, '', { year: b.year, basis: b.basis, from: b.from, to: b.to });
           if (r.notOnFile) return sendJson(res, 200, { status: 'not_on_file', what: r.notOnFile, years });
+          // Compare to: the same budget view over the comparison window, added as extra series (category and month views).
+          let cmpNote = '';
+          if (b.cmpFrom && b.cmpTo && (view === 'by_category' || view === 'by_month')){
+            const cy = Number(String(b.cmpTo).slice(0, 4));
+            const c = vizBudgetBuild(accountId, view, '', { year: cy, basis: b.basis, from: b.cmpFrom, to: b.cmpTo });
+            if (c.notOnFile) cmpNote = `No budget is on file for the comparison window (${b.cmpFrom} to ${b.cmpTo}), so it is not drawn.`;
+            else {
+              const tag = b.cmpLabel ? String(b.cmpLabel).slice(0, 40) : 'Comparison';
+              if (view === 'by_category'){
+                const labs = r.labels.slice(); c.labels.forEach(l => { if (!labs.includes(l)) labs.push(l); });
+                const al = (src, sr) => labs.map(l => { const i = src.labels.indexOf(l); return i < 0 ? 0 : (sr.values[i] || 0); });
+                const ns = r.series.map(sr => ({ name: sr.name, values: al(r, sr) })).concat(c.series.map(sr => ({ name: sr.name + ' (' + tag + ')', values: al(c, sr) })));
+                r.labels = labs; r.series = ns;
+              } else {
+                const mk = l => String(l).slice(5, 7); const labs = Array.from(new Set(r.labels.map(mk).concat(c.labels.map(mk)))).sort();
+                const al = (src, sr) => labs.map(m => { const i = src.labels.findIndex(l => mk(l) === m); return i < 0 ? 0 : (sr.values[i] || 0); });
+                const ns = r.series.map(sr => ({ name: sr.name, values: al(r, sr) })).concat(c.series.map(sr => ({ name: sr.name + ' (' + tag + ')', values: al(c, sr) })));
+                r.labels = labs.map(m => (b.year || r.year) + '-' + m); r.series = ns;
+              }
+              r.sentence = (r.sentence || '') + ' Drawn beside ' + tag.toLowerCase() + '.';
+            }
+          } else if (b.cmpFrom && b.cmpTo) cmpNote = 'Compare to is not drawn for this budget view; it shows the plan year only.';
+          if (cmpNote) r.notes = (r.notes || []).concat([cmpNote]);
           const data = { labels: r.labels, series: r.series, kind: 'money', labelName: r.labelName, additive: r.additive, matrix: false, dims: [] };
           const v = vizDefaultView(data, r.title, ''); if (r.suggestType && v.alternatives && v.alternatives.includes(r.suggestType)) v.type = r.suggestType;
           return sendJson(res, 200, { status: 'ok', title: r.title, sentence: r.sentence, period: r.period, notes: r.notes || [], years, year: r.year, basis: r.basis, viewKey: view, data, view: v, chart: vizApply(data, v) });
