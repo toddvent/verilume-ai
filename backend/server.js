@@ -20627,7 +20627,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-window-35';
+const BUILD_STAMP = '2026-12-31-window-36';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -29239,17 +29239,17 @@ function metaFmtNum(v){ return v == null ? '' : Math.round(v).toLocaleString('en
 function metaFmtPct(v){ return v == null ? '' : (Math.abs(v) < 0.1 ? (v * 100).toFixed(1) : Math.round(v * 100)) + '%'; }
 function metaDeltaWord(p){ return p == null ? '' : (p >= 0 ? 'up ' : 'down ') + Math.round(Math.abs(p) * 100) + '%'; }
 function metaTotals(rows, adMap){ const a = metaAcc(); rows.forEach(r => metaAdd(a, r, adMap[r.adid])); return metaFinish(a); }
-function metaCommentary(rows, prevRows, adMap, from, to, nDays, accountId){
+function metaCommentary(rows, prevRows, adMap, from, to, nDays, accountId, cmpWord){
   const out = []; const cur = metaTotals(rows, adMap), prv = metaTotals(prevRows, adMap);
   if (!rows.length) return [{ tone: 'note', text: 'No Meta delivery is stored for these dates. Change the date window, or check that the ad account is connected.' }];
   let h = 'Meta spent ' + metaFmtMoney(cur.spend) + ' over ' + nDays + ' days';
-  const sp = metaPct(cur.spend, prv.spend); if (sp != null) h += ', ' + metaDeltaWord(sp) + ' on the ' + nDays + ' days before';
+  const sp = metaPct(cur.spend, prv.spend); if (sp != null) h += ', ' + metaDeltaWord(sp) + ' on ' + (cmpWord ? cmpWord : 'the ' + nDays + ' days before');
   h += '. It delivered ' + metaFmtNum(cur.impressions) + ' impressions' + (cur.cpm != null ? ' at a ' + metaFmtMoney(cur.cpm) + ' CPM' : '');
   const cp = metaPct(cur.cpm, prv.cpm); if (cp != null && Math.abs(cp) >= 0.05) h += ' (CPM ' + metaDeltaWord(cp) + ')';
   out.push({ tone: 'headline', text: h + '.' });
   if (cur.results && cur.resultLabel && cur.resultLabel !== 'Mixed'){
     let t = cur.resultLabel + ': ' + metaFmtNum(cur.results) + ' at ' + metaFmtMoney(cur.costPerResult) + ' each';
-    const rp = metaPct(cur.costPerResult, prv.costPerResult); if (rp != null && Math.abs(rp) >= 0.05) t += ', ' + (rp < 0 ? 'cheaper' : 'more expensive') + ' than the prior ' + nDays + ' days (' + metaDeltaWord(rp) + ')';
+    const rp = metaPct(cur.costPerResult, prv.costPerResult); if (rp != null && Math.abs(rp) >= 0.05) t += ', ' + (rp < 0 ? 'cheaper' : 'more expensive') + ' than ' + (cmpWord ? cmpWord : 'the prior ' + nDays + ' days') + ' (' + metaDeltaWord(rp) + ')';
     out.push({ tone: rp != null && rp > 0.15 ? 'flag' : 'up', text: t + '.' });
   } else if (cur.results){
     out.push({ tone: 'note', text: 'Results mix different goals (video views, leads, conversions), so a single cost per result would mislead. Read it by campaign.' });
@@ -29355,8 +29355,11 @@ function metaBuildReportRaw(accountId, u){
   const fCamp = String(u.searchParams.get('campaign') || ''), fSet = String(u.searchParams.get('adset') || '');
   const keep = r => (!fCamp || r.campaignid === fCamp) && (!fSet || r.adsetid === fSet);
   const rows = db.prepare(q).all(accountId, R.from, R.to).filter(keep);
-  const pTo = pdAddDays(R.from, -1), pFrom = pdAddDays(pTo, -(R.nDays - 1));
-  const prevRows = db.prepare(q).all(accountId, pFrom, pTo).filter(keep);
+  // 2026-12-20: the Data Visualizer's Compare to picks the comparison window: cmpFrom/cmpTo for a chosen window, cmp=none for no comparison. Without them it is the equal period just before, as before.
+  let pTo = pdAddDays(R.from, -1), pFrom = pdAddDays(pTo, -(R.nDays - 1)); let cmpWord = null;
+  const cF = pdDay(u.searchParams.get('cmpFrom')), cT = pdDay(u.searchParams.get('cmpTo')); const cmpNone = u.searchParams.get('cmp') === 'none';
+  if (!cmpNone && cF && cT && cT >= cF && pdDaysBetween(cF, cT) + 1 <= 800){ pFrom = cF; pTo = cT; cmpWord = String(u.searchParams.get('cmpLabel') || '').slice(0, 40) || null; }
+  const prevRows = cmpNone ? [] : db.prepare(q).all(accountId, pFrom, pTo).filter(keep);
   const adMap = metaAdMap(accountId);
   const parent = {};
   if (fCamp){ const x = rows.find(r => r.campaignid === fCamp) || db.prepare('SELECT campaignid, campaignname FROM account_meta_daily WHERE accountid = ? AND campaignid = ? LIMIT 1').get(accountId, fCamp); if (x) parent.campaign = { id: fCamp, name: x.campaignname || fCamp }; }
@@ -29376,13 +29379,13 @@ function metaBuildReportRaw(accountId, u){
     }
     return row; });
   out.sort((a, b) => (level === 'day' || level === 'week') ? (a.key < b.key ? -1 : 1) : (b.spend || 0) - (a.spend || 0));
-  const totals = metaTotals(rows, adMap), prevTotals = metaTotals(prevRows, adMap);
+  const totals = metaTotals(rows, adMap), prevTotals = cmpNone ? null : metaTotals(prevRows, adMap);
   const fields = META_FIELD_CATALOG.filter(f => !f.levels || f.levels.includes(level));
   const series = (() => { const m = {}; rows.forEach(r => { const d = new Date(r.day + 'T00:00:00Z'); d.setUTCDate(d.getUTCDate() - ((d.getUTCDay() + 6) % 7)); const k = d.toISOString().slice(0, 10); const g = m[k] = m[k] || metaAcc(); metaAdd(g, r, adMap[r.adid]); });
     return Object.keys(m).sort().map(k => { const f = metaFinish(m[k]); return { week: k, spend: f.spend, impressions: f.impressions, results: f.results, costPerResult: f.costPerResult, cpm: f.cpm, hookRate: f.hookRate, holdRate: f.holdRate }; }); })();
   const bm = {}; try { ['meta.hookRate', 'meta.holdRate', 'meta.cpm.travel'].forEach(k => { const b = benchGet(k); if (b) bm[k] = { label: b.label, values: b.values, tier: b.tier, sourceName: b.sourceName, sourceUrl: b.sourceUrl, asOf: b.asOf, caveat: b.caveat, definition: b.definition, basis: b.basis, fitNote: b.fitNote, fit: benchFitFor(accountId, k) }; }); } catch (e) {}
   return { benchmarks: bm, level, parent, from: R.from, to: R.to, days: R.nDays, prevFrom: pFrom, prevTo: pTo, fields, rows: out.slice(0, 2000), totals, prevTotals, series,
-    commentary: metaCommentary(rows, prevRows, adMap, R.from, R.to, R.nDays, accountId), covered: { days: totals.days, extras: totals.extras } };
+    commentary: metaCommentary(rows, prevRows, adMap, R.from, R.to, R.nDays, accountId, cmpWord), compare: cmpNone ? { none: true } : { from: pFrom, to: pTo, label: cmpWord }, covered: { days: totals.days, extras: totals.extras } };
 }
 function metaBuildGeo(accountId, u){
   const r = metaBuildGeoRaw(accountId, u); if (r && r.commentary) r.executive = metaExecutive(r.commentary); return r;
