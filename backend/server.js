@@ -2461,19 +2461,28 @@ createTableIfNeeded(`
 // Below that it shows "Not enough data" and is treated as Standard. Thin forms are also pulled toward the account average in proportion to their volume.
 function computeLeadTimingBands(accountId, opts){
   const o = opts || {}; const z = Number(o.z) || 1.96, tol = Number(o.tolerance) || 0.25, cv = Number(o.cv) || 1, share = Number(o.minShare) || 0.02;
-  const near = Number(o.nearRatio) || 0.75, far = Number(o.nurtureRatio) || 1.5;
-  const rows = db.prepare('SELECT "formName", SUM(count) AS leads, SUM(bookings) AS bookings, SUM("avgDaysToConvert" * bookings) AS wd, SUM(CASE WHEN "avgDaysToConvert" IS NOT NULL THEN bookings ELSE 0 END) AS wb FROM account_lead_counts WHERE accountId = ? AND "formName" <> \'\' GROUP BY "formName"').all(accountId);
-  const forms = rows.map(r => ({ form: aliasVal(r, 'formName'), leads: Number(r.leads) || 0, bookings: Number(r.bookings) || 0, n: Number(r.wb) || 0, avgDays: (Number(r.wb) || 0) > 0 ? (Number(r.wd) || 0) / Number(r.wb) : null })).filter(f => f.n > 0 && f.avgDays != null);
-  const totalN = forms.reduce((a, f) => a + f.n, 0); const overall = totalN > 0 ? forms.reduce((a, f) => a + f.avgDays * f.n, 0) / totalN : null;
+  const near = Number(o.nearRatio) || 0.75;
+  const pull = maxMonthIdx => db.prepare('SELECT "formName", SUM(count) AS leads, SUM(bookings) AS bookings, SUM("avgDaysToConvert" * bookings) AS wd, SUM(CASE WHEN "avgDaysToConvert" IS NOT NULL THEN bookings ELSE 0 END) AS wb FROM account_lead_counts WHERE accountId = ? AND "formName" <> \'\' AND (year * 12 + month) <= ? GROUP BY "formName"').all(accountId, maxMonthIdx)
+    .map(r => ({ form: aliasVal(r, 'formName'), leads: Number(r.leads) || 0, bookings: Number(r.bookings) || 0, n: Number(r.wb) || 0, avgDays: (Number(r.wb) || 0) > 0 ? (Number(r.wd) || 0) / Number(r.wb) : null })).filter(f => f.n > 0 && f.avgDays != null);
+  const avgOf = fs => { const n = fs.reduce((a, f) => a + f.n, 0); return n > 0 ? fs.reduce((a, f) => a + f.avgDays * f.n, 0) / n : null; };
+  const now = new Date(); const nowIdx = now.getUTCFullYear() * 12 + now.getUTCMonth() + 1;
+  // Recent months have not had time to finish converting, which pulls their averages down and varies with the pull date.
+  // First pass finds the account's own average; the second keeps only months at least twice that old.
+  const first = pull(nowIdx); const rough = avgOf(first);
+  const monthsBack = rough ? Math.ceil((2 * rough) / 30.4) : 0; const cutIdx = nowIdx - monthsBack;
+  let forms = pull(cutIdx); let usedMature = true;
+  if (!forms.length){ forms = first; usedMature = false; }
+  const totalN = forms.reduce((a, f) => a + f.n, 0); const overall = avgOf(forms);
   const nPrecision = Math.ceil(Math.pow(z * cv / tol, 2)); const nMin = Math.max(nPrecision, Math.ceil(share * totalN));
+  const cutLabel = (() => { const y = Math.floor((cutIdx - 1) / 12), m = ((cutIdx - 1) % 12) + 1; return y + '-' + String(m).padStart(2, '0'); })();
   const out = forms.map(f => {
     const enough = f.n >= nMin; const adj = overall == null ? f.avgDays : (f.n * f.avgDays + nMin * overall) / (f.n + nMin);
     const ratio = overall ? adj / overall : null;
-    const band = !enough ? 'standard' : ratio < near ? 'near_term' : ratio > far ? 'nurture' : 'standard';
-    return { form: f.form, leads: Math.round(f.leads), converted: Math.round(f.n), avgDays: Math.round(f.avgDays * 10) / 10, adjustedDays: Math.round(adj * 10) / 10, enoughData: enough, band, label: !enough ? 'Not enough data' : band === 'near_term' ? 'Near-term booking' : band === 'nurture' ? 'Lifecycle nurture' : 'Standard follow-up' };
+    const band = enough && ratio < near ? 'near_term' : 'nurture';
+    return { form: f.form, leads: Math.round(f.leads), converted: Math.round(f.n), avgDays: Math.round(f.avgDays * 10) / 10, adjustedDays: Math.round(adj * 10) / 10, enoughData: enough, band, label: band === 'near_term' ? 'Near-term booking' : enough ? 'Lifecycle nurture' : 'Lifecycle nurture (not enough data)' };
   }).sort((a, b) => b.converted - a.converted);
-  return { forms: out, overallDays: overall == null ? null : Math.round(overall * 10) / 10, totalConverted: Math.round(totalN), minConverted: nMin,
-    method: `A form needs at least ${nMin} converted leads (${nPrecision} for a margin of about ${Math.round(tol * 100)}% at 95% confidence, and ${Math.round(share * 100)}% of all conversions). Near-term is under ${Math.round(near * 100)}% of the account average days to convert, nurture is over ${Math.round(far * 100)}%.`,
+  return { forms: out, overallDays: overall == null ? null : Math.round(overall * 10) / 10, totalConverted: Math.round(totalN), minConverted: nMin, matureThrough: usedMature ? cutLabel : null,
+    method: `A form needs at least ${nMin} converted leads (${nPrecision} for a margin of about ${Math.round(tol * 100)}% at 95% confidence, and ${Math.round(share * 100)}% of all conversions). Near-term booking is under ${Math.round(near * 100)}% of the account average days to convert. Everything else is lifecycle nurture, including forms without enough converted leads. ${usedMature ? 'Only months through ' + cutLabel + ' are used, because later months are still converting and would read too fast.' : ''}`,
     assumption: 'The spread of days to convert is assumed equal to its average until lead-level dates are loaded.' };
 }
 function suggestLeadTypeForForm(formKey){
