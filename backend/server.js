@@ -2455,6 +2455,27 @@ createTableIfNeeded(`
   );
 `);
 // Stored lead-type values are LEAD_TYPES above ('Registration' = Growth).
+// ---- Lead timing bands (2026-12-20). A form's average days to convert, set against the account's own average, tells near-term booking
+// opportunities from lifecycle-nurture ones. It reads one lead's journey, not a date window, so the selected date range never changes it.
+// A form needs enough converted leads before it gets a band: n >= (z x spread / tolerance)^2, and at least a small share of all conversions.
+// Below that it shows "Not enough data" and is treated as Standard. Thin forms are also pulled toward the account average in proportion to their volume.
+function computeLeadTimingBands(accountId, opts){
+  const o = opts || {}; const z = Number(o.z) || 1.96, tol = Number(o.tolerance) || 0.25, cv = Number(o.cv) || 1, share = Number(o.minShare) || 0.02;
+  const near = Number(o.nearRatio) || 0.75, far = Number(o.nurtureRatio) || 1.5;
+  const rows = db.prepare('SELECT "formName", SUM(count) AS leads, SUM(bookings) AS bookings, SUM("avgDaysToConvert" * bookings) AS wd, SUM(CASE WHEN "avgDaysToConvert" IS NOT NULL THEN bookings ELSE 0 END) AS wb FROM account_lead_counts WHERE accountId = ? AND "formName" <> \'\' GROUP BY "formName"').all(accountId);
+  const forms = rows.map(r => ({ form: aliasVal(r, 'formName'), leads: Number(r.leads) || 0, bookings: Number(r.bookings) || 0, n: Number(r.wb) || 0, avgDays: (Number(r.wb) || 0) > 0 ? (Number(r.wd) || 0) / Number(r.wb) : null })).filter(f => f.n > 0 && f.avgDays != null);
+  const totalN = forms.reduce((a, f) => a + f.n, 0); const overall = totalN > 0 ? forms.reduce((a, f) => a + f.avgDays * f.n, 0) / totalN : null;
+  const nPrecision = Math.ceil(Math.pow(z * cv / tol, 2)); const nMin = Math.max(nPrecision, Math.ceil(share * totalN));
+  const out = forms.map(f => {
+    const enough = f.n >= nMin; const adj = overall == null ? f.avgDays : (f.n * f.avgDays + nMin * overall) / (f.n + nMin);
+    const ratio = overall ? adj / overall : null;
+    const band = !enough ? 'standard' : ratio < near ? 'near_term' : ratio > far ? 'nurture' : 'standard';
+    return { form: f.form, leads: Math.round(f.leads), converted: Math.round(f.n), avgDays: Math.round(f.avgDays * 10) / 10, adjustedDays: Math.round(adj * 10) / 10, enoughData: enough, band, label: !enough ? 'Not enough data' : band === 'near_term' ? 'Near-term booking' : band === 'nurture' ? 'Lifecycle nurture' : 'Standard follow-up' };
+  }).sort((a, b) => b.converted - a.converted);
+  return { forms: out, overallDays: overall == null ? null : Math.round(overall * 10) / 10, totalConverted: Math.round(totalN), minConverted: nMin,
+    method: `A form needs at least ${nMin} converted leads (${nPrecision} for a margin of about ${Math.round(tol * 100)}% at 95% confidence, and ${Math.round(share * 100)}% of all conversions). Near-term is under ${Math.round(near * 100)}% of the account average days to convert, nurture is over ${Math.round(far * 100)}%.`,
+    assumption: 'The spread of days to convert is assumed equal to its average until lead-level dates are loaded.' };
+}
 function suggestLeadTypeForForm(formKey){
   const k = String(formKey || '').toLowerCase();
   if (/call|phone|quote|talk|expert|brochure|consult|demo|appointment|book|reservation|schedule|apply|application/.test(k)) return 'High Value';
@@ -40108,7 +40129,7 @@ async function handleRequestInner(req, res) {
         dbReachable, dbMs, ...(dbError ? { dbError } : {}),
         queues: { claude: aiQueues.anthropic.snapshot(), openai: aiQueues.openai.snapshot(), xai: aiQueues.xai.snapshot(), gemini: aiQueues.gemini.snapshot(), voice: voiceQueue.snapshot() },
         dbHost: (() => { try { return process.env.DATABASE_URL ? new URL(process.env.DATABASE_URL).hostname : null; } catch (e){ return 'unparseable DATABASE_URL'; } })(),
-        buildStamp: '2026-12-31-weekly-11', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
+        buildStamp: '2026-12-31-bands-12', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
         interviewWeeklyCap: INTERVIEW_WEEKLY_CAP,
         xaiPrModel: (process.env.XAI_PR_MODEL || '').trim() || null,
         // 2026-09-27 — which vendor integrations this running instance has
@@ -40334,7 +40355,7 @@ async function handleRequestInner(req, res) {
           detail: 'Same demo-only gate — no live SEO/AEO/GEO or press-monitoring vendor is connected yet.'
         }
       ];
-      return sendJson(res, 200, { integrations, notBuilt, buildStamp: '2026-12-31-weekly-11' });
+      return sendJson(res, 200, { integrations, notBuilt, buildStamp: '2026-12-31-bands-12' });
     }
 
     // GET /api/ops/docs-search?q=... — 2026-09-12, per direct instruction
@@ -58928,6 +58949,13 @@ Submit the rewritten copy with the submit_copy tool.`;
     // GET /api/accounts/:id/digital-performance[?year=] — rows + monthly
     // channel totals (lead types applied) + evergreen calibration + the
     // observed lead forms with their current mapping.
+    // GET /api/accounts/:id/lead-timing-bands — each lead form's band from its average days to convert
+    if (req.method === 'GET' && parts.length === 4 && parts[0] === 'api' && parts[1] === 'accounts' && parts[3] === 'lead-timing-bands'){
+      const accountId = decodeURIComponent(parts[2]);
+      if (!requireAccount(req, res, accountId)) return;
+      try { return sendJson(res, 200, { accountId, ...computeLeadTimingBands(accountId) }); }
+      catch (e){ return sendJson(res, 500, { error: 'Could not work out lead timing bands: ' + e.message }); }
+    }
     // POST /api/accounts/:id/digital-performance-weekly — { rows:[{weekEnding:'YYYY-MM-DD', grain, sourceChannel, publisher, tactic, region, creativeOffer, impressions, clicks, spend, leads, calls, leadsByForm}], fileName }
     // Weekly agency rows at their own grain. A re-upload of the same week/line overwrites it; nothing else is touched.
     if (req.method === 'POST' && parts.length === 4 && parts[0] === 'api' && parts[1] === 'accounts' && parts[3] === 'digital-performance-weekly'){
