@@ -2584,7 +2584,7 @@ function applyMetaOverrideAll(){
   try { db.prepare("SELECT DISTINCT accountid FROM account_meta_daily").all().forEach(r => { const id = r.accountid || r.accountId; if (id) applyMetaOverride(id); }); } catch (e){ console.warn('[meta override] sweep skipped:', e.message); }
 }
 // Catch-up: once shortly after start and every 6 hours, so a deploy or a missed pull never leaves manual social numbers standing over connected ones.
-if (process.env.VERILUME_ROLE !== 'worker'){ try { setTimeout(applyMetaOverrideAll, 45000).unref(); setInterval(applyMetaOverrideAll, 6 * 3600 * 1000).unref(); } catch (e){} }
+// Connected-data catch-up now runs inside the 3 AM ET maintenance window (runMaintenanceWindow), not on a six-hour timer.
 function getDigitalMonthlyTotals(accountId){
   const rows = db.prepare('SELECT * FROM account_digital_performance WHERE accountId = ?').all(accountId);
   const settings = getLeadFormSettings(accountId);
@@ -20570,8 +20570,79 @@ function sotCached(accountId, key, ttl, fn){
   if (sotCache.size > 300){ Array.from(sotCache.entries()).sort((a, b) => a[1].t - b[1].t).slice(0, 100).forEach(e => sotCache.delete(e[0])); }
   return v;
 }
+// ---- Stored report cache (2026-12-20) ----------------------------------------------------------------
+// Per account, shared by the API and the worker, survives deploys. A small in-memory front (30 s) avoids a database read on rapid repeats.
+createTableIfNeeded(`
+  CREATE TABLE IF NOT EXISTS report_cache (
+    accountid TEXT NOT NULL,
+    cachekey TEXT NOT NULL,
+    url TEXT,
+    valuejson TEXT NOT NULL,
+    builtat TEXT NOT NULL,
+    PRIMARY KEY (accountid, cachekey)
+  );
+`);
+createTableIfNeeded(`
+  CREATE TABLE IF NOT EXISTS report_cache_runs (
+    id TEXT NOT NULL PRIMARY KEY,
+    ranat TEXT NOT NULL,
+    note TEXT
+  );
+`);
+const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
+const rcFront = new Map();
+function rcGet(accountId, key){
+  const fk = accountId + '|' + key; const f = rcFront.get(fk);
+  if (f && Date.now() - f.at < 30000) return f.v;
+  try {
+    const r = db.prepare('SELECT valuejson, builtat FROM report_cache WHERE accountid = ? AND cachekey = ?').get(accountId, key);
+    if (!r) return null;
+    const builtAt = r.builtat || r.builtAt; if (Date.now() - Date.parse(builtAt) > RC_MAX_AGE_MS) return null;
+    const v = { body: r.valuejson || r.valueJson, builtAt };
+    rcFront.set(fk, { at: Date.now(), v }); if (rcFront.size > 400) rcFront.clear();
+    return v;
+  } catch (e){ return null; }
+}
+function rcSet(accountId, key, url, body){
+  const now = new Date().toISOString();
+  try { db.prepare('INSERT INTO report_cache (accountid, cachekey, url, valuejson, builtat) VALUES (?,?,?,?,?) ON CONFLICT(accountid, cachekey) DO UPDATE SET url = excluded.url, valuejson = excluded.valuejson, builtat = excluded.builtat').run(accountId, key, url, body, now); } catch (e){ /* cache is best effort */ }
+}
+function rcPurgeAccount(accountId){
+  try { Array.from(rcFront.keys()).forEach(k => { if (k.startsWith(accountId + '|')) rcFront.delete(k); }); } catch (e){}
+  try { db.prepare('DELETE FROM report_cache WHERE accountid = ?').run(accountId); } catch (e){}
+}
+function rcPurgeAll(){ rcFront.clear(); try { db.prepare('DELETE FROM report_cache').run(); } catch (e){} }
+function rcEasternParts(d){
+  const f = new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', hourCycle: 'h23', minute: '2-digit' }).formatToParts(d || new Date());
+  const o = {}; f.forEach(x => { o[x.type] = x.value; }); return o;
+}
+// The 3 AM ET maintenance run: connected-data catch-up, then every stored report is cleared so the next view rebuilds from fresh data and is stamped with this run.
+function runMaintenanceWindow(reason){
+  const started = Date.now();
+  try { applyMetaOverrideAll(); } catch (e){ console.warn('[maintenance] meta override failed:', e.message); }
+  try { rcPurgeAll(); } catch (e){}
+  const id = 'run-' + new Date().toISOString();
+  try { db.prepare('INSERT INTO report_cache_runs (id, ranat, note) VALUES (?,?,?)').run(id, new Date().toISOString(), (reason || 'scheduled') + ' · ' + (Date.now() - started) + ' ms'); db.prepare("DELETE FROM report_cache_runs WHERE ranat < ?").run(new Date(Date.now() - 30 * 86400000).toISOString()); } catch (e){}
+  console.log('[maintenance] window run complete in ' + (Date.now() - started) + ' ms (' + (reason || 'scheduled') + ')');
+}
+function maintenanceTick(){
+  try {
+    const p = rcEasternParts(); if (Number(p.hour) !== 3) return;
+    const today = p.year + '-' + p.month + '-' + p.day;
+    const last = db.prepare('SELECT ranat FROM report_cache_runs ORDER BY ranat DESC LIMIT 1').get();
+    const lastDay = last ? (() => { const q = rcEasternParts(new Date(last.ranat)); return q.year + '-' + q.month + '-' + q.day; })() : '';
+    if (lastDay === today) return;
+    runMaintenanceWindow('scheduled 3 AM ET');
+  } catch (e){ console.warn('[maintenance] tick failed:', e.message); }
+}
+if (process.env.VERILUME_ROLE !== 'api'){ try { setInterval(maintenanceTick, 5 * 60 * 1000).unref(); } catch (e){} }
+function dataFreshnessFor(){
+  let last = null; try { last = db.prepare('SELECT ranat FROM report_cache_runs ORDER BY ranat DESC LIMIT 1').get(); } catch (e){}
+  return { lastRunAt: last ? (last.ranat || last.ranAt) : null, window: '3 AM ET daily' };
+}
 // Called after any change to an account's data (see the request hook) so no surface keeps an old answer.
 function sotInvalidate(accountId){
+  try { rcPurgeAccount(accountId); } catch (e){ /* cache best effort */ }
   const pre = accountId + '|';
   Array.from(sotCache.keys()).forEach(k => { if (k.startsWith(pre)) sotCache.delete(k); });
   try { Array.from(dqSetCache.keys()).forEach(k => { if (k.startsWith(pre)) dqSetCache.delete(k); }); dqCtxCache.delete(accountId); } catch (e){ /* caches not created yet */ }
@@ -39203,19 +39274,20 @@ async function handleRequestInner(req, res) {
     // prompt blocks once the response has been sent successfully (see
     // aiBrainContextInvalidationForRequest's own comment for the exact
     // route list and why it runs on 'finish' rather than before the write).
-    // 2026-12-20 — dashboards and reports were recomputed on every view. Read-only account GETs now reuse the last answer for the same
-    // person and address for up to two minutes; any change under the account (sotInvalidate) clears them straight away.
-    if (req.method === 'GET' && parts[0] === 'api' && parts[1] === 'accounts' && parts[2] && parts[3] && !/(status|progress|job|pull|runs?|receipt|export|download|stream|events|session|login|logout|notification|voice|ask|chat|health|poll|queue)/i.test(url.pathname)){
-      const rcKey = decodeURIComponent(parts[2]) + '|resp|' + require('crypto').createHash('sha1').update(String(req.headers.authorization || '') + '|' + String(req.headers.cookie || '') + '|' + String(req.headers['x-verilume-session'] || '')).digest('hex').slice(0, 16) + '|' + url.pathname + url.search;
-      const rcHit = sotCache.get(rcKey);
-      let rcOk = false; try { const rcS = authenticate(req); rcOk = adminTokenOk(req) || !!(rcS && rcS.accountId === decodeURIComponent(parts[2])); } catch (e){ rcOk = false; }
-      if (rcOk && rcHit && Date.now() - rcHit.t < 120000 && rcHit.v && typeof rcHit.v.body === 'string'){
-        res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store, must-revalidate', 'X-Content-Type-Options': 'nosniff', 'X-Verilume-Cache': 'hit' });
-        return res.end(rcHit.v.body);
+    // 2026-12-20 — stored report cache (Postgres, per account). Read-only account GETs are served from storage until a change under that
+    // account clears them (sotInvalidate) or the 3 AM ET maintenance run rebuilds them. Access is re-checked on every hit.
+    if (req.method === 'GET' && parts[0] === 'api' && parts[1] === 'accounts' && parts[2] && parts[3] && !/(status|progress|job|pull|runs?|receipt|export|download|stream|events|session|login|logout|notification|voice|ask|chat|health|poll|queue|data-freshness)/i.test(url.pathname)){
+      const rcAcct = decodeURIComponent(parts[2]);
+      const rcKey = require('crypto').createHash('sha1').update(String(req.headers.authorization || '') + '|' + String(req.headers.cookie || '') + '|' + String(req.headers['x-verilume-session'] || '') + '|' + url.pathname + url.search).digest('hex');
+      let rcOk = false; try { const rcS = authenticate(req); rcOk = adminTokenOk(req) || !!(rcS && rcS.accountId === rcAcct); } catch (e){ rcOk = false; }
+      const rcHit = rcOk ? rcGet(rcAcct, rcKey) : null;
+      if (rcHit){
+        res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store, must-revalidate', 'X-Content-Type-Options': 'nosniff', 'X-Verilume-Cache': 'hit', 'X-Verilume-Updated': rcHit.builtAt });
+        return res.end(rcHit.body);
       }
       const rcEnd = res.end.bind(res);
       res.end = function(chunk, ...rest){
-        try { if (res.statusCode === 200 && typeof chunk === 'string' && chunk.length > 0 && chunk.length < 3000000 && /json/i.test(String(res.getHeader('Content-Type') || ''))){ sotCache.set(rcKey, { t: Date.now(), v: { body: chunk } }); if (sotCache.size > 600){ Array.from(sotCache.entries()).sort((a, b) => a[1].t - b[1].t).slice(0, 200).forEach(e => sotCache.delete(e[0])); } } } catch (e){}
+        try { if (res.statusCode === 200 && typeof chunk === 'string' && chunk.length > 0 && chunk.length < 3000000 && /json/i.test(String(res.getHeader('Content-Type') || ''))) rcSet(rcAcct, rcKey, url.pathname, chunk); } catch (e){}
         return rcEnd(chunk, ...rest);
       };
     }
@@ -40236,7 +40308,7 @@ async function handleRequestInner(req, res) {
         dbReachable, dbMs, ...(dbError ? { dbError } : {}),
         queues: { claude: aiQueues.anthropic.snapshot(), openai: aiQueues.openai.snapshot(), xai: aiQueues.xai.snapshot(), gemini: aiQueues.gemini.snapshot(), voice: voiceQueue.snapshot() },
         dbHost: (() => { try { return process.env.DATABASE_URL ? new URL(process.env.DATABASE_URL).hostname : null; } catch (e){ return 'unparseable DATABASE_URL'; } })(),
-        buildStamp: '2026-12-31-speed-17', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
+        buildStamp: '2026-12-31-cache-18', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
         interviewWeeklyCap: INTERVIEW_WEEKLY_CAP,
         xaiPrModel: (process.env.XAI_PR_MODEL || '').trim() || null,
         // 2026-09-27 — which vendor integrations this running instance has
@@ -40462,7 +40534,7 @@ async function handleRequestInner(req, res) {
           detail: 'Same demo-only gate — no live SEO/AEO/GEO or press-monitoring vendor is connected yet.'
         }
       ];
-      return sendJson(res, 200, { integrations, notBuilt, buildStamp: '2026-12-31-speed-17' });
+      return sendJson(res, 200, { integrations, notBuilt, buildStamp: '2026-12-31-cache-18' });
     }
 
     // GET /api/ops/docs-search?q=... — 2026-09-12, per direct instruction
@@ -58727,6 +58799,12 @@ Submit the rewritten copy with the submit_copy tool.`;
       return sendJson(res, 200, { accountId, saved: rowsIn.length, updatedAt: now, receipt: msOut.receipt });
     }
 
+    // GET /api/accounts/:id/data-freshness — when the nightly maintenance run last refreshed reports.
+    if (req.method === 'GET' && parts.length === 4 && parts[0] === 'api' && parts[1] === 'accounts' && parts[3] === 'data-freshness'){
+      const accountId = decodeURIComponent(parts[2]);
+      if (!requireAccount(req, res, accountId)) return;
+      return sendJson(res, 200, dataFreshnessFor());
+    }
     // GET/POST /api/accounts/:id/dm-cost-settings — one Direct Mail cost form (2026-12-20).
     if ((req.method === 'GET' || req.method === 'POST') && parts.length === 4 && parts[0] === 'api' && parts[1] === 'accounts' && parts[3] === 'dm-cost-settings'){
       const accountId = decodeURIComponent(parts[2]);
