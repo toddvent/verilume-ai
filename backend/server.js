@@ -20451,13 +20451,13 @@ const FD_REGISTRY = [
   { key: 'pacing', mount: 'pacing', functions: ['Performance Marketing'], roles: ['Marketer'], title: 'Demand pacing', tab: 'marketer', tabLabel: 'Growth & Performance', subjects: [], needs: [], words: ['demand pacing', 'pacing'] },
   { key: 'kpi', mount: 'kpi', functions: ['Performance Marketing'], roles: ['Marketer'], title: 'KPI story', tab: 'marketer', tabLabel: 'Growth & Performance', subjects: [], needs: [], words: ['kpi story'] },
   { key: 'budget-explorer', mount: 'budget-explorer', functions: ['Budgeting', 'Strategy'], roles: ['Executive', 'Marketer'], title: 'Marketing budget by year: working and non-working', tab: 'strategy', tabLabel: 'Planning', subjects: [], needs: [], words: ['marketing budget', 'working media', 'non-working', 'budget by category', 'budget by month'] },
-  { key: 'plan-budget-flow', mount: 'plan-budget-flow', functions: ['Budgeting', 'Strategy'], roles: ['Executive', 'Marketer'], title: '[Year] Budget Flow', tab: 'strategy', tabLabel: 'Planning', subjects: [], needs: [], words: ['budget flow', 'spent', 'scheduled', 'not yet scheduled'] },
-  { key: 'plan-budget-tracking', mount: 'plan-budget-tracking', functions: ['Budgeting', 'Strategy'], roles: ['Executive', 'Marketer'], title: '[Year] Budget Tracking', tab: 'strategy', tabLabel: 'Planning', subjects: [], needs: [], words: ['budget tracking', 'unplanned', 'planned spend', 'active spend', 'completed spend'] },
-  { key: 'plan-pacing', mount: 'plan-pacing', functions: ['Budgeting', 'Strategy'], roles: ['Executive', 'Marketer'], title: '[Year] Plan Pacing', tab: 'strategy', tabLabel: 'Planning', subjects: [], needs: [], words: ['plan pacing', 'pacing', 'committed'] },
-  { key: 'plan-loop-spend', mount: 'plan-loop-spend', functions: ['Budgeting', 'Strategy'], roles: ['Executive', 'Marketer'], title: '[Year] Marketing Loop Spend Distribution', tab: 'strategy', tabLabel: 'Planning', subjects: [], needs: [], words: ['loop spend', 'marketing loop', 'stage spend'] },
-  { key: 'plan-media-mix', mount: 'plan-media-mix', functions: ['Budgeting', 'Strategy'], roles: ['Executive', 'Marketer'], title: '[Year] Media Mix', tab: 'strategy', tabLabel: 'Planning', subjects: [], needs: [], words: ['media mix', 'channel mix', 'channel media mix'] },
-  { key: 'plan-monthly', mount: 'plan-monthly', functions: ['Budgeting', 'Strategy'], roles: ['Executive', 'Marketer'], title: '[Year] Monthly Budget by Channel', tab: 'strategy', tabLabel: 'Planning', subjects: [], needs: [], words: ['monthly budget', 'budget by month', 'monthly by channel', 'working and non-working', 'budget detail'] },
-  { key: 'plan-roas', mount: 'plan-roas', functions: ['Budgeting', 'Strategy'], roles: ['Executive', 'Marketer'], title: '[Year] ROAS', tab: 'strategy', tabLabel: 'Planning', subjects: [], needs: [], words: ['roas', 'return on ad spend', 'return on spend'] },
+  { key: 'plan-budget-flow', mount: 'plan-budget-flow', functions: ['Budgeting', 'Strategy'], roles: ['Executive', 'Marketer'], title: 'Budget Flow', tab: 'strategy', tabLabel: 'Planning', subjects: [], needs: [], words: ['budget flow', 'spent', 'scheduled', 'not yet scheduled'] },
+  { key: 'plan-budget-tracking', mount: 'plan-budget-tracking', functions: ['Budgeting', 'Strategy'], roles: ['Executive', 'Marketer'], title: 'Budget Tracking', tab: 'strategy', tabLabel: 'Planning', subjects: [], needs: [], words: ['budget tracking', 'unplanned', 'planned spend', 'active spend', 'completed spend'] },
+  { key: 'plan-pacing', mount: 'plan-pacing', functions: ['Budgeting', 'Strategy'], roles: ['Executive', 'Marketer'], title: 'Plan Pacing', tab: 'strategy', tabLabel: 'Planning', subjects: [], needs: [], words: ['plan pacing', 'pacing', 'committed'] },
+  { key: 'plan-loop-spend', mount: 'plan-loop-spend', functions: ['Budgeting', 'Strategy'], roles: ['Executive', 'Marketer'], title: 'Marketing Loop Spend Distribution', tab: 'strategy', tabLabel: 'Planning', subjects: [], needs: [], words: ['loop spend', 'marketing loop', 'stage spend'] },
+  { key: 'plan-media-mix', mount: 'plan-media-mix', functions: ['Budgeting', 'Strategy'], roles: ['Executive', 'Marketer'], title: 'Media Mix', tab: 'strategy', tabLabel: 'Planning', subjects: [], needs: [], words: ['media mix', 'channel mix', 'channel media mix'] },
+  { key: 'plan-monthly', mount: 'plan-monthly', functions: ['Budgeting', 'Strategy'], roles: ['Executive', 'Marketer'], title: 'Monthly Budget by Channel', tab: 'strategy', tabLabel: 'Planning', subjects: [], needs: [], words: ['monthly budget', 'budget by month', 'monthly by channel', 'working and non-working', 'budget detail'] },
+  { key: 'plan-roas', mount: 'plan-roas', functions: ['Budgeting', 'Strategy'], roles: ['Executive', 'Marketer'], title: 'ROAS', tab: 'strategy', tabLabel: 'Planning', subjects: [], needs: [], words: ['roas', 'return on ad spend', 'return on spend'] },
   { key: 'geo-top', mount: 'geo-top', functions: ['Strategy', 'Media Science'], roles: ['Executive', 'Analyst'], title: 'Geographic: customers by region, top markets, classification and territories', tab: 'dataScientist', tabLabel: 'Media Science', subjects: [], needs: [], words: ['geographic', 'markets', 'region', 'territories', 'dma'] },
   { key: 'ms-core', mount: 'ms-core', functions: ['Performance Marketing', 'Media Science'], roles: ['Analyst', 'Marketer'], title: 'Core elements: impressions, reach and frequency, cost per lead, lead to booking', tab: 'dataScientist', tabLabel: 'Media Science', subjects: [], needs: [], words: ['core elements', 'impressions', 'reach and frequency', 'cost per lead'] },
   { key: 'cx-core', mount: 'cx-core', functions: ['Creative'], roles: ['Marketer'], title: 'Creative delivery: assets due, in QA and cost per engagement', tab: 'brand', tabLabel: 'Customer Experiences', subjects: [], needs: [], words: ['creative schedule', 'customer experiences'] },
@@ -40381,7 +40381,7 @@ async function handleRequestInner(req, res) {
         dbReachable, dbMs, ...(dbError ? { dbError } : {}),
         queues: { claude: aiQueues.anthropic.snapshot(), openai: aiQueues.openai.snapshot(), xai: aiQueues.xai.snapshot(), gemini: aiQueues.gemini.snapshot(), voice: voiceQueue.snapshot() },
         dbHost: (() => { try { return process.env.DATABASE_URL ? new URL(process.env.DATABASE_URL).hostname : null; } catch (e){ return 'unparseable DATABASE_URL'; } })(),
-        buildStamp: '2026-12-31-monthly-26', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
+        buildStamp: '2026-12-31-monthly-27', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
         interviewWeeklyCap: INTERVIEW_WEEKLY_CAP,
         xaiPrModel: (process.env.XAI_PR_MODEL || '').trim() || null,
         // 2026-09-27 — which vendor integrations this running instance has
@@ -40607,7 +40607,7 @@ async function handleRequestInner(req, res) {
           detail: 'Same demo-only gate — no live SEO/AEO/GEO or press-monitoring vendor is connected yet.'
         }
       ];
-      return sendJson(res, 200, { integrations, notBuilt, buildStamp: '2026-12-31-monthly-26' });
+      return sendJson(res, 200, { integrations, notBuilt, buildStamp: '2026-12-31-monthly-27' });
     }
 
     // GET /api/ops/docs-search?q=... — 2026-09-12, per direct instruction
