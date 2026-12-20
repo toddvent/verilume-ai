@@ -20619,6 +20619,8 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
       .run(generateId('BCL'), accountId, upload.id, upload.year || null, kind, String(category || '').slice(0, 160), oldV == null ? null : Number(oldV), newV == null ? null : Number(newV), who, new Date().toISOString());
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
+// The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
+const BUILD_STAMP = '2026-12-31-monthly-28';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -39347,7 +39349,7 @@ async function handleRequestInner(req, res) {
     // account clears them (sotInvalidate) or the 3 AM ET maintenance run rebuilds them. Access is re-checked on every hit.
     if (req.method === 'GET' && parts[0] === 'api' && parts[1] === 'accounts' && parts[2] && parts[3] && !/(status|progress|job|pull|runs?|receipt|export|download|stream|events|session|login|logout|notification|voice|ask|chat|health|poll|queue|data-freshness)/i.test(url.pathname)){
       const rcAcct = decodeURIComponent(parts[2]);
-      const rcKey = require('crypto').createHash('sha1').update(String(req.headers.authorization || '') + '|' + String(req.headers.cookie || '') + '|' + String(req.headers['x-verilume-session'] || '') + '|' + url.pathname + url.search).digest('hex');
+      const rcKey = require('crypto').createHash('sha1').update(BUILD_STAMP + '|' + String(req.headers.authorization || '') + '|' + String(req.headers.cookie || '') + '|' + String(req.headers['x-verilume-session'] || '') + '|' + url.pathname + url.search).digest('hex');
       let rcOk = false; try { const rcS = authenticate(req); rcOk = adminTokenOk(req) || !!(rcS && rcS.accountId === rcAcct); } catch (e){ rcOk = false; }
       const rcHit = rcOk ? rcGet(rcAcct, rcKey) : null;
       if (rcHit){
@@ -40381,7 +40383,7 @@ async function handleRequestInner(req, res) {
         dbReachable, dbMs, ...(dbError ? { dbError } : {}),
         queues: { claude: aiQueues.anthropic.snapshot(), openai: aiQueues.openai.snapshot(), xai: aiQueues.xai.snapshot(), gemini: aiQueues.gemini.snapshot(), voice: voiceQueue.snapshot() },
         dbHost: (() => { try { return process.env.DATABASE_URL ? new URL(process.env.DATABASE_URL).hostname : null; } catch (e){ return 'unparseable DATABASE_URL'; } })(),
-        buildStamp: '2026-12-31-monthly-27', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
+        buildStamp: BUILD_STAMP, docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
         interviewWeeklyCap: INTERVIEW_WEEKLY_CAP,
         xaiPrModel: (process.env.XAI_PR_MODEL || '').trim() || null,
         // 2026-09-27 — which vendor integrations this running instance has
@@ -40607,7 +40609,7 @@ async function handleRequestInner(req, res) {
           detail: 'Same demo-only gate — no live SEO/AEO/GEO or press-monitoring vendor is connected yet.'
         }
       ];
-      return sendJson(res, 200, { integrations, notBuilt, buildStamp: '2026-12-31-monthly-27' });
+      return sendJson(res, 200, { integrations, notBuilt, buildStamp: BUILD_STAMP });
     }
 
     // GET /api/ops/docs-search?q=... — 2026-09-12, per direct instruction
