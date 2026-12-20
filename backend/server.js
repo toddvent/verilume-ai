@@ -10451,7 +10451,6 @@ function getEffectiveMmmTotals(accountId){
   // stands for the days in that month no campaign covers.
   campaignMonthlyFromDaily(getCampaignDailyMedia(accountId)).forEach(c => {
     const key = `${c.periodLabel}||${c.category}`;
-    if (digitalKeys.has(key)) return;
     const t = touch(key, c.periodLabel, c.category);
     if (t.hasManual){
       const dim = dmDim(Number(c.periodLabel.slice(0, 4)), Number(c.periodLabel.slice(5, 7)));
@@ -10463,15 +10462,8 @@ function getEffectiveMmmTotals(accountId){
     if (c.impressions != null) t.impressions = (t.impressions || 0) + c.impressions;
     t.hasCampaign = true;
   });
-  digitalTotals.forEach(d => {
-    const periodLabel = `${d.year}-${String(d.month).padStart(2, '0')}`;
-    const key = `${periodLabel}||${d.channel}`;
-    const t = touch(key, periodLabel, d.channel);
-    if (t.hasManual) return;
-    t.spend = (t.spend || 0) + d.spend;
-    t.impressions = (t.impressions || 0) + d.impressions;
-    t.hasDigital = true;
-  });
+  // 2026-12-20 — agency digital actuals are NOT recognized as spend (Todd: no agency spend unless a
+  // monthly campaign exists; campaign spend is the record). They stay in digitalTotals for reconciliation only.
   return { totals: Object.values(byKey), manualRows, campaignRollup, digitalTotals };
 }
 
@@ -19849,8 +19841,8 @@ function sgSpendByChannel(src, from, to){
   for (let t = s; t <= e; t += 864e5){
     const d = dmIso(t), pl = d.slice(0, 7), dim = dmDim(Number(d.slice(0, 4)), Number(d.slice(5, 7)));
     src.cats.forEach(cat => {
-      const man = src.manualBy[`${pl}||${cat}`], dig = src.digitalBy[`${pl}||${cat}`]; const cc = !dig && src.camp[cat] && src.camp[cat][d];
-      let v = null; if (cc){ v = cc.spend; } else { const b = man || dig; if (b && b.spend != null) v = b.spend / dim; }
+      const man = src.manualBy[`${pl}||${cat}`]; const cc = src.camp[cat] && src.camp[cat][d]; // 2026-12-20: agency spend is never recognized as spend (reconciliation only)
+      let v = null; if (cc){ v = cc.spend; } else { const b = man; if (b && b.spend != null) v = b.spend / dim; }
       if (v != null && isFinite(v) && v > 0) out[cat] = (out[cat] || 0) + v;
     });
   }
@@ -20281,10 +20273,10 @@ function dmDailyMetrics(src, from, to){
     const fullMonth = from <= `${pl}-01` && to >= `${pl}-${dmPad(dim)}`;
     const cell = days[d] = { spend: null, impressions: null, revenue: null, transactions: null };
     src.cats.forEach(cat => {
-      const key = `${pl}||${cat}`; const man = src.manualBy[key], dig = src.digitalBy[key];
-      const cc = !dig && src.camp[cat] && src.camp[cat][d];
+      const key = `${pl}||${cat}`; const man = src.manualBy[key]; // agency digital spend is reconciliation only (2026-12-20)
+      const cc = src.camp[cat] && src.camp[cat][d];
       if (cc){ dmAdd(cell, 'spend', cc.spend); dmAdd(cell, 'impressions', cc.impressions); }
-      else { const b = man || dig; if (b){ dmAdd(cell, 'spend', b.spend == null ? null : b.spend / dim); dmAdd(cell, 'impressions', b.impressions == null ? null : b.impressions / dim); if (!fullMonth && (b.spend || b.impressions)) estimated.add(`media|${pl}`); } }
+      else { const b = man; if (b){ dmAdd(cell, 'spend', b.spend == null ? null : b.spend / dim); dmAdd(cell, 'impressions', b.impressions == null ? null : b.impressions / dim); if (!fullMonth && (b.spend || b.impressions)) estimated.add(`media|${pl}`); } }
     });
     if (src.txn.source === 'account_guest_bookings'){
       const g = src.guestByDate[d]; if (g){ dmAdd(cell, 'transactions', g.codes.size); dmAdd(cell, 'revenue', g.revenue); }
@@ -39313,7 +39305,7 @@ async function handleRequestInner(req, res) {
       // Housekeeping writes that happen on page load (activity records, pins, notifications, warm-ups, chat) change no report data,
       // so they no longer clear the stored reports. The last path that did clear them is reported by data-freshness for diagnosis.
       if (!/(activity|audit|notification|pin|telemetry|track|heartbeat|presence|warm|voice|\bask\b|chat|session|log|seen|dismiss|feedback)/i.test(url.pathname)){
-        res.once('finish', () => { if (res.statusCode < 400){ try { global.__lastPurge = { path: req.method + ' ' + url.pathname, at: new Date().toISOString() }; sotInvalidate(sotAcct); } catch (e){ console.warn('[sot] invalidate failed', e.message); } } });
+        res.once('finish', () => { if (res.statusCode < 400){ try { global.__lastPurge = { path: req.method + ' ' + url.pathname, at: new Date().toISOString() }; try { db.prepare('INSERT INTO report_cache_runs (id, ranat, note) VALUES (?,?,?)').run('purge-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6), new Date().toISOString(), 'purge by ' + req.method + ' ' + url.pathname); db.prepare("DELETE FROM report_cache_runs WHERE id LIKE 'purge-%' AND ranat < ?").run(new Date(Date.now() - 6 * 3600 * 1000).toISOString()); } catch (e){} sotInvalidate(sotAcct); } catch (e){ console.warn('[sot] invalidate failed', e.message); } } });
       }
     }
     // Automatic activity record: every successful change a signed-in client member makes is stored against their member id with a date and time.
@@ -40319,7 +40311,7 @@ async function handleRequestInner(req, res) {
         dbReachable, dbMs, ...(dbError ? { dbError } : {}),
         queues: { claude: aiQueues.anthropic.snapshot(), openai: aiQueues.openai.snapshot(), xai: aiQueues.xai.snapshot(), gemini: aiQueues.gemini.snapshot(), voice: voiceQueue.snapshot() },
         dbHost: (() => { try { return process.env.DATABASE_URL ? new URL(process.env.DATABASE_URL).hostname : null; } catch (e){ return 'unparseable DATABASE_URL'; } })(),
-        buildStamp: '2026-12-31-cache-20', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
+        buildStamp: '2026-12-31-recon-22', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
         interviewWeeklyCap: INTERVIEW_WEEKLY_CAP,
         xaiPrModel: (process.env.XAI_PR_MODEL || '').trim() || null,
         // 2026-09-27 — which vendor integrations this running instance has
@@ -40545,7 +40537,7 @@ async function handleRequestInner(req, res) {
           detail: 'Same demo-only gate — no live SEO/AEO/GEO or press-monitoring vendor is connected yet.'
         }
       ];
-      return sendJson(res, 200, { integrations, notBuilt, buildStamp: '2026-12-31-cache-20' });
+      return sendJson(res, 200, { integrations, notBuilt, buildStamp: '2026-12-31-recon-22' });
     }
 
     // GET /api/ops/docs-search?q=... — 2026-09-12, per direct instruction
@@ -58815,6 +58807,27 @@ Submit the rewritten copy with the submit_copy tool.`;
       const accountId = decodeURIComponent(parts[2]);
       if (!requireAccount(req, res, accountId)) return;
       return sendJson(res, 200, dataFreshnessFor());
+    }
+    // GET /api/accounts/:id/spend-reconciliation?year= — campaign spend (the record) vs agency digital actuals, per channel-month.
+    // Agency spend is recognized only where a campaign exists; months with agency spend and no campaign are flagged "not recognized".
+    if (req.method === 'GET' && parts.length === 4 && parts[0] === 'api' && parts[1] === 'accounts' && parts[3] === 'spend-reconciliation'){
+      const accountId = decodeURIComponent(parts[2]);
+      if (!requireAccount(req, res, accountId)) return;
+      const yr = String(url.searchParams.get('year') || '');
+      const camp = {}; campaignMonthlyFromDaily(getCampaignDailyMedia(accountId)).forEach(c => { camp[`${c.periodLabel}||${c.category}`] = c.spend || 0; });
+      const ag = {}; try { getDigitalMonthlyTotals(accountId).filter(t => MMM_CATEGORIES.includes(t.channel)).forEach(t => { ag[`${t.year}-${String(t.month).padStart(2, '0')}||${t.channel}`] = Number(t.spend) || 0; }); } catch (e){ /* none */ }
+      const keys = Array.from(new Set(Object.keys(camp).concat(Object.keys(ag)))).filter(k => !yr || k.startsWith(yr)).sort();
+      const rows = keys.map(k => {
+        const [month, channel] = k.split('||'); const c = camp[k] == null ? null : Math.round(camp[k]); const a = ag[k] == null ? null : Math.round(ag[k]);
+        let status = 'match';
+        if (c == null && a != null) status = a > 0 ? 'agency-only-not-recognized' : 'match';
+        else if (c != null && a == null) status = 'campaign-only';
+        else if (c != null && a != null){ const gap = a - c; status = Math.abs(gap) <= Math.max(50, Math.abs(c) * 0.05) ? 'match' : (gap > 0 ? 'agency-higher' : 'agency-lower'); }
+        return { month, channel, campaignSpend: c, agencySpend: a, variance: c != null && a != null ? a - c : null, status };
+      });
+      const sum = (f, pred) => rows.filter(pred || (() => true)).reduce((t, r) => t + (r[f] || 0), 0);
+      return sendJson(res, 200, { accountId, year: yr || null, rule: 'Campaign spend is the record. Agency spend is recognized only where a campaign exists for that channel and month.', rows,
+        totals: { campaignSpend: sum('campaignSpend'), agencySpendNotRecognized: sum('agencySpend', r => r.status === 'agency-only-not-recognized'), flagged: rows.filter(r => r.status !== 'match' && r.status !== 'campaign-only').length } });
     }
     // GET/POST /api/accounts/:id/dm-cost-settings — one Direct Mail cost form (2026-12-20).
     if ((req.method === 'GET' || req.method === 'POST') && parts.length === 4 && parts[0] === 'api' && parts[1] === 'accounts' && parts[3] === 'dm-cost-settings'){
