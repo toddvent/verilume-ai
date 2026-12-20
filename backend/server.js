@@ -2417,6 +2417,9 @@ createTableIfNeeded(`
 // 2026-10-17 — each actuals row can carry the ad product it belongs to (a CHANNEL_PRODUCT_FAMILIES product key).
 // Untagged rows fall back to the default for their channel (see productForPerfRow). Added here, after the table exists.
 ensureColumn('account_digital_performance', 'resultType', 'TEXT');
+// 2026-12-20 — connected Meta over the agency's manual social numbers. When a whole month (or week) is covered by the connected account, its spend,
+// impressions and link clicks replace the uploaded ones in place; the uploaded values are kept here so they come back if Meta is disconnected.
+['account_digital_performance', 'account_digital_performance_weekly'].forEach(tb => { ['agency_spend', 'agency_impressions', 'agency_clicks'].forEach(c => ensureColumn(tb, c, 'REAL')); ensureColumn(tb, 'connected_override', 'TEXT'); });
 // 2026-12-20 — weekly agency actuals. Agency exports that carry a Week Ending column are kept here at their own grain (week ending date).
 // Whole months the weeks fully cover are ALSO written to account_digital_performance by the browser (day-share split), so every monthly report keeps working.
 createTableIfNeeded(`
@@ -2531,6 +2534,45 @@ function resolveDigitalChannel(sourceChannel, tactic, keywordType){
 // file the whole total stays in the non-evergreen category. Leads are
 // split into lead types through the account's lead-form mapping; leads
 // the forms don't account for land in 'Unassigned'.
+// Connected Meta replaces the agency's manual Paid Social numbers wherever the connection covers the whole month (or week).
+// Only spend, impressions and clicks are replaced (link clicks when every day has them, else all clicks): the connection has no website form leads or calls,
+// so leads stay from the agency upload. Uploaded values are kept in agency_* and restored if the connection no longer covers that period.
+function applyMetaOverride(accountId){
+  const res = { monthsReplaced: 0, weeksReplaced: 0, restored: 0 };
+  try {
+    const stmts = [];
+    const dayRows = db.prepare("SELECT day, SUM(spend) AS sp, SUM(impressions) AS im, SUM(clicks) AS cl, SUM(linkclicks) AS lk, SUM(CASE WHEN linkclicks IS NOT NULL THEN 1 ELSE 0 END) AS haslk FROM account_meta_daily WHERE accountid = ? AND COALESCE(adid, '') NOT LIKE 'DEMO-%' GROUP BY day").all(accountId);
+    const byDay = new Map(); dayRows.forEach(r => byDay.set(String(r.day).slice(0, 10), { sp: Number(r.sp) || 0, im: Number(r.im) || 0, cl: Number(r.cl) || 0, lk: Number(r.lk) || 0, haslk: Number(r.haslk) > 0 }));
+    const sumDays = days => { const o = { sp: 0, im: 0, cl: 0, lk: 0, link: true }; for (const d of days){ const x = byDay.get(d); if (!x) return null; o.sp += x.sp; o.im += x.im; o.cl += x.cl; o.lk += x.lk; if (!x.haslk) o.link = false; } return { sp: o.sp, im: o.im, cl: o.link ? o.lk : o.cl }; };
+    const iso = ms => new Date(ms).toISOString().slice(0, 10);
+    const apply = (table, idCol, rows, key, daysFor) => {
+      const groups = new Map(); rows.forEach(r => { const k = key(r); if (!groups.has(k)) groups.set(k, []); groups.get(k).push(r); });
+      groups.forEach((grp, k) => {
+        const f = daysFor(k) ? sumDays(daysFor(k)) : null;
+        if (f){
+          const base = r => Number(r.agency_spend != null ? r.agency_spend : r.spend) || 0; const tot = grp.reduce((a, r) => a + base(r), 0);
+          grp.forEach(r => { const sh = tot > 0 ? base(r) / tot : 1 / grp.length;
+            stmts.push({ sql: `UPDATE ${table} SET agency_spend = COALESCE(agency_spend, spend), agency_impressions = COALESCE(agency_impressions, impressions), agency_clicks = COALESCE(agency_clicks, clicks), spend = ?, impressions = ?, clicks = ?, connected_override = 'meta' WHERE id = ?`, params: [f.sp * sh, f.im * sh, f.cl * sh, r.id] }); });
+          if (table === 'account_digital_performance') res.monthsReplaced++; else res.weeksReplaced++;
+        } else if (grp.some(r => r.connected_override)){
+          grp.forEach(r => { if (!r.connected_override) return; stmts.push({ sql: `UPDATE ${table} SET spend = agency_spend, impressions = agency_impressions, clicks = agency_clicks, agency_spend = NULL, agency_impressions = NULL, agency_clicks = NULL, connected_override = NULL WHERE id = ?`, params: [r.id] }); res.restored++; });
+        }
+      });
+    };
+    const monthDays = ym => { const [y, m] = ym.split('-').map(Number); const n = new Date(Date.UTC(y, m, 0)).getUTCDate(); const out = []; for (let d = 1; d <= n; d++) out.push(`${ym}-${String(d).padStart(2, '0')}`); return out; };
+    const mrows = db.prepare("SELECT * FROM account_digital_performance WHERE accountId = ? AND channel = 'Paid Social' AND grain = 'overview'").all(accountId);
+    apply('account_digital_performance', 'id', mrows, r => `${r.year}-${String(r.month).padStart(2, '0')}`, monthDays);
+    const wrows = db.prepare("SELECT * FROM account_digital_performance_weekly WHERE accountId = ? AND channel = 'Paid Social' AND grain = 'overview'").all(accountId);
+    apply('account_digital_performance_weekly', 'id', wrows, r => String(aliasVal(r, 'weekEnding')).slice(0, 10), we => { const e = Date.parse(we + 'T00:00:00Z'); if (!Number.isFinite(e)) return null; const out = []; for (let i = 6; i >= 0; i--) out.push(iso(e - i * 864e5)); return out; });
+    if (stmts.length) db.batch(stmts, 120000);
+  } catch (e){ console.warn('[meta override] skipped:', e.message); }
+  return res;
+}
+function applyMetaOverrideAll(){
+  try { db.prepare("SELECT DISTINCT accountid FROM account_meta_daily").all().forEach(r => { const id = r.accountid || r.accountId; if (id) applyMetaOverride(id); }); } catch (e){ console.warn('[meta override] sweep skipped:', e.message); }
+}
+// Catch-up: once shortly after start and every 6 hours, so a deploy or a missed pull never leaves manual social numbers standing over connected ones.
+if (process.env.VERILUME_ROLE !== 'worker'){ try { setTimeout(applyMetaOverrideAll, 45000).unref(); setInterval(applyMetaOverrideAll, 6 * 3600 * 1000).unref(); } catch (e){} }
 function getDigitalMonthlyTotals(accountId){
   const rows = db.prepare('SELECT * FROM account_digital_performance WHERE accountId = ?').all(accountId);
   const settings = getLeadFormSettings(accountId);
@@ -28620,11 +28662,13 @@ function metaStoreRows(accountId, rows){
 async function metaStoreRowsY(accountId, rows){
   let n = 0;
   for (let i = 0; i < rows.length; i += 400){ n += metaStoreRows(accountId, rows.slice(i, i + 400)); await new Promise(r => setImmediate(r)); }
+  try { applyMetaOverride(accountId); } catch (e){}
   return n;
 }
 async function metaStoreExtrasY(accountId, rows){
   let n = 0;
   for (let i = 0; i < rows.length; i += 400){ n += metaStoreExtras(accountId, rows.slice(i, i + 400)); await new Promise(r => setImmediate(r)); }
+  try { applyMetaOverride(accountId); } catch (e){}
   return n;
 }
 
@@ -40138,7 +40182,7 @@ async function handleRequestInner(req, res) {
         dbReachable, dbMs, ...(dbError ? { dbError } : {}),
         queues: { claude: aiQueues.anthropic.snapshot(), openai: aiQueues.openai.snapshot(), xai: aiQueues.xai.snapshot(), gemini: aiQueues.gemini.snapshot(), voice: voiceQueue.snapshot() },
         dbHost: (() => { try { return process.env.DATABASE_URL ? new URL(process.env.DATABASE_URL).hostname : null; } catch (e){ return 'unparseable DATABASE_URL'; } })(),
-        buildStamp: '2026-12-31-bands-12', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
+        buildStamp: '2026-12-31-metaover-13', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
         interviewWeeklyCap: INTERVIEW_WEEKLY_CAP,
         xaiPrModel: (process.env.XAI_PR_MODEL || '').trim() || null,
         // 2026-09-27 — which vendor integrations this running instance has
@@ -40364,7 +40408,7 @@ async function handleRequestInner(req, res) {
           detail: 'Same demo-only gate — no live SEO/AEO/GEO or press-monitoring vendor is connected yet.'
         }
       ];
-      return sendJson(res, 200, { integrations, notBuilt, buildStamp: '2026-12-31-bands-12' });
+      return sendJson(res, 200, { integrations, notBuilt, buildStamp: '2026-12-31-metaover-13' });
     }
 
     // GET /api/ops/docs-search?q=... — 2026-09-12, per direct instruction
@@ -58994,7 +59038,8 @@ Submit the rewritten copy with the submit_copy tool.`;
         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
         ON CONFLICT(accountId, "weekEnding", grain, channel, publisher, tactic, region, "creativeOffer") DO UPDATE SET
           "sourceChannel" = excluded."sourceChannel", impressions = excluded.impressions, clicks = excluded.clicks, spend = excluded.spend, leads = excluded.leads, calls = excluded.calls,
-          "leadsByFormJson" = excluded."leadsByFormJson", "sourceSheet" = excluded."sourceSheet", "updatedAt" = excluded."updatedAt"`;
+          "leadsByFormJson" = excluded."leadsByFormJson", "sourceSheet" = excluded."sourceSheet", "updatedAt" = excluded."updatedAt",
+          agency_spend = NULL, agency_impressions = NULL, agency_clicks = NULL, connected_override = NULL`;
       const stmts = []; const fileMap = new Map();
       seen.forEach((c, k) => {
         stmts.push({ sql: upsertSql, params: [generateId('DGW'), accountId, c.we, c.grain, c.channel, c.sourceChannel, c.publisher, c.tactic, c.region, c.creativeOffer, c.impressions, c.clicks, c.spend, c.leads, c.calls, c.forms, c.sheet, now] });
@@ -59007,7 +59052,8 @@ Submit the rewritten copy with the submit_copy tool.`;
         return m; };
       const out = commitMonthlyUpload(accountId, 'digital_performance_weekly', body.fileName, stmts, fileMap, readBack, [{ key: 'spend', label: 'Spend (overview rows)', money: true }, { key: 'impressions', label: 'Impressions (overview rows)' }, { key: 'leads', label: 'Leads (overview rows)' }], invalid, now);
       if (out.error) return sendJson(res, 500, { error: out.error });
-      return sendJson(res, 200, { accountId, saved: seen.size, invalidSkipped: invalid, duplicatesSkipped: rowsIn.length - invalid - seen.size, updatedAt: now, receipt: body.fileName ? out.receipt : null });
+      const mo1 = applyMetaOverride(accountId);
+      return sendJson(res, 200, { accountId, metaOverride: mo1, saved: seen.size, invalidSkipped: invalid, duplicatesSkipped: rowsIn.length - invalid - seen.size, updatedAt: now, receipt: body.fileName ? out.receipt : null });
     }
     // GET /api/accounts/:id/digital-performance-weekly[?from=YYYY-MM-DD&to=YYYY-MM-DD] — weekly overview totals by channel (what a weekly report reads)
     if (req.method === 'GET' && parts.length === 4 && parts[0] === 'api' && parts[1] === 'accounts' && parts[3] === 'digital-performance-weekly'){
@@ -59097,7 +59143,8 @@ Submit the rewritten copy with the submit_copy tool.`;
         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
         ON CONFLICT(accountId, year, month, grain, channel, publisher, tactic, "keywordType", region, "creativeOffer") DO UPDATE SET
           "sourceChannel" = excluded."sourceChannel", impressions = excluded.impressions, clicks = excluded.clicks, spend = excluded.spend, leads = excluded.leads, calls = excluded.calls,
-          "leadsByFormJson" = excluded."leadsByFormJson", "sourceSheet" = excluded."sourceSheet", updatedAt = excluded.updatedAt`;
+          "leadsByFormJson" = excluded."leadsByFormJson", "sourceSheet" = excluded."sourceSheet", updatedAt = excluded.updatedAt,
+          agency_spend = NULL, agency_impressions = NULL, agency_clicks = NULL, connected_override = NULL`;
       let saved = 0;
       const fileMap = new Map(); const dk = c => [c.year, c.month, c.grain, c.channel, c.publisher, c.tactic, c.keywordType, c.region, c.creativeOffer].join('||');
       clean.forEach(c => {
@@ -59111,7 +59158,8 @@ Submit the rewritten copy with the submit_copy tool.`;
       const readBack = () => { const m = new Map(); const periods = new Set(clean.map(c => c.year + '-' + c.month)); periods.forEach(pk => { const [y, mo] = pk.split('-').map(Number); db.prepare('SELECT * FROM account_digital_performance WHERE accountId = ? AND year = ? AND month = ?').all(accountId, y, mo).forEach(r => { const ov = r.grain === 'overview'; m.set([r.year, r.month, r.grain, aliasVal(r, 'channel'), aliasVal(r, 'publisher') || '', aliasVal(r, 'tactic') || '', aliasVal(r, 'keywordType') || '', aliasVal(r, 'region') || '', aliasVal(r, 'creativeOffer') || ''].join('||'), { spend: ov ? (Number(r.spend) || 0) : 0, impressions: ov ? (Number(r.impressions) || 0) : 0, leads: ov ? (Number(r.leads) || 0) : 0 }); }); }); return m; };
       const out = commitMonthlyUpload(accountId, 'digital_performance', body.fileName, stmts, fileMap, readBack, [{ key: 'spend', label: 'Spend (overview rows)', money: true }, { key: 'impressions', label: 'Impressions (overview rows)' }, { key: 'leads', label: 'Leads (overview rows)' }], (rowsIn.length - clean.length) + (clean.length - saved), now);
       if (out.error) return sendJson(res, 500, { error: out.error });
-      return sendJson(res, 200, { accountId, saved, keptMonthly, duplicatesSkipped: clean.length - saved, invalidSkipped: rowsIn.length - clean.length - keptMonthly, updatedAt: now, receipt: body.fileName ? out.receipt : null });
+      const mo2 = applyMetaOverride(accountId);
+      return sendJson(res, 200, { accountId, metaOverride: mo2, saved, keptMonthly, duplicatesSkipped: clean.length - saved, invalidSkipped: rowsIn.length - clean.length - keptMonthly, updatedAt: now, receipt: body.fileName ? out.receipt : null });
     }
     // DELETE /api/accounts/:id/digital-performance?year=&month=[&grain=]
     if (req.method === 'DELETE' && parts.length === 4 && parts[0] === 'api' && parts[1] === 'accounts' && parts[3] === 'digital-performance'){
