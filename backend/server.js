@@ -2149,6 +2149,18 @@ createTableIfNeeded(`
   );
 `);
 const ACCOUNT_DM_CHANNELS = ['Direct Mail — Past Guests', 'Direct Mail — Prospects', 'Direct Mail — Inquiries'];
+// 2026-12-20 — one Direct Mail cost form for every audience: a data licence cost per
+// prospect name, one blended cost per piece, and one cost per size. POST fans the values out
+// into the two tables the budget calculations already read, so nothing downstream changes.
+createTableIfNeeded(`
+  CREATE TABLE IF NOT EXISTS account_dm_settings (
+    accountId TEXT NOT NULL PRIMARY KEY,
+    dataLicenseCostPerName REAL,
+    blendedCostPerPiece REAL,
+    updatedAt TEXT NOT NULL,
+    FOREIGN KEY (accountId) REFERENCES accounts(accountId)
+  );
+`);
 // 2026-09-28 — per direct instruction: "an updated cost per DM and Magazine
 // size selected during the creative process. We currently use a default
 // price for DM vs. asset level." account_dm_cost_per_piece above is one flat
@@ -12229,9 +12241,9 @@ function computeDmaRollup(rows, weightMode){
   let popTotal = 0; const popByDma = {}; const popTotalByCountry = {}; const volByCountry = {};
   if (codes.length){
     // population of each market = every unit in it, not just the client's
-    const popStmt = db.prepare('SELECT SUM(p.population) AS pop FROM zip_dma_master d JOIN zip_population_master p ON p.zip = d.zip WHERE d.dmaCode = ?');
-    codes.forEach(c => { const v = popStmt.get(c); popByDma[c] = v && v.pop != null ? Number(v.pop) : null; volByCountry[byDma[c].country] = (volByCountry[byDma[c].country] || 0) + byDma[c].volume; });
-    db.prepare('SELECT d.zip AS zip, p.population AS pop FROM zip_dma_master d JOIN zip_population_master p ON p.zip = d.zip').all().forEach(r => { const c = geoKeyCountry(r.zip); popTotalByCountry[c] = (popTotalByCountry[c] || 0) + (Number(r.pop) || 0); });
+    const gp = geoPopulationCache();
+    codes.forEach(c => { popByDma[c] = gp.byDma[c] != null ? gp.byDma[c] : null; volByCountry[byDma[c].country] = (volByCountry[byDma[c].country] || 0) + byDma[c].volume; });
+    Object.assign(popTotalByCountry, gp.totalByCountry);
     popTotal = Object.values(popTotalByCountry).reduce((a, b) => a + b, 0);
   }
   const mappedVolume = totalVolume - unmappedVolume;
@@ -13057,8 +13069,38 @@ function computeStoreProspectFit(stores, radii, account){
 // an "age index" and an "income index" measure different things and
 // shouldn't be blended into a single number that means neither). Honestly
 // empty when zip_demographic_master has nothing loaded for that attribute.
+// 2026-12-20: population by market and demographic attribute list are reference data that change only on a master upload;
+// reading them per market on every page load was the main cause of slow Media Science pages. Cached for 10 minutes.
+let _gbCache = new Map();
+function gbInvalidate(){ _gbCache = new Map(); }
+function guestBookingsCached(accountId){
+  const hit = _gbCache.get(accountId);
+  if (hit && Date.now() - hit.at < 20000) return hit.rows.slice();
+  const rows = db.prepare('SELECT * FROM account_guest_bookings WHERE accountId = ?').all(accountId);
+  if (_gbCache.size > 20) _gbCache = new Map();
+  _gbCache.set(accountId, { at: Date.now(), rows });
+  return rows.slice();
+}
+let _geoPopCache = null;
+function geoPopulationCache(){
+  if (_geoPopCache && Date.now() - _geoPopCache.at < 600000) return _geoPopCache;
+  const byDma = {}, totalByCountry = {};
+  db.prepare('SELECT d.dmaCode AS dma, d.zip AS zip, p.population AS pop FROM zip_dma_master d JOIN zip_population_master p ON p.zip = d.zip').all().forEach(r => {
+    const pop = Number(r.pop) || 0; const dm = r.dma != null ? r.dma : r.dmacode;
+    byDma[dm] = (byDma[dm] || 0) + pop; const c = geoKeyCountry(r.zip); totalByCountry[c] = (totalByCountry[c] || 0) + pop;
+  });
+  _geoPopCache = { at: Date.now(), byDma, totalByCountry };
+  return _geoPopCache;
+}
+let _demoAttrCache = null;
+function demographicAttributesCached(){
+  if (_demoAttrCache && Date.now() - _demoAttrCache.at < 600000) return _demoAttrCache.rows;
+  const rows = db.prepare('SELECT DISTINCT attribute FROM zip_demographic_master').all();
+  _demoAttrCache = { at: Date.now(), rows };
+  return rows;
+}
 function computeDemographicIndex(zips){
-  const attrRows = db.prepare('SELECT DISTINCT attribute FROM zip_demographic_master').all();
+  const attrRows = demographicAttributesCached();
   if (!attrRows.length) return { attributes: [], byZip: {}, flag: 'no_demographic_data' };
   const byZip = {};
   zips.forEach(z => { byZip[z] = {}; });
@@ -19138,7 +19180,7 @@ function storyTxnRows(accountId){
     .filter(r => r.year && r.month && (r.revenue > 0 || r.transactions > 0));
   if (rows.length) return { rows, source: 'account_transactions_monthly' };
   let guest = [];
-  try { guest = db.prepare('SELECT * FROM account_guest_bookings WHERE accountId = ?').all(accountId); } catch (e){ guest = []; }
+  try { guest = guestBookingsCached(accountId); } catch (e){ guest = []; }
   if (!guest.length) return { rows: [], source: null };
   const settings = getTransactionSettings(accountId);
   const agg = {};
@@ -20214,7 +20256,7 @@ function dmLoadSources(accountId, opts){
   const guestByDate = {}, guestUndated = {}, monthlyTxn = {};
   if (txn.source === 'account_guest_bookings'){
     const settings = getTransactionSettings(accountId);
-    db.prepare('SELECT * FROM account_guest_bookings WHERE accountId = ?').all(accountId).forEach(r => {
+    guestBookingsCached(accountId).forEach(r => {
       if (!rowCounts(r, settings)) return;
       const code = aliasVal(r, 'bookingCode'); const rev = Number(aliasVal(r, 'grossRevenue')) || 0;
       const bd = dmParse(aliasVal(r, 'bookingDate'));
@@ -20760,7 +20802,7 @@ function dqSavedEdges(accountId, field){
 function dqLoadTransactions(accountId){
   const settings = getTransactionSettings(accountId);
   let rows = [];
-  try { rows = db.prepare('SELECT * FROM account_guest_bookings WHERE accountId = ?').all(accountId); } catch (e){ rows = []; }
+  try { rows = guestBookingsCached(accountId); } catch (e){ rows = []; }
   const byCode = new Map(); let excluded = 0; const todayIso = new Date().toISOString().slice(0, 10);
   rows.forEach(r0 => {
     if (!rowCounts(r0, settings)){ excluded++; return; }
@@ -22752,7 +22794,7 @@ function buildStoryPriceVolume(accountId, opts){
     const pgFilter = opts.productGroup ? String(opts.productGroup).trim() : null;
     const cfFilter = opts.creativeFocus ? String(opts.creativeFocus).trim() : null;
     const seen = {};
-    db.prepare('SELECT * FROM account_guest_bookings WHERE accountId = ?').all(accountId).forEach(r => {
+    guestBookingsCached(accountId).forEach(r => {
       if (!rowCounts(r, settings)) return;
       const pg = String(aliasVal(r, 'productGroup') || '').trim(), cf = String(aliasVal(r, 'creativeFocus') || '').trim() || 'Unassigned';
       if (pg){ productGroups.add(pg); if (cf !== 'Unassigned') (focusByGroup[pg] = focusByGroup[pg] || new Set()).add(cf); }
@@ -23083,8 +23125,8 @@ function applyLoopStageRules(accountId, opts){
 const REFRESH_DATASETS = [
   { key: 'digitalPerformance', label: 'Digital performance', table: 'account_digital_performance', cadence: 7, step: 'digitalPerformance' },
   { key: 'websiteEngagement', label: 'Website engagement by channel group', table: 'account_website_engagement', cadence: 7, step: 'websiteEngagement' },
-  { key: 'ga4Sources', label: 'GA4 sources and key events', table: 'account_ga4_sources', cadence: 7, step: 'ga4Sources' },
-  { key: 'ga4Search', label: 'GA4 Google Ads search', table: 'account_ga4_search', cadence: 7, step: 'ga4Search' },
+  { key: 'ga4Sources', label: 'GA4 sources and key events', table: 'account_ga4_sources', cadence: 7, step: 'connectGa4' },
+  { key: 'ga4Search', label: 'GA4 Google Ads search', table: 'account_ga4_search', cadence: 7, step: 'connectGa4' },
   { key: 'leadCounts', label: 'Leads by type, by month', table: 'account_lead_counts', cadence: 7, step: 'leadCounts' },
   { key: 'callCounts', label: 'Call center calls (RingCentral)', table: 'account_call_counts', where: 'account_id = ?', cadence: 31, step: 'callCounts' },
   { key: 'websiteUsers', label: 'Website users by month', table: 'account_website_users_monthly', cadence: 7, step: 'websiteUsers' },
@@ -23093,12 +23135,11 @@ const REFRESH_DATASETS = [
   { key: 'bookings', label: 'Guest bookings', table: 'account_guest_bookings', cadence: 7, step: 'bulkUpload' },
   { key: 'planLines', label: 'Plan lines (Marketing Calendar)', table: 'channel_planning_details', cadence: 7, step: 'planLines', byCampaign: true },
   { key: 'marketingBudget', label: 'Marketing budget upload', table: 'marketing_budget_uploads', cadence: 90, step: 'marketingBudgetUpload' },
-  { key: 'annualPlan', label: 'Annual plan: baseline and targets', table: 'account_annual_plan', cadence: 90, step: 'mediaplan' },
-  { key: 'yearResults', label: 'Prior-year results', table: 'account_year_results', cadence: 90, step: 'yearResults' },
+  { key: 'annualPlan', label: 'Annual plan: baseline and targets', table: 'account_annual_plan', cadence: 90, step: 'annualPlan' },
   { key: 'demandFulfillment', label: 'Demand fulfillment assumptions', table: 'account_demand_fulfillment', cadence: 90, step: 'demandFulfillment' },
   { key: 'marketableSizes', label: 'Marketable audience sizes', table: 'account_marketable_sizes', cadence: 90, step: 'marketableSizes' },
   { key: 'dmCost', label: 'Direct mail cost per piece', table: 'account_dm_cost_per_piece', cadence: 90, step: 'dmCost' },
-  { key: 'magazineCost', label: 'Rate card minimums and magazine rates', table: 'account_magazine_cost', cadence: 90, step: 'magazineCost' }
+  { key: 'magazineCost', label: 'Rate card minimums', table: 'account_rate_card_minimums', cadence: 90, step: 'magazineCost' }
 ];
 function buildRefreshStatus(accountId){
   const now = Date.now(); const out = { asOf: new Date(now).toISOString(), weeklyCadence: true, datasets: [], summary: { current: 0, due: 0, overdue: 0, empty: 0 }, loop: null };
@@ -25349,8 +25390,6 @@ function buildTrainTheBrain(accountId){
       { label: 'Transactions or booking file', done: txnDone, gain: 'Lets the forecast learn from what actually sold.', step: 'bulkUpload' },
       { label: 'Website users by month', done: rowsOf('account_website_users_monthly') > 0, rows: rowsOf('account_website_users_monthly'), gain: 'Sets the reach and cost per website user the forecast starts from.', step: 'websiteUsers' },
       { label: 'Website engagement by channel group', done: rowsOf('account_website_engagement') > 0, rows: rowsOf('account_website_engagement'), gain: 'Shows which channels bring visitors who stay.', step: 'websiteEngagement' },
-      { label: 'GA4 sources and key events', done: ga4Weekly(accountId, 'sources').rows.length > 0, rows: ga4Weekly(accountId, 'sources').rows.length, connected: ga4Weekly(accountId, 'sources').source === 'connected', gain: 'Shows which sources bring visits that take action, beyond brand search and remarketing.', step: 'ga4Sources' },
-      { label: 'GA4 Google Ads search', done: ga4Weekly(accountId, 'search').rows.length > 0, rows: ga4Weekly(accountId, 'search').rows.length, connected: ga4Weekly(accountId, 'search').source === 'connected', gain: 'Splits brand from non-brand search and ranks keywords by key events.', step: 'ga4Search' },
       { label: 'Leads by type, by month', done: rowsOf('account_lead_counts') > 0, rows: rowsOf('account_lead_counts'), gain: 'Follows leads through to bookings.', step: 'leadCounts' },
       { label: 'Call center calls by month and location', done: cnt('SELECT COUNT(*) AS n FROM account_call_counts WHERE account_id = ?', accountId) > 0, rows: cnt('SELECT COUNT(*) AS n FROM account_call_counts WHERE account_id = ?', accountId), gain: 'Counts Inbound Consumer Reservation calls as their own direct sales line in the plan and forecast.', step: 'callCounts' },
       { label: 'Digital performance', done: rowsOf('account_digital_performance') > 0, rows: rowsOf('account_digital_performance'), gain: 'Spend, impressions and clicks by channel, publisher and tactic.', step: 'digitalPerformance' },
@@ -25361,15 +25400,13 @@ function buildTrainTheBrain(accountId){
     { key: 'plan', title: 'Plan', minutes: 4, gain: 'The lists and history every campaign starts from, plus the targets and costs the forecast needs to test a plan.', items: [
       { label: 'Product Groups and Creative Focus Groups', done: (() => { try { const ok = k => { const r = db.prepare('SELECT valuesJson FROM account_taxonomies WHERE accountId = ? AND taxonomyKey = ?').get(accountId, k); try { return !!(r && JSON.parse(r.valuesJson).length); } catch (e){ return false; } }; return ok('productGroup') && ok('creativeMarket'); } catch (e){ return false; } })(), gain: 'The lists every campaign, calendar entry and report rolls up to.', step: 'taxonomy' },
       { label: 'Marketing Calendar Bulk Upload', done: (() => { try { return Number(db.prepare('SELECT COUNT(*) AS n FROM channel_planning_details WHERE campaignId IN (SELECT id FROM campaigns WHERE accountId = ?)').get(accountId).n) > 0; } catch (e){ return false; } })(), gain: 'Past campaigns and plan lines in bulk, so the calendar and Analysis start with history.', step: 'calendarUpload' },
-      { label: 'Annual plan: baseline and targets', done: rowsOf('account_annual_plan') > 0, rows: rowsOf('account_annual_plan'), gain: 'What the year is calibrated on and what you aim for.', step: 'mediaplan' },
-      { label: 'Prior-year results', done: rowsOf('account_year_results') > 0, rows: rowsOf('account_year_results'), gain: 'Last year\'s spend and results the plan is compared with.', step: 'yearResults' },
+      { label: 'Annual plan: baseline and targets', done: rowsOf('account_annual_plan') > 0, rows: rowsOf('account_annual_plan'), gain: 'What the year is calibrated on and what you aim for.', step: 'annualPlan' },
       { label: 'Active channels', done: (() => { try { const a = db.prepare('SELECT activeChannels FROM accounts WHERE accountId = ?').get(accountId); return !!(a && a.activeChannels && String(a.activeChannels).trim()); } catch (e) { return false; } })(), gain: 'Switch on the channels, and the ad products inside them, that you actually buy. Only those are offered on Campaign Creation and recommended on the Media Plan.', step: 'activeChannels' },
-      { label: 'Non-working media', done: (() => { try { return db.prepare('SELECT nonWorkingMediaJson FROM media_plans WHERE accountId = ?').all(accountId).some(r => { try { const j = JSON.parse(r.nonWorkingMediaJson || '[]'); return Array.isArray(j) && j.length > 0; } catch (e) { return false; } }); } catch (e) { return false; } })(), gain: 'Agency, analytics, production and licence spend, kept apart from channel media.', step: 'nonWorkingMedia' },
       { label: 'Agencies and vendors', done: (() => { try { const a = db.prepare('SELECT partners FROM accounts WHERE accountId = ?').get(accountId); const j = a && a.partners ? JSON.parse(a.partners) : []; return Array.isArray(j) && j.length > 0; } catch (e) { return false; } })(), gain: 'The agencies, printers, publishers and other vendors you work with, each tied to the channels it runs. They fill the Partner choice on placements and creative.', step: 'partnersVendors' },
-      { label: 'Demand fulfillment assumptions', done: rowsOf('account_demand_fulfillment') > 0, rows: rowsOf('account_demand_fulfillment'), gain: 'How demand grows with website traffic.', step: 'demandFulfillment' },
+      { label: 'Demand fulfillment assumptions', done: rowsOf('account_demand_fulfillment') > 0, rows: rowsOf('account_demand_fulfillment'), gain: 'How ID resolution direct mail, ID resolution email, retargeting and brand search grow with US engaged sessions.', step: 'demandFulfillment' },
       { label: 'Marketable audience sizes', done: rowsOf('account_marketable_sizes') > 0, rows: rowsOf('account_marketable_sizes'), gain: 'Direct mail and email list counts by audience.', step: 'marketableSizes' },
-      { label: 'Direct mail cost per piece', done: rowsOf('account_dm_cost_per_piece') + rowsOf('account_dm_format_cost') > 0, rows: rowsOf('account_dm_cost_per_piece') + rowsOf('account_dm_format_cost'), gain: 'Turns audience size into a direct mail budget.', step: 'dmCost' },
-      { label: 'Rate card minimums and magazine rates', done: rowsOf('account_magazine_cost') > 0, rows: rowsOf('account_magazine_cost'), gain: 'Your negotiated print rates by title and format.', step: 'magazineCost' },
+      { label: 'Direct mail cost', done: rowsOf('account_dm_cost_per_piece') + rowsOf('account_dm_format_cost') > 0, rows: rowsOf('account_dm_cost_per_piece') + rowsOf('account_dm_format_cost'), gain: 'One blended cost per piece, one cost per size, and a data licence cost for prospect names.', step: 'dmCost' },
+      { label: 'Rate card minimums', done: rateCardMinimumsFor(accountId).rows.length > 0, rows: rateCardMinimumsFor(accountId).rows.length, gain: 'The smallest buy for magazines and for newspapers. Rates per title load from your campaigns as they are added.', step: 'magazineCost' },
       { label: 'Marketing Loop stage rules', done: (() => { try { return db.prepare("SELECT COUNT(*) AS n FROM channel_planning_details WHERE campaignId IN (SELECT id FROM campaigns WHERE accountId = ?) AND detailsJson LIKE '%\"stageSource\":\"rule\"%'").get(accountId).n > 0; } catch (e) { return false; } })(), gain: 'Sets each plan line\'s loop stage from its channel and audience.', step: 'loopRules' } ] },
     { key: 'team', title: 'Team', minutes: 2, gain: 'Everyone works from the same picture and can comment in the Brain Dump.', items: [
       { label: 'Team and org chart', done: team >= 2, gain: team ? `${team} on the chart.` : 'Add the people who use this account.', step: 'team' } ] }
@@ -39141,6 +39178,7 @@ function handleRequest(req, res){
   return queueAccountStore.run({ accountId }, () => handleRequestInner(req, res));
 }
 async function handleRequestInner(req, res) {
+  if (req.method !== 'GET' && req.method !== 'OPTIONS' && req.method !== 'HEAD'){ gbInvalidate(); try { res.on('finish', gbInvalidate); } catch (e){} }
   if (!pdWorkerTimer && VL_ROLE !== 'api'){ try { startGa4Worker(); startGa4DailySchedule(); } catch (eW){ vlLastErr = String(eW && eW.message || eW); } }
   applyApiSecurityHeaders(req, res);
   if (req.method === 'OPTIONS'){
@@ -39165,6 +39203,21 @@ async function handleRequestInner(req, res) {
     // prompt blocks once the response has been sent successfully (see
     // aiBrainContextInvalidationForRequest's own comment for the exact
     // route list and why it runs on 'finish' rather than before the write).
+    // 2026-12-20 — dashboards and reports were recomputed on every view. Read-only account GETs now reuse the last answer for the same
+    // person and address for up to two minutes; any change under the account (sotInvalidate) clears them straight away.
+    if (req.method === 'GET' && parts[0] === 'api' && parts[1] === 'accounts' && parts[2] && parts[3] && !/(status|progress|job|pull|runs?|receipt|export|download|stream|events|session|login|logout|notification|voice|ask|chat|health|poll|queue)/i.test(url.pathname)){
+      const rcKey = decodeURIComponent(parts[2]) + '|resp|' + require('crypto').createHash('sha1').update(String(req.headers.authorization || '') + '|' + String(req.headers.cookie || '') + '|' + String(req.headers['x-verilume-session'] || '')).digest('hex').slice(0, 16) + '|' + url.pathname + url.search;
+      const rcHit = sotCache.get(rcKey);
+      if (rcHit && Date.now() - rcHit.t < 120000 && rcHit.v && typeof rcHit.v.body === 'string'){
+        res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store, must-revalidate', 'X-Content-Type-Options': 'nosniff', 'X-Verilume-Cache': 'hit' });
+        return res.end(rcHit.v.body);
+      }
+      const rcEnd = res.end.bind(res);
+      res.end = function(chunk, ...rest){
+        try { if (res.statusCode === 200 && typeof chunk === 'string' && chunk.length > 0 && chunk.length < 3000000 && /json/i.test(String(res.getHeader('Content-Type') || ''))){ sotCache.set(rcKey, { t: Date.now(), v: { body: chunk } }); if (sotCache.size > 600){ Array.from(sotCache.entries()).sort((a, b) => a[1].t - b[1].t).slice(0, 200).forEach(e => sotCache.delete(e[0])); } } } catch (e){}
+        return rcEnd(chunk, ...rest);
+      };
+    }
     const aiBrainInvalidate = aiBrainContextInvalidationForRequest(req.method, parts);
     if (aiBrainInvalidate){
       res.once('finish', () => {
@@ -40182,7 +40235,7 @@ async function handleRequestInner(req, res) {
         dbReachable, dbMs, ...(dbError ? { dbError } : {}),
         queues: { claude: aiQueues.anthropic.snapshot(), openai: aiQueues.openai.snapshot(), xai: aiQueues.xai.snapshot(), gemini: aiQueues.gemini.snapshot(), voice: voiceQueue.snapshot() },
         dbHost: (() => { try { return process.env.DATABASE_URL ? new URL(process.env.DATABASE_URL).hostname : null; } catch (e){ return 'unparseable DATABASE_URL'; } })(),
-        buildStamp: '2026-12-31-metaover-13', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
+        buildStamp: '2026-12-31-speed-16', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
         interviewWeeklyCap: INTERVIEW_WEEKLY_CAP,
         xaiPrModel: (process.env.XAI_PR_MODEL || '').trim() || null,
         // 2026-09-27 — which vendor integrations this running instance has
@@ -40408,7 +40461,7 @@ async function handleRequestInner(req, res) {
           detail: 'Same demo-only gate — no live SEO/AEO/GEO or press-monitoring vendor is connected yet.'
         }
       ];
-      return sendJson(res, 200, { integrations, notBuilt, buildStamp: '2026-12-31-metaover-13' });
+      return sendJson(res, 200, { integrations, notBuilt, buildStamp: '2026-12-31-speed-16' });
     }
 
     // GET /api/ops/docs-search?q=... — 2026-09-12, per direct instruction
@@ -58673,6 +58726,46 @@ Submit the rewritten copy with the submit_copy tool.`;
       return sendJson(res, 200, { accountId, saved: rowsIn.length, updatedAt: now, receipt: msOut.receipt });
     }
 
+    // GET/POST /api/accounts/:id/dm-cost-settings — one Direct Mail cost form (2026-12-20).
+    if ((req.method === 'GET' || req.method === 'POST') && parts.length === 4 && parts[0] === 'api' && parts[1] === 'accounts' && parts[3] === 'dm-cost-settings'){
+      const accountId = decodeURIComponent(parts[2]);
+      if (!requireAccount(req, res, accountId)) return;
+      const num = v => { if (v === null || v === undefined || v === '') return null; const n = Number(v); return Number.isFinite(n) && n >= 0 ? n : NaN; };
+      if (req.method === 'POST'){
+        const body = await readBody(req);
+        const lic = num(body.dataLicenseCostPerName), blend = num(body.blendedCostPerPiece);
+        if (Number.isNaN(lic) || Number.isNaN(blend)) return sendJson(res, 400, { error: 'Costs must be non-negative numbers or blank.' });
+        const validFormats = new Set(GLOBAL_DIRECT_MAIL_SPECS.map(s => s.formatName));
+        const fmts = Array.isArray(body.formats) ? body.formats : [];
+        const now = new Date().toISOString(); const stmts = [];
+        stmts.push({ sql: 'DELETE FROM account_dm_settings WHERE accountId = ?', params: [accountId] });
+        stmts.push({ sql: 'INSERT INTO account_dm_settings (accountId, dataLicenseCostPerName, blendedCostPerPiece, updatedAt) VALUES (?,?,?,?)', params: [accountId, lic, blend, now] });
+        ACCOUNT_DM_CHANNELS.forEach(channel => {
+          const v = blend == null ? null : (/Prospects/.test(channel) ? blend + (lic || 0) : blend);
+          stmts.push({ sql: 'DELETE FROM account_dm_cost_per_piece WHERE accountId = ? AND channel = ?', params: [accountId, channel] });
+          if (v != null) stmts.push({ sql: 'INSERT INTO account_dm_cost_per_piece (accountId, channel, "costPerPiece", updatedAt) VALUES (?,?,?,?)', params: [accountId, channel, Math.round(v * 10000) / 10000, now] });
+        });
+        for (const f of fmts){
+          const formatName = String(f.formatName || '').trim(); const c = num(f.costPerPiece);
+          if (!validFormats.has(formatName)) return sendJson(res, 400, { error: 'unknown formatName: ' + f.formatName });
+          if (Number.isNaN(c)) return sendJson(res, 400, { error: 'Costs must be non-negative numbers or blank.' });
+          ACCOUNT_DM_CHANNELS.forEach(channel => {
+            stmts.push({ sql: 'DELETE FROM account_dm_format_cost WHERE accountId = ? AND channel = ? AND "formatName" = ?', params: [accountId, channel, formatName] });
+            if (c != null) stmts.push({ sql: 'INSERT INTO account_dm_format_cost (accountId, channel, "formatName", "costPerPiece", updatedAt) VALUES (?,?,?,?,?)', params: [accountId, channel, formatName, Math.round((c + (/Prospects/.test(channel) ? (lic || 0) : 0)) * 10000) / 10000, now] });
+          });
+        }
+        try { db.batch(stmts, 120000); } catch (e){ console.error('[dm-cost-settings] failed:', e.message); return sendJson(res, 500, { error: 'Not saved: ' + e.message + '. Your existing costs are unchanged.' }); }
+        return sendJson(res, 200, { accountId, updatedAt: now });
+      }
+      const s = db.prepare('SELECT * FROM account_dm_settings WHERE accountId = ?').get(accountId) || {};
+      const pick = k => (s[k] !== undefined ? s[k] : s[k.toLowerCase()]);
+      let blended = pick('blendedCostPerPiece'); let blendedIsDefault = false;
+      const savedFmt = {}; db.prepare('SELECT channel, "formatName", "costPerPiece" FROM account_dm_format_cost WHERE accountId = ?').all(accountId).forEach(r => { if (r.costPerPiece != null && !/Prospects/.test(r.channel)) savedFmt[r.formatName] = r.costPerPiece; });
+      const formats = GLOBAL_DIRECT_MAIL_SPECS.map(sp => { const sv = savedFmt[sp.formatName]; const def = DM_FORMAT_COST_DEFAULTS[sp.formatName]; return { formatName: sp.formatName, costPerPiece: sv != null ? sv : (def ? def.costPerPiece : null), isDefault: sv == null && !!def }; });
+      if (blended == null){ try { const r = db.prepare('SELECT "costPerPiece" FROM account_dm_cost_per_piece WHERE accountId = ? AND channel = ?').get(accountId, ACCOUNT_DM_CHANNELS[0]); if (r && r.costPerPiece != null) blended = r.costPerPiece; } catch (e){} }
+      return sendJson(res, 200, { accountId, dataLicenseCostPerName: pick('dataLicenseCostPerName') == null ? null : pick('dataLicenseCostPerName'), blendedCostPerPiece: blended == null ? null : blended, blendedIsDefault, formats });
+    }
+
     // GET /api/accounts/:id/dm-cost-per-piece — first-party Direct Mail
     // cost-per-piece per real DM channel. 2026-09-28, per direct
     // instruction — same manual-bridge purpose and pattern as
@@ -59908,7 +60001,7 @@ Submit the rewritten copy with the submit_copy tool.`;
       const year = yearParam ? parseInt(yearParam, 10) : null;
       let rows = Number.isFinite(year)
         ? db.prepare('SELECT * FROM account_guest_bookings WHERE accountId = ? AND year = ?').all(accountId, year)
-        : db.prepare('SELECT * FROM account_guest_bookings WHERE accountId = ?').all(accountId);
+        : guestBookingsCached(accountId);
       const bucket = (keyFn) => { const m = {}; rows.forEach(r => { const k = keyFn(r) == null || keyFn(r) === '' ? '(blank)' : String(keyFn(r)); const b = m[k] = m[k] || { key: k, guests: 0, codes: new Set(), gross: 0 }; b.guests++; b.codes.add(r.bookingCode); b.gross += Number(r.grossRevenue) || 0; }); return Object.values(m).map(b => ({ key: b.key, guests: b.guests, bookings: b.codes.size, grossRevenue: b.gross })).sort((a, b) => b.bookings - a.bookings); };
       const txnSettings = getTransactionSettings(accountId);
       const allRows = rows;
