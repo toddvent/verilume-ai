@@ -20638,7 +20638,7 @@ function maintenanceTick(){
 if (process.env.VERILUME_ROLE !== 'api'){ try { setInterval(maintenanceTick, 5 * 60 * 1000).unref(); } catch (e){} }
 function dataFreshnessFor(){
   let last = null; try { last = db.prepare('SELECT ranat FROM report_cache_runs ORDER BY ranat DESC LIMIT 1').get(); } catch (e){}
-  return { lastRunAt: last ? (last.ranat || last.ranAt) : null, window: '3 AM ET daily' };
+  return { lastRunAt: last ? (last.ranat || last.ranAt) : null, window: '3 AM ET daily', lastPurge: global.__lastPurge || null };
 }
 // Called after any change to an account's data (see the request hook) so no surface keeps an old answer.
 function sotInvalidate(accountId){
@@ -39303,7 +39303,11 @@ async function handleRequestInner(req, res) {
     // so a new upload or confirmed budget shows up on the dashboards, Need something we don't show, Ask and voice together.
     if (req.method !== 'GET' && parts[0] === 'api' && parts[1] === 'accounts' && parts[2]){
       const sotAcct = decodeURIComponent(parts[2]);
-      res.once('finish', () => { if (res.statusCode < 400){ try { sotInvalidate(sotAcct); } catch (e){ console.warn('[sot] invalidate failed', e.message); } } });
+      // Housekeeping writes that happen on page load (activity records, pins, notifications, warm-ups, chat) change no report data,
+      // so they no longer clear the stored reports. The last path that did clear them is reported by data-freshness for diagnosis.
+      if (!/(activity|audit|notification|pin|telemetry|track|heartbeat|presence|warm|voice|\bask\b|chat|session|log|seen|dismiss|feedback)/i.test(url.pathname)){
+        res.once('finish', () => { if (res.statusCode < 400){ try { global.__lastPurge = { path: req.method + ' ' + url.pathname, at: new Date().toISOString() }; sotInvalidate(sotAcct); } catch (e){ console.warn('[sot] invalidate failed', e.message); } } });
+      }
     }
     // Automatic activity record: every successful change a signed-in client member makes is stored against their member id with a date and time.
     if (req.method !== 'GET' && req.method !== 'HEAD' && req.method !== 'OPTIONS' && parts[0] === 'api' && parts[1] === 'accounts' && parts[2] && parts[3] !== 'member-activity'){
@@ -40308,7 +40312,7 @@ async function handleRequestInner(req, res) {
         dbReachable, dbMs, ...(dbError ? { dbError } : {}),
         queues: { claude: aiQueues.anthropic.snapshot(), openai: aiQueues.openai.snapshot(), xai: aiQueues.xai.snapshot(), gemini: aiQueues.gemini.snapshot(), voice: voiceQueue.snapshot() },
         dbHost: (() => { try { return process.env.DATABASE_URL ? new URL(process.env.DATABASE_URL).hostname : null; } catch (e){ return 'unparseable DATABASE_URL'; } })(),
-        buildStamp: '2026-12-31-cache-18', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
+        buildStamp: '2026-12-31-cache-19', docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
         interviewWeeklyCap: INTERVIEW_WEEKLY_CAP,
         xaiPrModel: (process.env.XAI_PR_MODEL || '').trim() || null,
         // 2026-09-27 — which vendor integrations this running instance has
@@ -40534,7 +40538,7 @@ async function handleRequestInner(req, res) {
           detail: 'Same demo-only gate — no live SEO/AEO/GEO or press-monitoring vendor is connected yet.'
         }
       ];
-      return sendJson(res, 200, { integrations, notBuilt, buildStamp: '2026-12-31-cache-18' });
+      return sendJson(res, 200, { integrations, notBuilt, buildStamp: '2026-12-31-cache-19' });
     }
 
     // GET /api/ops/docs-search?q=... — 2026-09-12, per direct instruction
