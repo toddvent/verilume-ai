@@ -19649,14 +19649,15 @@ async function vizReadout(accountId, b){
   } catch (e){}
   if (!f && (!cardText || !/\d/.test(cardText) || /^(loading|reading)/i.test(cardText))) return { text: '', stats: [], ai: false };  // nothing real to read yet (card still loading): say nothing rather than talk about other numbers
   stats.splice(2); if (f && f.top && f.top.share != null && f.additive) stats.push({ label: 'Largest share', value: f.top.label + ' ' + (Math.round(f.top.share * 10) / 10) + '%', tone: '' });
-  let text = f ? plain : '', ai = false;
+  let text = f ? plain : '', ai = false, why = '';
   try {
     const rows = f ? (b.data.labels || []).slice(0, 14).map((l, i) => `${l}: ${vizFmtNum(Number(b.data.series[0].values[i]) || 0, f.kind)}`).join('; ') : cardText;
     const prompt = `You are a marketing analyst writing a short readout under a chart for a busy marketing leader.\nChart: ${String(b.title || '').slice(0, 120)}${b.period ? ' (' + String(b.period).slice(0, 60) + ')' : ''}.\nThe numbers shown on the report at its default time frame (use only these, do not invent any): ${rows}.\n${ctx ? 'Other headline numbers for this account that you may tie in only if they genuinely help explain the story:\n' + ctx : ''}\nWrite 2 to 4 plain sentences: lead with the one thing that matters, say what it means for the plan or budget, and end with what to look at next. No headings, no bullets, no hype. Never state a number that is not given above.`;
     const r = await callClaudeForJSON({ model: ANTHROPIC_STANDARD_MODEL, maxTokens: 420, timeoutMs: 20000, content: prompt, toolName: 'write_readout', toolDescription: 'Write the analyst readout.', schema: { type: 'object', properties: { text: { type: 'string' } }, required: ['text'] } });
+    if (!(r && r.text && String(r.text).length > 30)) why = 'the AI answered with too little text';
     if (r && r.text && String(r.text).length > 30){ let t = String(r.text); if (t.length > 900){ t = t.slice(0, 900); const e = Math.max(t.lastIndexOf('. '), t.lastIndexOf('.')); if (e > 200) t = t.slice(0, e + 1); } text = t; ai = true; }
-  } catch (e){ console.warn('[visualize/readout] AI unavailable, plain readout used:', e && e.message); }
-  return { text, stats, ai };
+  } catch (e){ why = String(e && e.message || e).slice(0, 160); console.warn('[visualize/readout] AI unavailable, plain readout used:', e && e.message); }
+  return { text, stats, ai, why: ai ? '' : why };
 }
 
 // ---- 2026-11-17: tables flag results outside the account's own norm; driver facts split a cost change into its causes ----
@@ -20854,7 +20855,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-window-47';
+const BUILD_STAMP = '2026-12-31-window-48';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
