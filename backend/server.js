@@ -20933,7 +20933,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-window-56';
+const BUILD_STAMP = '2026-12-31-window-57';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -24595,7 +24595,7 @@ function planGoalSolve(accountId, spec){
     const warn = []; if (!s.reached) warn.push(s.capped ? 'The goal needs more than 60 times the starting budget under these funnel rates, so this is the closest the planner will go: ' + Math.round(hit).toLocaleString('en-US') + '.' : 'The planner landed within ' + (Math.round(Math.abs(hit / goalVal - 1) * 1000) / 10) + '% of the goal.');
     if (!okLimits(m)) warn.push('This budget does not stay inside your limit' + [limits.costPerLead != null && m.costPerLead != null && m.costPerLead > limits.costPerLead ? ' on cost per lead (' + m.costPerLead + ' vs ' + limits.costPerLead + ')' : '', limits.cac != null && m.cac != null && m.cac > limits.cac ? ' on CAC (' + m.cac + ' vs ' + limits.cac + ')' : '', limits.roas != null && m.roas != null && m.roas < limits.roas ? ' on ROAS (' + m.roas + 'x vs ' + limits.roas + 'x)' : ''].filter(Boolean).join(',') + '. Raising the goal\'s time, or loosening the limit, is what it would take.');
     return { kind: p.kind, name: p.name, band: bandName, blurb: p.kind === 'hold' ? 'Funnel at its low (25th percentile) rate: the cautious path to the goal.' : p.kind === 'expected' ? 'Funnel at what this account has typically done.' : 'Funnel at its high (75th percentile) rate: needs less budget, but only if everything lands.',
-      reached: !!s.reached, goalValue: hit != null ? Math.round(hit) : null, metrics: m, channels: s.r.channels, monthly: mon, sensitivities: sens, warnings: warn, confidence: s.r.confidence || null, minimums: s.r.minimums || null };
+      reached: !!s.reached, goalValue: hit != null ? Math.round(hit) : null, metrics: m, channels: s.r.channels, monthly: mon, sensitivities: sens, warnings: warn, confidence: s.r.confidence || null, minimums: s.r.minimums || null, _r: s.r };
   });
   const baseM = (() => {
     const sum = (o) => { let n = 0, any = false; winKeys.forEach(k => { if (o[k] != null){ n += o[k]; any = true; } }); return any ? n : null; };
@@ -24613,11 +24613,41 @@ function planGoalSolve(accountId, spec){
   return { spec: { goal: { type: goalType, label: PLAN_GOAL_TYPES[goalType].label, value: goalVal }, kpi, kpiLabel: kpiMeta.label, window: spec.window || { kind: 'last12' }, action: spec.action || { kind: 'budget', period: 'annual' }, limits, display: Array.isArray(spec.display) ? spec.display : ['summary'] },
     period: { kind: period.kind, label: period.label, months: period.months, year: period.year }, baseline: baseM, mix: { chosen: chosen.key, label: chosen.label, tried }, scenarios, notes, generatedAt: new Date().toISOString() };
 }
+// ---- Annual forecast workflow (2026-12-31) ----
+// A booked-revenue goal for one plan year becomes Hold / Expected / Stretch KPI targets, with the same solver the Goal planner uses.
+// The target values are exactly what activating a scenario writes to the annual plan Target, so what is shown here is what will be saved.
+function planTargetFromOutcome(o){
+  const lt = (o && o.leadTypes) || {};
+  const lead = k => { const m = Object.keys(lt).find(t => (k === 'value' ? /high|value/i : k === 'growth' ? /regist|growth/i : /prospect/i).test(t)); return m != null ? lt[m] : null; };
+  const rd = v => v == null ? null : Math.round(v);
+  return { workingMedia: rd(o.workingMedia), impressions: rd(o.impressions), websiteUsers: rd(o.sessions), valueLeads: rd(lead('value')), growthLeads: rd(lead('growth')), prospectLeads: rd(lead('prospect')), totalLeads: rd(o.leads), bookings: rd(o.transactions), grossRevenue: rd(o.revenue) };
+}
+function planAnnualGoalBuild(accountId, body){
+  const b = body || {}; const year = parseInt(b.year, 10) || (new Date().getUTCFullYear() + 1);
+  const revenue = Number(b.revenue); if (!(revenue > 0)) return { error: 'Enter the booked revenue you want to reach in ' + year + '.' };
+  let opts = {}; try { opts = planGoalOptions(accountId) || {}; } catch (e){ opts = {}; }
+  const aovIn = Number(b.aov) > 0 ? Number(b.aov) : null; const defAov = opts.aov > 0 ? opts.aov : null;
+  const useAov = aovIn && (!defAov || Math.abs(aovIn / defAov - 1) > 0.005) ? aovIn : null;
+  if (!useAov && !defAov) return { error: 'There is no transaction history to learn average order value from. Enter your average order value, or upload transactions in Train the Brain.' };
+  const spec = { goal: useAov ? { type: 'transactions', value: Math.ceil(revenue / useAov) } : { type: 'revenue', value: revenue }, kpi: b.kpi, window: b.window && b.window.kind ? b.window : { kind: 'last12' }, action: { kind: 'budget', period: 'annual', year }, limits: b.limits || {} };
+  const r = planGoalSolve(accountId, spec); if (r.error) return r;
+  const aov = useAov || defAov;
+  (r.scenarios || []).forEach(sc => {
+    if (sc.error || !sc._r) return; const o = sc._r.outcome;
+    if (useAov && o.transactions != null){ o.revenue = Math.round(o.transactions * useAov); sc.metrics.revenue = o.revenue; sc.metrics.roas = o.workingMedia > 0 ? Math.round(o.revenue / o.workingMedia * 100) / 100 : null; sc.goalValue = o.revenue; sc.reached = sc.reached && o.revenue >= revenue * 0.99; }
+    sc.target = planTargetFromOutcome(o);
+    sc.targetRatios = { roas: sc.metrics.roas, cac: sc.metrics.cac, costPerLead: sc.metrics.costPerLead, costPerVisit: sc.metrics.costPerVisit, costPerImpression: sc.metrics.costPerImpression };
+  });
+  r.annual = { year, revenue, aov, aovSource: useAov ? 'entered by you' : 'your trailing 12 months of transactions', defaultAov: defAov, solvedOn: useAov ? 'transactions (revenue ÷ your order value)' : 'gross revenue' };
+  r.notes = (r.notes || []).concat(useAov ? ['You entered an average order value of $' + Math.round(useAov).toLocaleString('en-US') + '. The planner solved for ' + Math.ceil(revenue / useAov).toLocaleString('en-US') + ' transactions (revenue ÷ order value) and states revenue as transactions × that value.'] : ['Average order value comes from your last 12 months of transactions' + (defAov ? ' ($' + Math.round(defAov).toLocaleString('en-US') + ')' : '') + '.']);
+  return r;
+}
 function planGoalOptions(accountId){
   const asOf = new Date(); const S = buildForecastSeries(accountId); const y = asOf.getUTCFullYear(); const out = { year: y, years: [y, y + 1], budgets: {} };
   [y, y + 1].forEach(yr => { try { const b = planWorkingMediaBudget(accountId, yr); if (b) out.budgets[yr] = b.workingMedia; } catch (e){} });
   const all = planGoalWindowKeys(S, { kind: 'account' }, asOf); out.history = all ? { from: all[0], through: all[all.length - 1], months: all.length } : null;
   const t = Object.keys(S.revenue || {}).length; out.haveRevenue = t > 0; out.haveEngagement = !!planGoalEngagementRate(accountId, all || []); out.haveLeads = Object.keys(S.leads || {}).length > 0; out.haveVisits = Object.keys(S.visits || {}).length > 0;
+  try { const k12 = planGoalWindowKeys(S, { kind: 'last12' }, asOf) || []; let rv = 0, tx = 0; k12.forEach(k => { if (S.revenue && S.revenue[k] != null) rv += S.revenue[k]; if (S.transactions && S.transactions[k] != null) tx += S.transactions[k]; }); out.aov = tx > 0 && rv > 0 ? Math.round(rv / tx * 100) / 100 : null; out.aovMonths = k12.length; } catch (e){ out.aov = null; }
   return out;
 }
 // ---- Scenario plan upload (2026-10-10) ----
@@ -61166,7 +61196,31 @@ Submit the rewritten copy with the submit_copy tool.`;
         }
         if (parts.length === 5 && parts[4] === 'goal' && req.method === 'POST'){
           const body = await readBody(req); const r = planGoalSolve(accountId, body || {});
+          if (r && r.scenarios) r.scenarios.forEach(sc => { delete sc._r; });
           return sendJson(res, r.error ? 400 : 200, r);
+        }
+        // 2026-12-31 — Annual forecast workflow: a booked-revenue goal for a plan year becomes Hold / Expected / Stretch KPI targets, built by the same solver as the Goal planner.
+        // POST .../annual-goal  { year, revenue, aov?, kpi?, window?, limits? }  builds, saves nothing.
+        // POST .../annual-goal-save  { same, kind: 'hold'|'expected'|'stretch', submit?: bool }  saves that scenario as a draft (or sends it for approval). Activation uses the normal activate route.
+        if (parts.length === 5 && parts[4] === 'annual-goal' && req.method === 'POST'){
+          const body = await readBody(req) || {}; const r = planAnnualGoalBuild(accountId, body);
+          if (r && r.scenarios) r.scenarios.forEach(sc => { delete sc._r; });
+          return sendJson(res, r.error ? 400 : 200, r);
+        }
+        if (parts.length === 5 && parts[4] === 'annual-goal-save' && req.method === 'POST'){
+          const body = await readBody(req) || {}; const kind = ['hold', 'expected', 'stretch'].includes(body.kind) ? body.kind : 'expected';
+          const r = planAnnualGoalBuild(accountId, body); if (r.error) return sendJson(res, 400, r);
+          const sc = (r.scenarios || []).find(x => x.kind === kind); if (!sc || sc.error || !sc._r) return sendJson(res, 400, { error: 'The ' + kind + ' scenario could not be built for this goal' + (sc && sc.error ? ': ' + sc.error : '.') });
+          const rr = sc._r; const A = r.annual; const id = generateId('SCN'); const now = new Date().toISOString(); const status = body.submit ? 'pending' : 'draft';
+          const mix = {}; (rr.channels || []).forEach(c => { mix[c.channel] = c.spend; });
+          const name = ('Goal ' + Math.round(A.revenue / 1e5) / 10 + 'M booked revenue · ' + sc.name).slice(0, 80);
+          const notes = ('Built from the annual forecast workflow: booked revenue goal $' + Math.round(A.revenue).toLocaleString('en-US') + ' for ' + A.year + ', average order value $' + Math.round(A.aov || 0).toLocaleString('en-US') + ' (' + A.aovSource + '). ' + (body.notes ? String(body.notes).slice(0, 800) : '')).slice(0, 2000);
+          planScenarioRun(() => db.prepare('INSERT INTO account_plan_scenarios (id, accountId, year, name, kind, status, band, workingMedia, mixJson, resultJson, notes, createdById, createdByName, createdAt, updatedAt, submittedAt) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+            .run(id, accountId, rr.year, name, kind, status, sc.band, rr.outcome.workingMedia, JSON.stringify(mix), JSON.stringify(rr), notes, actor.id, actor.name, now, now, status === 'pending' ? now : null));
+          const savedRow = db.prepare('SELECT * FROM account_plan_scenarios WHERE id = ?').get(id);
+          planScenarioLog(accountId, savedRow, 'saved', actor, 'annual forecast workflow, ' + sc.band + ' band, working media ' + Math.round(rr.outcome.workingMedia).toLocaleString('en-US'));
+          let notice = null; if (status === 'pending'){ planScenarioLog(accountId, savedRow, 'submitted', actor, null); notice = await planScenarioNotifyApprovers(accountId, savedRow, actor); }
+          return sendJson(res, 200, { saved: true, notice, scenario: planScenarioOut(savedRow), canActivate: actor.canActivate });
         }
         if (parts.length === 5 && parts[4] === 'goal-options' && req.method === 'GET') return sendJson(res, 200, planGoalOptions(accountId));
         if (req.method === 'POST' && parts.length === 5 && parts[4] === 'run'){
