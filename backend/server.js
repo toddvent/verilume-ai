@@ -20312,6 +20312,191 @@ function buildWeeklyWindow(accountId, from, to, cmpFrom, cmpTo){
   if (cmpFrom && cmpTo) out.compare = { from: cmpFrom, to: cmpTo, digital: wkWindowDigital(accountId, cmpFrom, cmpTo), txn: wkWindowTxn(accountId, cmpFrom, cmpTo) };
   return out;
 }
+
+// ============ GA4 reports with a location filter (2026-12-21) ============
+// Reports built from the worksheets Todd reviewed (daily totals, channels, campaigns, campaign IDs, events, landing pages, engagement, device and location,
+// Google Ads search) plus a city report. With no location filter they read the stored GA4 base and detail sets by day. With a Country or State filter they read the
+// location-crossed sets (geo_*), which hold about 13 months. City maps to a DMA through a GeoNames city/ZIP reference and our own zip_dma_master (approximate; labeled).
+createTableIfNeeded(`
+  CREATE TABLE IF NOT EXISTS ga4_city_dma (
+    statecode TEXT NOT NULL, citykey TEXT NOT NULL, city TEXT NOT NULL, dmacode TEXT, dmaname TEXT, zips INTEGER,
+    PRIMARY KEY (statecode, citykey)
+  );
+`);
+createTableIfNeeded(`
+  CREATE TABLE IF NOT EXISTS ga4_city_dma_meta (id TEXT PRIMARY KEY, status TEXT, updatedat TEXT, rowsstored INTEGER, message TEXT);
+`);
+const GA4_STATE_CODE = { 'Alabama': 'AL', 'Alaska': 'AK', 'Arizona': 'AZ', 'Arkansas': 'AR', 'California': 'CA', 'Colorado': 'CO', 'Connecticut': 'CT', 'Delaware': 'DE', 'District of Columbia': 'DC', 'Florida': 'FL', 'Georgia': 'GA', 'Hawaii': 'HI', 'Idaho': 'ID', 'Illinois': 'IL', 'Indiana': 'IN', 'Iowa': 'IA', 'Kansas': 'KS', 'Kentucky': 'KY', 'Louisiana': 'LA', 'Maine': 'ME', 'Maryland': 'MD', 'Massachusetts': 'MA', 'Michigan': 'MI', 'Minnesota': 'MN', 'Mississippi': 'MS', 'Missouri': 'MO', 'Montana': 'MT', 'Nebraska': 'NE', 'Nevada': 'NV', 'New Hampshire': 'NH', 'New Jersey': 'NJ', 'New Mexico': 'NM', 'New York': 'NY', 'North Carolina': 'NC', 'North Dakota': 'ND', 'Ohio': 'OH', 'Oklahoma': 'OK', 'Oregon': 'OR', 'Pennsylvania': 'PA', 'Rhode Island': 'RI', 'South Carolina': 'SC', 'South Dakota': 'SD', 'Tennessee': 'TN', 'Texas': 'TX', 'Utah': 'UT', 'Vermont': 'VT', 'Virginia': 'VA', 'Washington': 'WA', 'West Virginia': 'WV', 'Wisconsin': 'WI', 'Wyoming': 'WY', 'Puerto Rico': 'PR' };
+function ga4CityKey(c){ return String(c || '').toLowerCase().replace(/\bsaint\b/g, 'st').replace(/\bst\.\s*/g, 'st ').replace(/\bmount\b/g, 'mt').replace(/\bfort\b/g, 'ft').replace(/[^a-z0-9]+/g, ' ').trim(); }
+// Minimal ZIP reader (stored or deflated entries), enough for the single-file GeoNames archive.
+function ga4ZipEntry(buf, wantName){
+  let e = buf.length - 22; while (e >= 0 && buf.readUInt32LE(e) !== 0x06054b50) e--;
+  if (e < 0) throw new Error('not a zip file');
+  const n = buf.readUInt16LE(e + 10); let p = buf.readUInt32LE(e + 16);
+  for (let i = 0; i < n; i++){
+    if (buf.readUInt32LE(p) !== 0x02014b50) throw new Error('bad zip directory');
+    const method = buf.readUInt16LE(p + 10), csize = buf.readUInt32LE(p + 20), nlen = buf.readUInt16LE(p + 28), xlen = buf.readUInt16LE(p + 30), clen = buf.readUInt16LE(p + 32), off = buf.readUInt32LE(p + 42);
+    const name = buf.slice(p + 46, p + 46 + nlen).toString('utf8');
+    if (name === wantName){
+      const ln = buf.readUInt16LE(off + 26), lx = buf.readUInt16LE(off + 28); const data = buf.slice(off + 30 + ln + lx, off + 30 + ln + lx + csize);
+      return method === 0 ? data : require('zlib').inflateRawSync(data);
+    }
+    p += 46 + nlen + xlen + clen;
+  }
+  throw new Error('file not found in zip: ' + wantName);
+}
+// Build city -> DMA from GeoNames US postal codes: each city takes the DMA that holds most of its ZIP codes in zip_dma_master.
+function ga4CityDmaBuild(txt, zipDma){
+  const by = new Map();
+  txt.split('\n').forEach(line => {
+    const c = line.split('\t'); if (c.length < 5 || c[0] !== 'US') return;
+    const zip = c[1], city = c[2], st = c[4]; if (!zip || !city || !st) return;
+    const k = st + '|' + ga4CityKey(city); let o = by.get(k); if (!o){ o = { st, city, key: ga4CityKey(city), zips: [] }; by.set(k, o); } o.zips.push(zip);
+  });
+  const out = [];
+  by.forEach(o => {
+    const tally = {}; let n = 0;
+    o.zips.forEach(z => { const d = zipDma.get(z); if (d){ const t = tally[d.code] || (tally[d.code] = { code: d.code, name: d.name, n: 0 }); t.n++; n++; } });
+    const best = Object.values(tally).sort((a, b) => b.n - a.n)[0];
+    out.push({ st: o.st, key: o.key, city: o.city, dmaCode: best ? best.code : null, dmaName: best ? best.name : null, zips: o.zips.length });
+  });
+  return out;
+}
+let ga4CityLoading = false;
+async function ga4CityDmaLoad(){
+  if (ga4CityLoading) return; ga4CityLoading = true;
+  const now = () => new Date().toISOString();
+  const meta = (status, rows, msg) => db.prepare('INSERT INTO ga4_city_dma_meta (id, status, updatedat, rowsstored, message) VALUES (?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET status=excluded.status, updatedat=excluded.updatedat, rowsstored=excluded.rowsstored, message=excluded.message').run('geonames-us', status, now(), rows || 0, String(msg || '').slice(0, 300));
+  try {
+    meta('loading', 0, 'Downloading the GeoNames US postal codes');
+    const zd = new Map(); db.prepare('SELECT zip, dmaCode AS "dmaCode", dmaName AS "dmaName" FROM zip_dma_master').all().forEach(r => zd.set(String(r.zip).padStart(5, '0'), { code: r.dmaCode, name: r.dmaName }));
+    if (!zd.size){ meta('failed', 0, 'No ZIP to DMA reference is loaded (zip_dma_master is empty).'); return; }
+    const ac = new AbortController(); const timer = setTimeout(() => ac.abort(), 120000);
+    const resp = await fetch('https://download.geonames.org/export/zip/US.zip', { signal: ac.signal }); clearTimeout(timer);
+    if (!resp.ok) throw new Error('GeoNames answered ' + resp.status);
+    const buf = Buffer.from(await resp.arrayBuffer());
+    const list = ga4CityDmaBuild(ga4ZipEntry(buf, 'US.txt').toString('utf8'), zd);
+    db.prepare('DELETE FROM ga4_city_dma').run();
+    for (let i = 0; i < list.length; i += 300){
+      const part = list.slice(i, i + 300); const params = [];
+      part.forEach(r => params.push(r.st, r.key, r.city, r.dmaCode, r.dmaName, r.zips));
+      db.prepare('INSERT INTO ga4_city_dma (statecode, citykey, city, dmacode, dmaname, zips) VALUES ' + part.map(() => '(?,?,?,?,?,?)').join(',') + ' ON CONFLICT(statecode, citykey) DO NOTHING').run(...params);
+      await new Promise(r => setImmediate(r));
+    }
+    meta('ready', list.length, 'Built from GeoNames US postal codes and zip_dma_master');
+  } catch (e){ try { meta('failed', 0, e && e.message || e); } catch (e2){} }
+  finally { ga4CityLoading = false; }
+}
+function ga4CityDmaStatus(){ try { return db.prepare('SELECT status, updatedat, rowsstored, message FROM ga4_city_dma_meta WHERE id = ?').get('geonames-us') || null; } catch (e){ return null; } }
+
+const GA4_REPORTS = {
+  'ga4-daily': { title: 'Daily totals' }, 'ga4-channels': { title: 'Channels' }, 'ga4-campaigns': { title: 'Campaigns' }, 'ga4-campaign-ids': { title: 'Campaign IDs' },
+  'ga4-events': { title: 'Events' }, 'ga4-landing': { title: 'Landing pages' }, 'ga4-engagement': { title: 'Engagement by channel' },
+  'ga4-device-location': { title: 'Device and location' }, 'ga4-search-ads': { title: 'Google Ads search' }, 'ga4-city': { title: 'Cities and DMAs' }
+};
+function ga4GeoCond(f, ci, ri, params){ let c = ''; if (f.country){ c += ` AND d${ci} = ?`; params.push(f.country); } if (f.region){ c += ` AND d${ri} = ?`; params.push(f.region); } return c; }
+function ga4ReportRows(accountId, key, from, to, f){
+  const geo = !!(f.country || f.region); const out = { rows: [], notes: [] };
+  const base = [accountId, from, to];
+  const det = (kind, sel, groupBy, extra, params, order, lim) => db.prepare(`SELECT ${sel} FROM account_ga4_detail WHERE accountid = ? AND kind = '${kind}' AND day >= ? AND day <= ?${extra || ''} GROUP BY ${groupBy} ORDER BY ${order || '2 DESC'} LIMIT ${lim || 500}`).all(...params);
+  const N = v => Number(v) || 0;
+  if (key === 'ga4-daily'){
+    if (!geo){ out.rows = db.prepare('SELECT day, SUM(sessions) AS a, SUM(engagedsessions) AS b, SUM(users) AS c, SUM(keyevents) AS d FROM account_ga4_daily WHERE accountid = ? AND day >= ? AND day <= ? GROUP BY day ORDER BY day').all(...base); }
+    else { const pr = base.slice(); const ex = ga4GeoCond(f, 1, 2, pr); out.rows = db.prepare(`SELECT day, SUM(m1) AS a, SUM(m2) AS b, SUM(m3) AS c, SUM(m4) AS d FROM account_ga4_detail WHERE accountid = ? AND kind = 'geo_daily' AND day >= ? AND day <= ?${ex} GROUP BY day ORDER BY day`).all(...pr); }
+    out.rows = out.rows.map(r => ({ day: r.day, sessions: N(r.a), engaged: N(r.b), users: N(r.c), keyEvents: N(r.d) }));
+    out.kind = geo ? 'geo_daily' : 'base'; return out;
+  }
+  if (key === 'ga4-channels' || key === 'ga4-engagement'){
+    if (!geo){
+      if (key === 'ga4-channels') out.rows = db.prepare('SELECT channelgroup AS n, SUM(sessions) AS a, SUM(engagedsessions) AS b, SUM(keyevents) AS c FROM account_ga4_daily WHERE accountid = ? AND day >= ? AND day <= ? GROUP BY channelgroup ORDER BY 2 DESC LIMIT 100').all(...base).map(r => ({ name: r.n || '(not set)', sessions: N(r.a), engaged: N(r.b), keyEvents: N(r.c) }));
+      else out.rows = det('engagement', 'd1 AS n, SUM(m4) AS a, SUM(m1) AS b, SUM(m2) AS c, SUM(m3) AS d', 'd1', '', base, '2 DESC', 100).map(r => ({ name: r.n || '(not set)', sessions: N(r.a), newUsers: N(r.b), engagedSeconds: N(r.c), pageViews: N(r.d) }));
+      out.kind = key === 'ga4-channels' ? 'base' : 'engagement';
+    } else {
+      const pr = base.slice(); const ex = ga4GeoCond(f, 1, 2, pr);
+      out.rows = det('geo_channel', 'd3 AS n, SUM(m1) AS a, SUM(m2) AS b, SUM(m3) AS c, SUM(m4) AS d, SUM(m5) AS e, SUM(m6) AS g', 'd3', ex, pr, '2 DESC', 100).map(r => key === 'ga4-channels' ? { name: r.n || '(not set)', sessions: N(r.a), engaged: N(r.b), keyEvents: N(r.c) } : { name: r.n || '(not set)', sessions: N(r.a), newUsers: N(r.d), engagedSeconds: N(r.e), pageViews: N(r.g) });
+      out.kind = 'geo_channel';
+    }
+    return out;
+  }
+  if (key === 'ga4-campaigns'){
+    if (!geo) out.rows = db.prepare('SELECT campaign AS n, sourcemedium AS s, SUM(sessions) AS a, SUM(engagedsessions) AS b, SUM(keyevents) AS c FROM account_ga4_daily WHERE accountid = ? AND day >= ? AND day <= ? GROUP BY campaign, sourcemedium ORDER BY 3 DESC LIMIT 500').all(...base).map(r => ({ name: r.n || '(not set)', sub: r.s || '', sessions: N(r.a), engaged: N(r.b), keyEvents: N(r.c) }));
+    else { const pr = base.slice(); const ex = ga4GeoCond(f, 1, 2, pr); out.rows = det('geo_campaign', 'd3 AS n, d4 AS s, SUM(m1) AS a, SUM(m2) AS b, SUM(m3) AS c', 'd3, d4', ex, pr, '3 DESC', 500).map(r => ({ name: r.n || '(not set)', sub: r.s || '', sessions: N(r.a), engaged: N(r.b), keyEvents: N(r.c) })); }
+    out.kind = geo ? 'geo_campaign' : 'base'; return out;
+  }
+  if (key === 'ga4-campaign-ids'){
+    if (!geo) out.rows = det('utm', 'd2 AS n, d1 AS s, SUM(m1) AS a, SUM(m2) AS b, SUM(m4) AS c', 'd2, d1', " AND d2 <> '' AND d2 <> '(not set)'", base, '3 DESC', 500).map(r => ({ name: r.n, sub: r.s || '', sessions: N(r.a), engaged: N(r.b), keyEvents: N(r.c) }));
+    else { const pr = base.slice(); const ex = ga4GeoCond(f, 1, 2, pr); out.rows = det('geo_utm', 'd3 AS n, d4 AS s, SUM(m1) AS a, SUM(m2) AS b, SUM(m3) AS c', 'd3, d4', ex + " AND d3 <> '' AND d3 <> '(not set)'", pr, '3 DESC', 500).map(r => ({ name: r.n, sub: r.s || '', sessions: N(r.a), engaged: N(r.b), keyEvents: N(r.c) })); }
+    out.kind = geo ? 'geo_utm' : 'utm'; return out;
+  }
+  if (key === 'ga4-events'){
+    if (!geo) out.rows = det('events', 'd1 AS n, SUM(m1) AS a, SUM(m2) AS b, SUM(m3) AS c', 'd1', '', base, '2 DESC', 500);
+    else { const pr = base.slice(); const ex = ga4GeoCond(f, 1, 2, pr); out.rows = det('geo_events', 'd3 AS n, SUM(m1) AS a, SUM(m2) AS b, SUM(m3) AS c', 'd3', ex, pr, '2 DESC', 500); }
+    out.rows = out.rows.map(r => ({ name: r.n || '(not set)', eventCount: N(r.a), keyEventCount: N(r.b), users: N(r.c) })); out.kind = geo ? 'geo_events' : 'events'; return out;
+  }
+  if (key === 'ga4-landing'){
+    if (!geo) out.rows = det('landing', 'd1 AS n, SUM(m1) AS a, SUM(m2) AS b, SUM(m3) AS c', 'd1', '', base, '2 DESC', 500);
+    else { const pr = base.slice(); const ex = ga4GeoCond(f, 1, 2, pr); out.rows = det('geo_landing', 'd3 AS n, SUM(m1) AS a, SUM(m2) AS b, SUM(m3) AS c', 'd3', ex, pr, '2 DESC', 500); }
+    out.rows = out.rows.map(r => ({ name: r.n || '(not set)', sessions: N(r.a), engaged: N(r.b), keyEvents: N(r.c) })); out.kind = geo ? 'geo_landing' : 'landing'; return out;
+  }
+  if (key === 'ga4-search-ads'){
+    if (!geo) out.rows = det('search', 'd1 AS n, d2 AS g, d3 AS k, d4 AS w, SUM(m1) AS a, SUM(m2) AS b, SUM(m3) AS c', 'd1, d2, d3, d4', '', base, '5 DESC', 500).map(r => ({ name: r.n || '(not set)', adGroup: r.g || '', keyword: r.k || '', network: r.w || '', sessions: N(r.a), engaged: N(r.b), keyEvents: N(r.c) }));
+    else { const pr = base.slice(); const ex = ga4GeoCond(f, 1, 2, pr); out.rows = det('geo_search', 'd3 AS n, d4 AS k, SUM(m1) AS a, SUM(m2) AS b, SUM(m3) AS c', 'd3, d4', ex, pr, '3 DESC', 500).map(r => ({ name: r.n || '(not set)', adGroup: '', keyword: r.k || '', network: '', sessions: N(r.a), engaged: N(r.b), keyEvents: N(r.c) })); out.notes.push('With a location filter the ad group and network are not shown; campaign and keyword are.'); }
+    out.kind = geo ? 'geo_search' : 'search'; return out;
+  }
+  if (key === 'ga4-device-location'){
+    const pr = base.slice(); let ex = ''; if (f.country){ ex += ' AND d2 = ?'; pr.push(f.country); } if (f.region){ ex += ' AND d3 = ?'; pr.push(f.region); }
+    const dev = det('device_geo', 'd1 AS n, SUM(m1) AS a, SUM(m2) AS b, SUM(m4) AS c', 'd1', ex, pr, '2 DESC', 20);
+    const cty = det('device_geo', 'd2 AS n, SUM(m1) AS a, SUM(m2) AS b, SUM(m4) AS c', 'd2', ex, pr, '2 DESC', 200);
+    const reg = det('device_geo', 'd3 AS n, SUM(m1) AS a, SUM(m2) AS b, SUM(m4) AS c', 'd3', ex + " AND d3 <> ''" + (f.country ? '' : " AND d2 = 'United States'"), pr.slice(), '2 DESC', 200);
+    const m = r => ({ name: r.n || '(not set)', sessions: N(r.a), engaged: N(r.b), keyEvents: N(r.c) });
+    out.devices = dev.map(m); out.countries = cty.map(m); out.states = reg.map(m); out.rows = out.countries; out.kind = 'device_geo'; return out;
+  }
+  if (key === 'ga4-city'){
+    const pr = base.slice(); const ex = ga4GeoCond(f, 1, 2, pr);
+    const raw = det('geo_city', 'd2 AS rg, d3 AS n, SUM(m1) AS a, SUM(m2) AS b, SUM(m3) AS c, SUM(m4) AS u', 'd2, d3', ex + " AND d3 <> ''", pr, '4 DESC', 3000);
+    const map = {}; try { db.prepare('SELECT statecode, citykey, city, dmacode AS "dmaCode", dmaname AS "dmaName" FROM ga4_city_dma').all().forEach(r => { map[r.statecode + '|' + r.citykey] = r; }); } catch (e){}
+    let mapped = 0, total = 0;
+    out.rows = raw.map(r => { const sc = GA4_STATE_CODE[r.rg] || ''; const hit = sc ? map[sc + '|' + ga4CityKey(r.n)] : null; const s = N(r.a); total += s; if (hit && hit.dmaCode) mapped += s;
+      return { name: r.n, region: r.rg || '', dmaCode: hit && hit.dmaCode || '', dma: hit && hit.dmaName || (r.n === '(other)' || r.n === '(not set)' ? '' : 'Unmapped'), sessions: s, engaged: N(r.b), keyEvents: N(r.c), users: N(r.u) }; });
+    if (f.dma) out.rows = out.rows.filter(r => r.dmaCode === f.dma);
+    if (f.city) out.rows = out.rows.filter(r => r.name === f.city);
+    out.mappedPct = total ? Math.round(mapped / total * 1000) / 10 : null; out.kind = 'geo_city'; return out;
+  }
+  return out;
+}
+function ga4ReportTotals(key, rows){
+  const t = {}; const add = (k, v) => { t[k] = (t[k] || 0) + (Number(v) || 0); };
+  rows.forEach(r => { Object.keys(r).forEach(k => { if (typeof r[k] === 'number') add(k, r[k]); }); });
+  if (t.sessions != null && t.engaged != null) t.engagementRate = t.sessions ? Math.round(t.engaged / t.sessions * 1000) / 10 : null;
+  return t;
+}
+function ga4Report(accountId, key, from, to, cmpFrom, cmpTo, f){
+  const cur = ga4ReportRows(accountId, key, from, to, f); const out = { report: key, title: GA4_REPORTS[key].title, from, to, filter: f, source: cur.kind, notes: cur.notes || [] };
+  Object.assign(out, cur); out.totals = ga4ReportTotals(key, cur.rows);
+  if (key === 'ga4-city') out.cityMap = { status: ga4CityDmaStatus(), mappedPct: cur.mappedPct };
+  if (cmpFrom && cmpTo){ const c = ga4ReportRows(accountId, key, cmpFrom, cmpTo, f); out.compare = { from: cmpFrom, to: cmpTo, rows: c.rows, totals: ga4ReportTotals(key, c.rows), devices: c.devices, countries: c.countries, states: c.states }; }
+  const geoKind = (f.country || f.region || key === 'ga4-city') ? (key === 'ga4-city' ? 'geo_city' : cur.kind) : null;
+  out.hasData = cur.rows.length > 0;
+  if (!out.hasData){
+    const k = cur.kind === 'base' ? null : cur.kind;
+    const cov = k ? db.prepare('SELECT MIN(day) AS first, MAX(day) AS last, COUNT(*) AS n FROM account_ga4_detail WHERE accountid = ? AND kind = ?').get(accountId, k) : db.prepare('SELECT MIN(day) AS first, MAX(day) AS last, COUNT(DISTINCT day) AS n FROM account_ga4_daily WHERE accountid = ?').get(accountId);
+    out.coverage = cov || null; out.stored = !!(cov && Number(cov.n) > 0);
+  }
+  return out;
+}
+function ga4GeoOptions(accountId){
+  const rows = db.prepare("SELECT d1 AS c, d2 AS r, SUM(m1) AS s FROM account_ga4_detail WHERE accountid = ? AND kind = 'geo_daily' GROUP BY d1, d2").all(accountId);
+  let src = 'geo_daily'; let list = rows;
+  if (!list.length){ src = 'device_geo'; list = db.prepare("SELECT d2 AS c, d3 AS r, SUM(m1) AS s FROM account_ga4_detail WHERE accountid = ? AND kind = 'device_geo' GROUP BY d2, d3").all(accountId); }
+  const C = {}, R = {};
+  list.forEach(r => { const c = r.c || '(not set)'; C[c] = (C[c] || 0) + (Number(r.s) || 0); if (r.r && r.r !== '(not set)' && r.r !== '(other)'){ (R[c] = R[c] || {})[r.r] = (R[c][r.r] || 0) + (Number(r.s) || 0); } });
+  const countries = Object.keys(C).map(n => ({ name: n, sessions: C[n] })).sort((a, b) => b.sessions - a.sessions);
+  const regions = {}; Object.keys(R).forEach(c => { regions[c] = Object.keys(R[c]).map(n => ({ name: n, sessions: R[c][n] })).sort((a, b) => b.sessions - a.sessions); });
+  let dmas = [];
+  try { const m = {}; db.prepare('SELECT statecode, citykey, dmacode AS "dmaCode", dmaname AS "dmaName" FROM ga4_city_dma WHERE dmacode IS NOT NULL').all().forEach(r => { m[r.statecode + '|' + r.citykey] = r; });
+    if (Object.keys(m).length){ const t = {}; db.prepare("SELECT d2 AS rg, d3 AS n, SUM(m1) AS s FROM account_ga4_detail WHERE accountid = ? AND kind = 'geo_city' AND d3 <> '' GROUP BY d2, d3").all(accountId).forEach(r => { const h = m[(GA4_STATE_CODE[r.rg] || '') + '|' + ga4CityKey(r.n)]; if (h) t[h.dmaCode] = { code: h.dmaCode, name: h.dmaName, sessions: ((t[h.dmaCode] || {}).sessions || 0) + (Number(r.s) || 0) }; }); dmas = Object.values(t).sort((a, b) => b.sessions - a.sessions); } } catch (e){}
+  return { source: src, hasGeo: countries.length > 0 && src === 'geo_daily', hasAnyGeo: countries.length > 0, countries, regions, dmas, cityMap: ga4CityDmaStatus() };
+}
 function dmDailyMetrics(src, from, to){
   const days = {}; const estimated = new Set();
   const s = dmParse(from), e = dmParse(to); if (s == null || e == null || e < s) return { days, estimated: [] };
@@ -20465,6 +20650,16 @@ function fdInfer(text, card){
 // Reports that already exist. Checked first so the portal does not fill with near-duplicates.
 const FD_REGISTRY = [
   { key: 'call-center-calls', mount: 'ms-call-card', functions: ['Performance Marketing','Media Science'], roles: ['Analyst','Marketer'], title: 'Call center calls', tab: 'dataScientist', tabLabel: 'Media Science', subjects: ['channel'], needs: ['list', 'compare', 'number', 'trend'], words: ['call center', 'calls', 'call volume', 'call counts', 'inbound calls', 'direct calls', 'trade calls', 'group calls', 'service calls'] },
+  { key: 'ga4-daily', mount: 'ga4-daily', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], title: 'Daily website traffic', tab: 'dataScientist', tabLabel: 'Media Science', subjects: ['channel'], needs: ['list', 'compare', 'number'], words: ['daily website traffic', 'daily sessions', 'sessions by day', 'key events by day'] },
+  { key: 'ga4-channels', mount: 'ga4-channels', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], title: 'Website traffic by channel', tab: 'dataScientist', tabLabel: 'Media Science', subjects: ['channel'], needs: ['list', 'compare', 'number'], words: ['website traffic by channel', 'sessions by channel', 'channel group sessions'] },
+  { key: 'ga4-campaigns', mount: 'ga4-campaigns', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], title: 'Website traffic by campaign', tab: 'dataScientist', tabLabel: 'Media Science', subjects: ['channel'], needs: ['list', 'compare', 'number'], words: ['website campaigns', 'campaign sessions', 'source medium'] },
+  { key: 'ga4-campaign-ids', mount: 'ga4-campaign-ids', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], title: 'Website traffic by campaign ID', tab: 'dataScientist', tabLabel: 'Media Science', subjects: ['channel'], needs: ['list', 'compare', 'number'], words: ['campaign id', 'utm id', 'campaign ids'] },
+  { key: 'ga4-events', mount: 'ga4-events', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], title: 'Website events', tab: 'dataScientist', tabLabel: 'Media Science', subjects: ['channel'], needs: ['list', 'compare', 'number'], words: ['website events', 'key events', 'event count', 'ga4 events'] },
+  { key: 'ga4-landing', mount: 'ga4-landing', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], title: 'Website landing pages', tab: 'dataScientist', tabLabel: 'Media Science', subjects: ['channel'], needs: ['list', 'compare', 'number'], words: ['landing pages', 'landing page sessions'] },
+  { key: 'ga4-engagement', mount: 'ga4-engagement', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], title: 'Website engagement by channel', tab: 'dataScientist', tabLabel: 'Media Science', subjects: ['channel'], needs: ['list', 'compare', 'number'], words: ['new users', 'engaged time', 'pages per session', 'engagement by channel'] },
+  { key: 'ga4-device-location', mount: 'ga4-device-location', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], title: 'Website device and location', tab: 'dataScientist', tabLabel: 'Media Science', subjects: ['channel'], needs: ['list', 'compare', 'number'], words: ['device and location', 'sessions by state', 'sessions by country', 'sessions by device'] },
+  { key: 'ga4-search-ads', mount: 'ga4-search-ads', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], title: 'Google Ads search traffic on the website', tab: 'dataScientist', tabLabel: 'Media Science', subjects: ['channel'], needs: ['list', 'compare', 'number'], words: ['google ads search', 'search keywords', 'ad group sessions', 'search ads'] },
+  { key: 'ga4-city', mount: 'ga4-city', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], title: 'Website traffic by city and DMA', tab: 'dataScientist', tabLabel: 'Media Science', subjects: ['channel'], needs: ['list', 'compare', 'number'], words: ['city', 'dma', 'market', 'sessions by city', 'sessions by dma'] },
   { key: 'web-engagement', mount: 'web-engagement', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], title: 'Website engagement by channel group', tab: 'dataScientist', tabLabel: 'Media Science', subjects: ['channel'], needs: ['list', 'compare', 'number'], words: ['website engagement', 'engagement rate', 'sessions by channel', 'channel group', 'engaged sessions'] },
   { key: 'meta-performance', mount: 'meta-performance', functions: ['Performance Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], title: 'Meta performance by campaign, ad set and ad', tab: 'dataScientist', tabLabel: 'Meta', subjects: ['campaign','channel'], needs: ['list', 'compare', 'number'], words: ['meta performance','meta campaigns','facebook performance','instagram performance','meta ads report','cost per result','meta ad sets'] },
   { key: 'meta-trend', mount: 'meta-trend', functions: ['Performance Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], title: 'Meta trend and commentary', tab: 'dataScientist', tabLabel: 'Meta', subjects: ['channel'], needs: ['trend', 'compare', 'number'], words: ['meta trend','meta spend trend','facebook trend','paid social trend','meta commentary'] },
@@ -20659,7 +20854,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-window-38';
+const BUILD_STAMP = '2026-12-31-window-39';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -28144,10 +28339,39 @@ const GA4_DETAIL_SETS = {
   device_geo: { label: 'Device and location', help: 'Device type, country and region.',
     dims: ['deviceCategory', 'country', 'region'],
     metrics: ['sessions', 'engagedSessions', 'totalUsers', 'keyEvents'] },
+  // 2026-12-21: location-crossed sets behind the GA4 Country and State filter. One switch ('geo_filter') pulls all of them. Outside the United States and Canada the state is not kept (country only), and rows with one session are folded into (other) to keep storage reasonable.
+  geo_filter: { label: 'Location filter for the GA4 reports', help: 'Adds country, state and city to the GA4 reports so they can be filtered by location. Stores about 13 months and takes longer to load.',
+    dims: [], metrics: [], virtual: true },
+  geo_daily: { internal: true, geo: true, label: 'Daily totals by location', dims: ['country', 'region'], metrics: ['sessions', 'engagedSessions', 'totalUsers', 'keyEvents'] },
+  geo_channel: { internal: true, geo: true, label: 'Channels by location', dims: ['country', 'region', 'sessionDefaultChannelGroup'], metrics: ['sessions', 'engagedSessions', 'keyEvents', 'newUsers', 'userEngagementDuration', 'screenPageViews'] },
+  geo_campaign: { internal: true, geo: true, label: 'Campaigns by location', dims: ['country', 'region', 'sessionCampaignName', 'sessionSourceMedium'], metrics: ['sessions', 'engagedSessions', 'keyEvents'] },
+  geo_utm: { internal: true, geo: true, label: 'Campaign IDs by location', dims: ['country', 'region', 'sessionManualCampaignId', 'sessionSourceMedium'], metrics: ['sessions', 'engagedSessions', 'keyEvents'] },
+  geo_events: { internal: true, geo: true, label: 'Events by location', dims: ['country', 'region', 'eventName'], metrics: ['eventCount', 'keyEvents', 'totalUsers'] },
+  geo_landing: { internal: true, geo: true, label: 'Landing pages by location', dims: ['country', 'region', 'landingPage'], metrics: ['sessions', 'engagedSessions', 'keyEvents'] },
+  geo_search: { internal: true, geo: true, label: 'Google Ads search by location', dims: ['country', 'region', 'sessionGoogleAdsCampaignName', 'sessionGoogleAdsKeyword'], metrics: ['sessions', 'engagedSessions', 'keyEvents'] },
+  geo_city: { internal: true, geo: true, label: 'Cities', dims: ['country', 'region', 'city'], metrics: ['sessions', 'engagedSessions', 'keyEvents', 'totalUsers'] },
   search: { label: 'Google Ads search', help: 'Google Ads campaign, ad group, keyword and network, with sessions, engagement and key events. Replaces the weekly Google Ads search file.',
     dims: ['sessionGoogleAdsCampaignName', 'sessionGoogleAdsAdGroupName', 'sessionGoogleAdsKeyword', 'sessionGoogleAdsAdNetworkType'],
     metrics: ['sessions', 'engagedSessions', 'keyEvents'] }
 };
+
+const GA4_GEO_KINDS = ['geo_daily', 'geo_channel', 'geo_campaign', 'geo_utm', 'geo_events', 'geo_landing', 'geo_search', 'geo_city'];
+const GA4_GEO_DAYS = 400;   // location-crossed sets keep about 13 months
+function ga4ExpandKinds(sets){ const out = []; (sets || []).forEach(k => { if (k === 'geo_filter') GA4_GEO_KINDS.forEach(g => out.push(g)); else out.push(k); }); return out; }
+// Fold a fetched geo set before it is stored: state kept only for the United States and Canada; one-session rows grouped into (other); rows that land on the same key are summed.
+function ga4GeoPrep(kind, rows){
+  const set = GA4_DETAIL_SETS[kind]; if (!set || !set.geo) return rows;
+  const nd = set.dims.length, thresh = kind === 'geo_events' ? 2 : 1; const keep = { 'United States': 1, 'Canada': 1 }; const m = new Map();
+  rows.forEach(r => {
+    const d = r.dims.slice(); const us = !!keep[d[0]];
+    if (!us){ d[1] = ''; if (kind === 'geo_city') d[2] = ''; }
+    if (kind !== 'geo_daily' && kind !== 'geo_city' && Number(r.mets[0]) <= thresh){ for (let i = 1; i < nd; i++) d[i] = '(other)'; }
+    if (kind === 'geo_city' && Number(r.mets[0]) <= thresh && us){ d[2] = '(other)'; }
+    const key = r.day + '\u0001' + d.join('\u0001'); const o = m.get(key);
+    if (!o) m.set(key, { day: r.day, dims: d, mets: r.mets.slice() }); else r.mets.forEach((v, i) => { o.mets[i] = (Number(o.mets[i]) || 0) + (Number(v) || 0); });
+  });
+  return Array.from(m.values());
+}
 
 // One GA4 report for a date window. `set` = null for the base daily report, else a GA4_DETAIL_SETS entry.
 let ga4PausedUntil = 0;
@@ -28263,6 +28487,7 @@ function pdStoreRows(accountId, kind, rows){
 
 // Store rows in chunks and let the server answer other requests between chunks (the database bridge is synchronous, so a big batch would otherwise freeze this process).
 async function pdStoreRowsYield(accountId, kind, rows){
+  rows = ga4GeoPrep(kind, rows);
   let n = 0;
   for (let i = 0; i < rows.length; i += 400){
     n += pdStoreRows(accountId, kind, rows.slice(i, i + 400));
@@ -28285,8 +28510,8 @@ async function pdPullGa4Account(account, forceBackfill){
   const id = crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random();
   const today = pdToday(); const toDay = pdAddDays(today, -1);
   const settings = pdHistorySettings(account.accountId);
-  const ORDER = ['base', 'utm', 'engagement', 'landing', 'device_geo', 'events', 'ecommerce'];
-  const kinds = ['base'].concat(settings.sets).sort((x, y) => ORDER.indexOf(x) - ORDER.indexOf(y));
+  const ORDER = ['base', 'utm', 'engagement', 'landing', 'device_geo', 'events', 'ecommerce'].concat(GA4_GEO_KINDS);
+  const kinds = ['base'].concat(ga4ExpandKinds(settings.sets)).sort((x, y) => ORDER.indexOf(x) - ORDER.indexOf(y));
   db.prepare('INSERT INTO ga4_pull_runs (id, accountid, startedat, status, fromday, today) VALUES (?,?,?,?,?,?)').run(id, account.accountId, new Date().toISOString(), 'running', pdAddDays(today, -settings.historyDays), toDay);
   try { db.prepare('DELETE FROM ga4_pull_log WHERE at < ?').run(new Date(Date.now() - 14 * 86400000).toISOString()); } catch (e){}
   pdProbe(account, id, toDay).catch(() => {});
@@ -28301,7 +28526,7 @@ async function pdPullGa4Account(account, forceBackfill){
       let kindRows = 0, kindTrunc = false, badChunks = 0, lastErr = '';
       // Newest 90 days first, then older history behind it.
       // Busy reports use smaller windows so each request answers in time.
-      const span = kind === 'base' ? 3 : (kind === 'utm' || kind === 'engagement') ? 30 : 7;
+      const span = kind === 'base' ? 3 : kind === 'geo_daily' ? 30 : (kind === 'geo_campaign' || kind === 'geo_utm' || kind === 'geo_events' || kind === 'geo_landing' || kind === 'geo_search' || kind === 'geo_city') ? 3 : (kind === 'utm' || kind === 'engagement') ? 30 : 7;
       let b = toDay;
       while (b >= startDay){
         const a = pdAddDays(b, -(span - 1)) > startDay ? pdAddDays(b, -(span - 1)) : startDay;
@@ -28321,7 +28546,7 @@ async function pdPullGa4Account(account, forceBackfill){
           const r = await fetchGa4Set(account.analyticsGa4PropertyId, a, b, kind === 'base' ? null : GA4_DETAIL_SETS[kind], await ga4TokenForAccount(account.accountId));
           reqMs += Date.now() - t0; reqN++;
           pdLog(account.accountId, id, kind, a, b, Date.now() - t0, true, r.rows.length, null);
-          kindRows += pdStoreRows(account.accountId, kind, r.rows);
+          kindRows += pdStoreRows(account.accountId, kind, ga4GeoPrep(kind, r.rows));
           kindTrunc = kindTrunc || r.truncated; truncated = truncated || r.truncated; sampled = sampled || r.sampled;
         } catch (e){ badChunks++; lastErr = String(e && e.message || e).slice(0, 120); failedWin.push({ kind, a, b, err: lastErr }); pdLog(account.accountId, id, kind, a, b, Date.now() - t0, false, null, lastErr); }
         try { db.prepare('UPDATE ga4_pull_runs SET rowsstored=?, message=? WHERE id=?').run(stored + kindRows, ('in progress, ' + kind + ' through ' + a + ' · ' + failedWin.length + ' window(s) to retry · avg ' + (reqN ? Math.round(reqMs / reqN / 1000) : 0) + 's per request · ' + notes.join(' · ')).slice(0, 900), id); } catch (e2){}
@@ -28411,15 +28636,15 @@ function pdQueueGa4Account(account, forceBackfill){
   const runId = crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random();
   const today = pdToday(); const toDay = pdAddDays(today, -1);
   const settings = pdHistorySettings(account.accountId);
-  const ORDER = ['base', 'utm', 'engagement', 'landing', 'device_geo', 'events', 'ecommerce'];
-  const kinds = ['base'].concat(settings.sets).sort((x, y) => ORDER.indexOf(x) - ORDER.indexOf(y));
+  const ORDER = ['base', 'utm', 'engagement', 'landing', 'device_geo', 'events', 'ecommerce'].concat(GA4_GEO_KINDS);
+  const kinds = ['base'].concat(ga4ExpandKinds(settings.sets)).sort((x, y) => ORDER.indexOf(x) - ORDER.indexOf(y));
   const now = new Date().toISOString();
   db.prepare('INSERT INTO ga4_pull_runs (id, accountid, startedat, status, fromday, today, message) VALUES (?,?,?,?,?,?,?)')
     .run(runId, account.accountId, now, 'running', pdAddDays(today, -settings.historyDays), toDay, 'queued');
   kinds.forEach((kind, i) => {
     const done = db.prepare('SELECT doneat FROM ga4_backfill_state WHERE accountid = ? AND kind = ?').get(account.accountId, kind);
     const backfill = !!forceBackfill || !(done && done.doneat);
-    const startDay = pdAddDays(today, backfill ? -settings.historyDays : -PD_REPULL_DAYS);
+    const startDay = pdAddDays(today, backfill ? -(GA4_DETAIL_SETS[kind] && GA4_DETAIL_SETS[kind].geo ? Math.min(settings.historyDays, GA4_GEO_DAYS) : settings.historyDays) : -PD_REPULL_DAYS);
     db.prepare('INSERT INTO ga4_jobs (id, runid, accountid, kind, ord, startday, nextday, todayday, backfill, status, createdat) VALUES (?,?,?,?,?,?,?,?,?,?,?)')
       .run(runId + ':' + kind, runId, account.accountId, kind, i, startDay, toDay, today, backfill ? 1 : 0, 'queued', now);
   });
@@ -28471,7 +28696,7 @@ async function pdRunJob(jobId){
     db.prepare("UPDATE ga4_jobs SET status='queued', claimedby=NULL WHERE id=?").run(job.id);
   };
   if (kind === 'base' && !Number(job.rowsstored) && job.nextday === toDay && !failed.length) pdProbe(account, job.runid, toDay).catch(() => {});
-  const span = kind === 'base' ? 3 : (kind === 'utm' || kind === 'engagement') ? 30 : 7;
+  const span = kind === 'base' ? 3 : kind === 'geo_daily' ? 30 : (kind === 'geo_campaign' || kind === 'geo_utm' || kind === 'geo_events' || kind === 'geo_landing' || kind === 'geo_search' || kind === 'geo_city') ? 3 : (kind === 'utm' || kind === 'engagement') ? 30 : 7;
   let b = job.nextday;
   while (b >= job.startday){
     if (vlStopping) return release(b);
@@ -46799,9 +47024,24 @@ Submit your response via the campaign_intake_turn tool.`;
         configured: !!ga4ServiceAccount || googleOauthReady(), viaGoogle: !!ga4OauthConn(accountId), serviceAccountEmail: (ga4ServiceAccount && !ga4OauthConn(accountId)) ? ga4ServiceAccount.client_email : null,
         propertyOnFile: !!account.analyticsGa4PropertyId, propertyId: account.analyticsGa4PropertyId || null, timeZone: PD_TZ, historyMonths: st.historyMonths, windowChoices: [3, 6, 13, 25],
         enabled: st.enabled, sets: st.sets, activatedAt: st.activatedAt,
-        available: Object.keys(GA4_DETAIL_SETS).map(k => ({ key: k, label: GA4_DETAIL_SETS[k].label, help: GA4_DETAIL_SETS[k].help })),
+        available: Object.keys(GA4_DETAIL_SETS).filter(k => !GA4_DETAIL_SETS[k].internal).map(k => ({ key: k, label: GA4_DETAIL_SETS[k].label, help: GA4_DETAIL_SETS[k].help })),
         lastRun, coverage: { base, detail }
       });
+    }
+    // GET /api/accounts/:id/ga4-reports?report=&from&to[&cmpFrom&cmpTo][&country&region&dma&city] and /ga4-geo-options
+    if (parts.length === 4 && parts[0] === 'api' && parts[1] === 'accounts' && (parts[3] === 'ga4-reports' || parts[3] === 'ga4-geo-options') && req.method === 'GET'){
+      const accountId = decodeURIComponent(parts[2]);
+      if (!requireAccount(req, res, accountId)) return;
+      const q = new URL(req.url, 'http://x').searchParams;
+      try {
+        if (parts[3] === 'ga4-geo-options'){ const o = ga4GeoOptions(accountId); if (q.get('city') === '1' && (!o.cityMap || (o.cityMap.status !== 'ready' && o.cityMap.status !== 'loading'))) ga4CityDmaLoad(); return sendJson(res, 200, o); }
+        const key = q.get('report'); if (!GA4_REPORTS[key]) return sendJson(res, 400, { error: 'unknown report' });
+        const from = pdDay(q.get('from')), to = pdDay(q.get('to')); if (!from || !to || from > to || pdDaysBetween(from, to) > 800) return sendJson(res, 400, { error: 'Pick a start and end date within about two years.' });
+        const cF = pdDay(q.get('cmpFrom')), cT = pdDay(q.get('cmpTo')); const okC = cF && cT && cT >= cF && pdDaysBetween(cF, cT) <= 800;
+        const f = { country: String(q.get('country') || '').slice(0, 80), region: String(q.get('region') || '').slice(0, 80), dma: String(q.get('dma') || '').slice(0, 20), city: String(q.get('city') || '').slice(0, 80) };
+        if (key === 'ga4-city'){ const st = ga4CityDmaStatus(); if (!st || (st.status !== 'ready' && st.status !== 'loading')) ga4CityDmaLoad(); }
+        return sendJson(res, 200, ga4Report(accountId, key, from, to, okC ? cF : null, okC ? cT : null, f));
+      } catch (e){ console.warn('[ga4-reports] failed:', e && e.message); return sendJson(res, 500, { error: 'Could not build the report just now.' }); }
     }
     if (parts.length === 4 && parts[0] === 'api' && parts[1] === 'accounts' && parts[3] === 'ga4-detail' && req.method === 'GET'){
       const accountId = decodeURIComponent(parts[2]);
