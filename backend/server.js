@@ -20933,7 +20933,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-window-64';
+const BUILD_STAMP = '2026-12-31-window-65';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -63798,7 +63798,7 @@ function wjNewsState(week){
 function wjStatus(){
   const week = bdWeekStart(new Date()); const n = wjNewsState(week);
   let missing = null; try { missing = wjMissingEditions(week).length; } catch (e){}
-  return { schedulerOn: wjOn, week, runsFrom: week + 'T13:00:00Z', news: n.status || 'not run yet', newsAttempts: n.attempts, brainDumpAccountsWaiting: missing, competitorWatch: cwStatus(week) };
+  return { schedulerOn: wjOn || vlBgLeaderLive(), week, runsFrom: week + 'T13:00:00Z', news: n.status || 'not run yet', newsAttempts: n.attempts, brainDumpAccountsWaiting: missing, competitorWatch: cwStatus(week) };
 }
 let wjBusy = false, wjOn = false, wjTimer = null;
 async function weeklyJobsTick(){
@@ -63972,6 +63972,50 @@ try {
   if (backfilled) console.log(`[startup] backfilled ${backfilled} legacy account(s) with a website_scan contribution from their assessment-time scan`);
 } catch (e){
   console.log('[startup] website_scan backfill failed — continuing without crashing the process:', e && e.message);
+}
+
+// ===== Background jobs under the cluster launcher (2026-12-21) =====
+// serve.js loads this file with require(), so the `require.main === module` start-up block above never runs there and none of the
+// scheduled jobs (weekly news and Brain Dump, competitor monitoring, Snowflake sync, price and event watches) ever started.
+// With several workers only one may run them, so workers take a short database lease and the holder starts the jobs once.
+createTableIfNeeded(`
+  CREATE TABLE IF NOT EXISTS vl_leader (
+    id TEXT PRIMARY KEY,
+    holder TEXT NOT NULL,
+    untilms BIGINT NOT NULL
+  );
+`);
+let vlBgStarted = false;
+const vlBgKey = () => 'bg-' + (VL_ROLE === 'worker' ? 'worker' : 'api');
+function vlBgLeaderLive(){ try { const r = db.prepare('SELECT holder, untilms FROM vl_leader WHERE id = ?').get(vlBgKey()); return !!(r && Number(r.untilms) > Date.now()); } catch (e){ return false; } }
+function vlStartBackground(){
+  const run = (name, fn) => { try { fn(); } catch (e){ console.error('[background] ' + name + ' could not start:', e && e.message); } };
+  if (VL_ROLE !== 'worker'){
+    run('model-watch', startModelWatch); run('website-monitor', startWebsiteMonitor); run('warehouse-sync', startWarehouseSync);
+    run('price-quarterly', startPriceQuarterly); run('competitor-events', startCompetitorEventsWatch); run('aic-weekly', startAicWeekly);
+    run('upload-checks', startUploadChecks); run('mmm-schedule', startMmmSchedule); run('benchmarks', startBenchSchedule);
+    run('weekly-jobs', startWeeklyJobs); run('credential-reminders', startCredentialReminders);
+  }
+  if (VL_ROLE !== 'api'){
+    run('ga4', () => { startGa4Worker(); startGa4DailySchedule(); }); run('meta-daily', startMetaDailySchedule); run('gads-daily', startGoogleAdsDailySchedule);
+  }
+  console.log('[background] this worker (' + VL_WORKER_ID + ') runs the scheduled jobs for role ' + VL_ROLE);
+}
+function vlLeaderTick(){
+  try {
+    const id = vlBgKey(), now = Date.now(), until = now + 3 * 60 * 1000;
+    let row = db.prepare('SELECT holder, untilms FROM vl_leader WHERE id = ?').get(id);
+    if (!row){ db.prepare('INSERT INTO vl_leader (id, holder, untilms) VALUES (?,?,?) ON CONFLICT(id) DO NOTHING').run(id, VL_WORKER_ID, until); row = db.prepare('SELECT holder, untilms FROM vl_leader WHERE id = ?').get(id); }
+    if (row && (row.holder === VL_WORKER_ID || Number(row.untilms) < now)){
+      db.prepare('UPDATE vl_leader SET holder = ?, untilms = ? WHERE id = ? AND (holder = ? OR untilms < ?)').run(VL_WORKER_ID, until, id, row.holder, now);
+      const chk = db.prepare('SELECT holder FROM vl_leader WHERE id = ?').get(id);
+      if (chk && chk.holder === VL_WORKER_ID && !vlBgStarted){ vlBgStarted = true; vlStartBackground(); }
+    }
+  } catch (e){ console.error('[background] leader check failed:', e && e.message); }
+}
+if (require.main !== module && !process.env.VERCEL && String(process.env.VL_BG_OFF || '') !== '1'){
+  setTimeout(vlLeaderTick, 20 * 1000);
+  const vlLeaderTimer = setInterval(vlLeaderTick, 60 * 1000); if (vlLeaderTimer.unref) vlLeaderTimer.unref();
 }
 
 module.exports = handleRequest;
