@@ -20498,6 +20498,54 @@ function ga4GeoOptions(accountId){
     if (Object.keys(m).length){ const t = {}; db.prepare("SELECT d2 AS rg, d3 AS n, SUM(m1) AS s FROM account_ga4_detail WHERE accountid = ? AND kind = 'geo_city' AND d3 <> '' GROUP BY d2, d3").all(accountId).forEach(r => { const h = m[(GA4_STATE_CODE[r.rg] || '') + '|' + ga4CityKey(r.n)]; if (h) t[h.dmaCode] = { code: h.dmaCode, name: h.dmaName, sessions: ((t[h.dmaCode] || {}).sessions || 0) + (Number(r.s) || 0) }; }); dmas = Object.values(t).sort((a, b) => b.sessions - a.sessions); } } catch (e){}
   return { source: src, hasGeo: countries.length > 0 && src === 'geo_daily', hasAnyGeo: countries.length > 0, countries, regions, dmas, cityMap: ga4CityDmaStatus() };
 }
+
+// ---- GA4 analyst readout (2026-12-21): the server reads the report's own numbers, works out trends and movers, and asks the AI for what changed, why, and what to do ----
+function ga4ReadoutFacts(d, key){
+  const L = []; const f = d.filter || {}; const where = [f.city, f.region, f.country].filter(Boolean).join(', ') || 'all locations';
+  const pc = (a, b) => (b > 0 && a != null) ? Math.round((a - b) / b * 1000) / 10 : null;
+  const num = v => (v == null || !isFinite(v)) ? 'n/a' : Math.round(v).toLocaleString('en-US');
+  const t = d.totals || {}, ct = d.compare && d.compare.totals;
+  L.push('Report: ' + d.title + '. Window: ' + d.from + ' to ' + d.to + '. Location: ' + where + '.');
+  const tl = Object.keys(t).map(k => k + ' ' + (k === 'engagementRate' ? t[k] + '%' : num(t[k]))).join('; ');
+  L.push('Totals: ' + tl + '.');
+  if (ct && Object.keys(ct).length){ L.push('Comparison window ' + d.compare.from + ' to ' + d.compare.to + ' totals: ' + Object.keys(t).filter(k => ct[k] != null).map(k => k + ' ' + (k === 'engagementRate' ? ct[k] + '%' : num(ct[k])) + ' (change ' + (pc(t[k], ct[k]) == null ? 'n/a' : pc(t[k], ct[k]) + '%') + ')').join('; ') + '.'); }
+  const rows = d.rows || [];
+  if (key === 'ga4-daily' && rows.length){
+    const wk = {}; rows.forEach(r => { const dt = new Date(r.day + 'T00:00:00Z'); const dow = (dt.getUTCDay() + 6) % 7; dt.setUTCDate(dt.getUTCDate() - dow); const w = dt.toISOString().slice(0, 10); const o = wk[w] || (wk[w] = { s: 0, e: 0, k: 0, n: 0 }); o.s += r.sessions || 0; o.e += r.engaged || 0; o.k += r.keyEvents || 0; o.n++; });
+    const ws = Object.keys(wk).sort().filter(w => wk[w].n >= 5);
+    if (ws.length){ L.push('Weekly sessions (week starting): ' + ws.slice(-26).map(w => w + ' ' + num(wk[w].s)).join('; ') + '.');
+      const last4 = ws.slice(-4), prev4 = ws.slice(-8, -4); const sum = (a, k) => a.reduce((x, w) => x + wk[w][k], 0);
+      if (prev4.length === 4) L.push('Last 4 full weeks vs the 4 before: sessions ' + num(sum(last4, 's')) + ' vs ' + num(sum(prev4, 's')) + ' (' + pc(sum(last4, 's'), sum(prev4, 's')) + '%); engagement rate ' + (sum(last4, 's') ? Math.round(sum(last4, 'e') / sum(last4, 's') * 1000) / 10 : 'n/a') + '% vs ' + (sum(prev4, 's') ? Math.round(sum(prev4, 'e') / sum(prev4, 's') * 1000) / 10 : 'n/a') + '%; key events ' + num(sum(last4, 'k')) + ' vs ' + num(sum(prev4, 'k')) + '.');
+      const half = Math.floor(ws.length / 2); if (half >= 4){ const a = ws.slice(0, half), b = ws.slice(half); L.push('First half of the window averages ' + num(sum(a, 's') / a.length) + ' sessions a week; second half ' + num(sum(b, 's') / b.length) + ' (' + pc(sum(b, 's') / b.length, sum(a, 's') / a.length) + '%).'); } }
+    const top = rows.slice().sort((a, b) => b.sessions - a.sessions).slice(0, 5); L.push('Highest days: ' + top.map(r => r.day + ' ' + num(r.sessions)).join('; ') + '. Median day: ' + num(rows.map(r => r.sessions).sort((a, b) => a - b)[Math.floor(rows.length / 2)]) + ' sessions; ' + rows.length + ' days.');
+  } else if (rows.length){
+    const tot = rows.reduce((a, r) => a + (r.sessions != null ? r.sessions : (r.eventCount || 0)), 0) || 1; const cm = {}; if (d.compare && d.compare.rows) d.compare.rows.forEach(r => { cm[(r.name || '') + '|' + (r.sub || r.region || '')] = r; });
+    L.push('Top rows (name, share of total, sessions or events, engagement rate, key events, change vs comparison): ' + rows.slice(0, 10).map(r => { const v = r.sessions != null ? r.sessions : r.eventCount; const o = cm[(r.name || '') + '|' + (r.sub || r.region || '')]; const ov = o ? (o.sessions != null ? o.sessions : o.eventCount) : null; return (r.name || '(not set)') + (r.sub ? ' [' + r.sub + ']' : '') + ' ' + Math.round(v / tot * 1000) / 10 + '% ' + num(v) + (r.engaged != null && r.sessions ? ' eng ' + Math.round(r.engaged / r.sessions * 1000) / 10 + '%' : '') + (r.keyEvents != null ? ' key ' + num(r.keyEvents) : '') + (ov != null ? ' chg ' + (pc(v, ov) == null ? 'n/a' : pc(v, ov) + '%') : ''); }).join('; ') + '.');
+    L.push('Rows in report: ' + rows.length + '.');
+  }
+  if (key === 'ga4-device-location'){ const g = (a, n) => (a || []).slice(0, n).map(r => r.name + ' ' + num(r.sessions)).join('; '); L.push('Devices: ' + g(d.devices, 5) + '. Countries: ' + g(d.countries, 6) + '. States: ' + g(d.states, 8) + '.'); }
+  (d.notes || []).forEach(n => L.push('Data note: ' + n));
+  if (f.country || f.region) L.push('Data note: location-filtered numbers come from a separate location pull; users are approximate and tiny rows are grouped as (other).');
+  return L.join('\n');
+}
+async function ga4Readout(accountId, b){
+  const key = String(b.report || ''); if (!GA4_REPORTS[key]) return { text: '', why: 'unknown report' };
+  const from = pdDay(b.from), to = pdDay(b.to); if (!from || !to) return { text: '', why: 'no dates' };
+  const cF = pdDay(b.cmpFrom), cT = pdDay(b.cmpTo); const okC = cF && cT && cT >= cF;
+  const f = { country: String(b.country || '').slice(0, 80), region: String(b.region || '').slice(0, 80), dma: String(b.dma || '').slice(0, 20), city: String(b.city || '').slice(0, 80) };
+  const d = ga4Report(accountId, key, from, to, okC ? cF : null, okC ? cT : null, f);
+  if (!d.hasData) return { text: '', why: 'no traffic is stored for this window and location' };
+  const facts = ga4ReadoutFacts(d, key);
+  const prompt = 'You are a senior digital marketing analyst reading a website traffic report (Google Analytics 4) for a busy marketing leader at a cruise company.\n\nFACTS (use only these; never state a number that is not here; if something cannot be known from them, say so):\n' + facts + '\n\nWrite 4 to 6 plain sentences, no headings or bullets:\n1. Lead with the single most important thing that changed or stands out, with its numbers.\n2. Say the likely driver, based only on the facts (channel mix, weekly trend, a spike, engagement rate). Say plainly when the facts cannot tell the cause.\n3. Say what it means for marketing spend or the plan.\n4. Give one or two specific next actions (what to check or change, and where in the platform data to look).\nIf the comparison window is present, anchor the story on the change against it. Sessions are visits, users are people, key events are conversions-type actions; do not mix them up. Note any data limit that could change the conclusion.';
+  let why = '', text = '';
+  try {
+    const r = await Promise.race([callClaudeForJSON({ model: ANTHROPIC_STANDARD_MODEL, maxTokens: 650, timeoutMs: 25000, content: prompt, toolName: 'write_readout', toolDescription: 'Write the analyst readout.', schema: { type: 'object', properties: { text: { type: 'string' } }, required: ['text'] } }), new Promise((_, rej) => setTimeout(() => rej(new Error('the AI did not answer within 30 seconds')), 30000))]);
+    text = r && r.text ? String(r.text).trim() : '';
+    if (text.length < 40){ why = 'the AI answered with too little text'; text = ''; }
+    else if (text.length > 1400){ text = text.slice(0, 1400); const e = text.lastIndexOf('.'); if (e > 300) text = text.slice(0, e + 1); }
+  } catch (e){ why = String(e && e.message || e).slice(0, 200); console.warn('[ga4-readout] failed:', e && e.stack || e && e.message); }
+  return { text, why };
+}
 function dmDailyMetrics(src, from, to){
   const days = {}; const estimated = new Set();
   const s = dmParse(from), e = dmParse(to); if (s == null || e == null || e < s) return { days, estimated: [] };
@@ -20855,7 +20903,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-window-52';
+const BUILD_STAMP = '2026-12-31-window-55';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -47028,6 +47076,13 @@ Submit your response via the campaign_intake_turn tool.`;
         available: Object.keys(GA4_DETAIL_SETS).filter(k => !GA4_DETAIL_SETS[k].internal).map(k => ({ key: k, label: GA4_DETAIL_SETS[k].label, help: GA4_DETAIL_SETS[k].help })),
         lastRun, coverage: { base, detail }
       });
+    }
+    // POST /api/accounts/:id/ga4-readout { report, from, to, cmpFrom, cmpTo, country, region, dma, city } -> { text, why }
+    if (parts.length === 4 && parts[0] === 'api' && parts[1] === 'accounts' && parts[3] === 'ga4-readout' && req.method === 'POST'){
+      const accountId = decodeURIComponent(parts[2]);
+      if (!requireAccount(req, res, accountId)) return;
+      try { const b = await readBody(req) || {}; return sendJson(res, 200, await ga4Readout(accountId, b)); }
+      catch (e){ console.warn('[ga4-readout] route failed:', e && e.stack || e && e.message); return sendJson(res, 200, { text: '', why: String(e && e.message || e).slice(0, 200) }); }
     }
     // GET /api/accounts/:id/ga4-reports?report=&from&to[&cmpFrom&cmpTo][&country&region&dma&city] and /ga4-geo-options
     if (parts.length === 4 && parts[0] === 'api' && parts[1] === 'accounts' && (parts[3] === 'ga4-reports' || parts[3] === 'ga4-geo-options') && req.method === 'GET'){
