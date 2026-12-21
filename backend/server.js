@@ -15917,7 +15917,7 @@ function buildChannelScorecardBlock(accountId){
       if (ls.length) l2b = `\nLEAD TO BOOKING BY AUDIENCE TYPE (quality of a lead, trailing 12 months): ${ls.join('; ')}. A cheap lead of a type that rarely books is not a cheap booking; weigh cost per lead against these rates.`;
     } catch (e){}
     return `
-CHANNEL PERFORMANCE SCORECARD (this account's own digital performance upload, trailing 12 months to ${latest}; same figures as the Media Science Core elements card):
+CHANNEL PERFORMANCE SCORECARD (this account's own digital performance upload, trailing 12 months to ${latest}; same figures as the Media Science Channel Results card):
 Prospecting channels, lowest cost per lead first (rank new-audience recommendations on these):
 ${prospect.length ? prospect.map(line).join('\n') : '(none on file)'}
 Demand capture, kept as maintenance and NOT ranked or scaled as lead sources:
@@ -20751,7 +20751,7 @@ const FD_REGISTRY = [
   { key: 'price-volume', mount: 'strat-price', functions: ['Strategy'], roles: ['Executive'], title: 'Price and volume by product group', tab: 'strategy', tabLabel: 'Strategy', subjects: ['productGroup'], needs: ['trend', 'compare', 'list'], words: ['price', 'volume', 'product group', 'average price'] },
   { key: 'audience-growth', mount: 'strat-audience', functions: ['Strategy','Creative'], roles: ['Executive','Marketer'], title: 'Audience growth by lead type', tab: 'strategy', tabLabel: 'Strategy', subjects: ['audience'], needs: ['trend', 'compare', 'number'], words: ['audience', 'growth', 'leads', 'prospects'] },
   { key: 'forecast-vs-target', mount: 'strat-forecast', functions: ['Strategy'], roles: ['Executive'], title: 'Forecast versus target', tab: 'strategy', tabLabel: 'Strategy', subjects: ['account'], needs: ['compare', 'trend'], words: ['forecast', 'target', 'plan', 'pace', 'pacing'] },
-  { key: 'channel-core', mount: null, functions: ['Performance Marketing','Media Science'], roles: ['Analyst','Marketer'], title: 'Core elements by channel', tab: 'dataScientist', tabLabel: 'Media Science', subjects: ['channel'], needs: ['list', 'compare', 'number'], words: ['channel', 'cost per lead', 'click rate', 'calls', 'impressions'] },
+  { key: 'channel-core', mount: null, functions: ['Performance Marketing','Media Science'], roles: ['Analyst','Marketer'], title: 'Channel Results', tab: 'dataScientist', tabLabel: 'Media Science', subjects: ['channel'], needs: ['list', 'compare', 'number'], words: ['channel results', 'channel', 'cost per lead', 'click rate', 'calls', 'impressions'] },
   { key: 'campaign-analysis', mount: 'ms-core-card', functions: ['Performance Marketing','Media Science'], roles: ['Analyst'], title: 'Analyzed campaigns: reach, frequency, ROAS', tab: 'dataScientist', tabLabel: 'Media Science', subjects: ['campaign'], needs: ['list', 'compare'], words: ['campaign', 'roas', 'reach', 'frequency'] },
   { key: 'lead-to-booking', mount: null, functions: ['Performance Marketing'], roles: ['Analyst','Marketer'], title: 'Lead to booking by audience type', tab: 'dataScientist', tabLabel: 'Media Science', subjects: ['audience'], needs: ['number', 'compare', 'list'], words: ['lead to booking', 'conversion', 'bookings', 'days to convert'] },
   { key: 'strat-coverage', mount: 'strat-coverage', functions: ['Strategy'], roles: ['Executive'], title: 'Campaigns against the plan target', tab: 'strategy', tabLabel: 'Strategy', subjects: [], needs: [], words: ['campaigns against the plan', 'plan target', 'coverage'] },
@@ -20772,7 +20772,7 @@ const FD_REGISTRY = [
   { key: 'plan-monthly', mount: 'plan-monthly', functions: ['Budgeting', 'Strategy'], roles: ['Executive', 'Marketer'], title: 'Monthly Budget by Channel', tab: 'strategy', tabLabel: 'Planning', subjects: [], needs: [], words: ['monthly budget', 'budget by month', 'monthly by channel', 'working and non-working', 'budget detail'] },
   { key: 'plan-roas', mount: 'plan-roas', functions: ['Budgeting', 'Strategy'], roles: ['Executive', 'Marketer'], title: 'ROAS', tab: 'strategy', tabLabel: 'Planning', subjects: [], needs: [], words: ['roas', 'return on ad spend', 'return on spend'] },
   { key: 'geo-top', mount: 'geo-top', functions: ['Strategy', 'Media Science'], roles: ['Executive', 'Analyst'], title: 'Geographic: customers by region, top markets, classification and territories', tab: 'dataScientist', tabLabel: 'Media Science', subjects: [], needs: [], words: ['geographic', 'markets', 'region', 'territories', 'dma'] },
-  { key: 'ms-core', mount: 'ms-core', functions: ['Performance Marketing', 'Media Science'], roles: ['Analyst', 'Marketer'], title: 'Core elements: impressions, reach and frequency, cost per lead, lead to booking', tab: 'dataScientist', tabLabel: 'Media Science', subjects: [], needs: [], words: ['core elements', 'impressions', 'reach and frequency', 'cost per lead'] },
+  { key: 'ms-core', mount: 'ms-core', functions: ['Performance Marketing', 'Media Science'], roles: ['Analyst', 'Marketer'], title: 'Channel Results: spend, leads, calls and lead to booking by channel', tab: 'dataScientist', tabLabel: 'Media Science', subjects: [], needs: [], words: ['channel results', 'core elements', 'impressions', 'reach and frequency', 'cost per lead'] },
   { key: 'cx-core', mount: 'cx-core', functions: ['Creative'], roles: ['Marketer'], title: 'Creative delivery: assets due, in QA and cost per engagement', tab: 'brand', tabLabel: 'Customer Experiences', subjects: [], needs: [], words: ['creative schedule', 'customer experiences'] },
   { key: 'gp-view', mount: 'gp-view', functions: ['Performance Marketing'], roles: ['Marketer', 'Executive'], title: 'Performance and lifecycle', tab: 'marketer', tabLabel: 'Growth & Performance', subjects: [], needs: [], words: ['lifecycle', 'performance and lifecycle'] },
   { key: 'cx-media', mount: 'cx-media', functions: ['Creative', 'Performance Marketing'], roles: ['Marketer'], title: 'Creative and media together', tab: 'marketer', tabLabel: 'Growth & Performance', subjects: [], needs: [], words: ['creative and media'] },
@@ -20933,7 +20933,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-window-59';
+const BUILD_STAMP = '2026-12-31-window-62';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -24801,7 +24801,7 @@ const REPORT_CARD_CATALOG = [
   { added: '2026-09-30', scope: 'Verilume default', tab: 'Media Science', name: 'Analysis due / maturing / analyzed campaigns', formula: 'days since last hit date (or end date) ≥ attribution window (90 days) and actuals missing = due; < 90 days = still converting; ROAS = actualRevenue ÷ actualSpend; frequency = impressions ÷ reach; cost per conversion = spend ÷ conversions', tables: ['campaigns', 'channel_planning_details'] },
   { added: '2026-10-17', scope: 'Verilume default', tab: 'Media Science', name: 'Channel product economics', formula: 'per ad product: cost per lead = SUM(spend) ÷ SUM(leads) over ONE grain per channel (the one with the most spend, so overview, detail and split rows are not added together); lead-to-booking = bookings ÷ leads and days to convert weighted by bookings from lead counts joined to the product (Meta source today); cost per booking = cost per lead ÷ lead-to-booking. Precedence: manual input, then measured (30+ leads, 100+ leads for conversion, 10+ bookings for days), then the family blend, then no data', tables: ['account_digital_performance', 'account_lead_counts', 'account_channel_product_inputs'] },
   { added: '2026-10-17', scope: 'Verilume default', tab: 'Media Science', name: 'Scenario mix by partner', formula: 'for the partner budget: cheapest per lead, cheapest per booking and fastest to convert each put 100% on one product; the recommended mix is the lowest-spend allocation across products that meets the leads target and the bookings target (leads target × campaign booking rate, or the Transactions target). If the budget falls short, the same mix is scaled to the budget and the share of each target is shown. Days to convert beyond the days left in the campaign are flagged, not excluded', tables: ['account_channel_product_inputs', 'campaigns'] },
-  { added: '2026-09-30', scope: 'Verilume default', tab: 'Media Science', name: 'Core elements by channel', formula: 'per channel: SUM(impressions, clicks, spend, leads, calls); cost per lead = spend ÷ leads; click rate = clicks ÷ impressions', tables: ['account_digital_performance (grain overview)'] },
+  { added: '2026-09-30', scope: 'Verilume default', tab: 'Media Science', name: 'Channel Results', formula: 'per channel: SUM(impressions, clicks, spend, leads, calls); cost per lead = spend ÷ leads; click rate = clicks ÷ impressions', tables: ['account_digital_performance (grain overview)'] },
   { added: '2026-09-30', scope: 'Verilume default', tab: 'Media Science', name: 'Lead to booking by audience type', formula: 'bookings ÷ leads per lead type; average days to convert weighted by bookings', tables: ['account_lead_counts'] },
   { added: '2026-09-30', scope: 'Verilume default', tab: 'Customer Experiences', name: 'Cost per engagement by month', formula: 'SUM(spend) ÷ SUM(clicks), all channels, overview grain', tables: ['account_digital_performance'] },
   { added: '2026-09-30', scope: 'Verilume default', tab: 'Customer Experiences', name: 'Offers by cost per lead', formula: 'per creative offer: spend ÷ leads and spend ÷ clicks, detail rows carrying a creative offer', tables: ['account_digital_performance'] },
@@ -25364,9 +25364,18 @@ function buildBrainDumpFacts(accountId, now, prevFacts){
     let metric = { label: 'Leads against baseline', value: null, display: 'Not on file yet' }; const lines = []; const outliers = [];
     if (latest && mean){
       const pct = Math.round(((byM[latest] - mean) / mean) * 1000) / 10; const out = sd != null && Math.abs(byM[latest] - mean) > Math.max(sd * 1.5, mean * 0.15);
-      metric = { label: 'Leads against baseline', value: pct, display: `${pct >= 0 ? '+' : ''}${pct}% vs baseline`, outside: !!out };
+      // 2026-12-21: say which month the figure is for, and say so plainly when lead counts stop before the last finished month.
+      const nowKey = key(now.getUTCFullYear(), now.getUTCMonth() + 1); const prevD = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 1, 1));
+      const lastDone = key(prevD.getUTCFullYear(), prevD.getUTCMonth() + 1); const stale = latest < lastDone;
+      const monShort = bdMonthName(latest).split(' ')[0].slice(0, 3);
+      metric = { label: 'Leads against baseline', value: pct, display: `${pct >= 0 ? '+' : ''}${pct}% vs baseline · ${monShort} data`, outside: !!out, month: latest, stale };
       lines.push(`${Math.round(byM[latest]).toLocaleString('en-US')} leads landed in ${bdMonthName(latest)}, ${Math.abs(pct)}% ${pct >= 0 ? 'above' : 'below'} the ${base.length}-month baseline, which is ${out ? 'outside' : 'within'} the expected range.`);
       if (out) outliers.push(`Leads in ${bdMonthName(latest)} are outside the expected range`);
+      if (stale){
+        const miss = []; let yy = Number(latest.slice(0, 4)), mm = Number(latest.slice(5, 7));
+        for (let g = 0; g < 12; g++){ mm++; if (mm > 12){ mm = 1; yy++; } const kk = key(yy, mm); if (kk > lastDone) break; miss.push(bdMonthName(kk).split(' ')[0]); }
+        lines.push(`Lead counts on file end in ${bdMonthName(latest).split(' ')[0]}${miss.length ? `; ${miss.join(', ')} ${miss.length === 1 ? 'is' : 'are'} not loaded yet` : ''}, so this comparison will not move until newer months are uploaded (Train the Brain, Leads & Calls).`);
+      }
     } else lines.push('Lead counts need at least four months on file before a baseline can be set.');
     try { const ag = buildStoryAudienceGrowth(accountId, { asOf: now, months: 6 }); const l = (ag.latest || []).filter(x => x.count != null); if (l.length) lines.push(`Database growth this month: ${l.map(x => `${x.type} ${x.count.toLocaleString('en-US')}${x.vsPriorMonthPct != null ? ` (${x.vsPriorMonthPct >= 0 ? '+' : ''}${x.vsPriorMonthPct}% vs last month)` : ''}`).join(', ')}.`); } catch (e) {}
     try { const ms = buildMediaScience(accountId, { asOf: now }); if (ms.analysisDue.total) lines.push(`${ms.analysisDue.total} campaign${ms.analysisDue.total === 1 ? ' is' : 's are'} past their analysis window with no analysis on file.`); } catch (e) {}
@@ -35259,7 +35268,8 @@ function repLatestForAccount(accountId){
 // freshness window. Nothing older than NEWS_FRESH_DAYS is ever shown.
 const NEWS_FRESH_DAYS = 14;
 const NEWS_GROUPS = {
-  travel:     { label: 'Travel & hospitality', desc: 'travel, hospitality, hotels and cruise' },
+  cruise:     { label: 'Cruise industry',      desc: 'the cruise industry (cruise lines, expedition and luxury cruising, ports and destinations, bookings and demand)' },
+  travel:     { label: 'Travel & hospitality', desc: 'travel, hospitality, hotels and airlines' },
   auto:       { label: 'Automotive',           desc: 'automotive dealers and auto retail' },
   finance:    { label: 'Financial services',   desc: 'banking, lending and insurance' },
   retail:     { label: 'Retail & e-commerce',  desc: 'retail, e-commerce and consumer brands' },
@@ -35271,7 +35281,8 @@ function newsGroupForIndustry(industry){
   if (/health|clinic|hospital|medical|dental|medspa|med spa|pharma|wellness/.test(t)) return 'healthcare';
   if (/financ|bank|insur|credit|lending|mortgage|wealth/.test(t)) return 'finance';
   if (/automotive|auto |auto$|dealer|vehicle|car /.test(t)) return 'auto';
-  if (/hotel|hospitality|travel|tourism|cruise|resort|airline|lodging/.test(t)) return 'travel';
+  if (/cruise|expedition/.test(t)) return 'cruise';
+  if (/hotel|hospitality|travel|tourism|resort|airline|lodging/.test(t)) return 'travel';
   if (/retail|apparel|grocery|e-?commerce|dtc|sporting|wine|spirits|consumer|restaurant|dining|telecom/.test(t)) return 'retail';
   return null;
 }
@@ -35284,10 +35295,12 @@ function newsIsFresh(dateStr){
 const NEWS_PERPLEXITY_TOPICS = {
   ai_marketing: 'how marketing teams are applying AI to planning, media buying, measurement, creative and content, and important changes to AI marketing tools and platforms',
 };
-async function newsPerplexityLane(feedKey){
+async function newsPerplexityLane(feedKey, topicOverride){
   if (!process.env.PERPLEXITY_API_KEY) return { items: [], note: 'Perplexity is not configured (PERPLEXITY_API_KEY is not set).' };
-  const topic = feedKey === 'ai_marketing' ? NEWS_PERPLEXITY_TOPICS.ai_marketing
-    : `how ${(NEWS_GROUPS[feedKey] || {}).desc} marketers are applying AI and data to planning, media, measurement and customer experience`;
+  // 2026-12-21: industry lanes were AI-only ("how marketers apply AI and data"), which left real industry news out. They now ask for the
+  // industry's own news first (demand, campaigns, partnerships, regulation, launches) and AI/data developments as part of it.
+  const topic = topicOverride ? topicOverride : feedKey === 'ai_marketing' ? NEWS_PERPLEXITY_TOPICS.ai_marketing
+    : `the latest news, demand trends, brand campaigns, partnerships and marketing developments in ${(NEWS_GROUPS[feedKey] || {}).desc}, including how marketers in this industry are using AI and data`;
   const today = new Date().toISOString().slice(0, 10);
   const prompt = `Today is ${today}. List up to 6 news articles or analyses published in the last ${NEWS_FRESH_DAYS} days about ${topic}.\n\nRules:\n- Only articles from established trade, business or research publications. Skip press-release wires, vendor promotions and listicles.\n- Only include items you can link to a real page. Never invent an article, a date or a URL. If you find nothing, return an empty list.\n- "date" is the publication date as YYYY-MM-DD. If you do not know it, leave it empty.\n- "summary" is one short factual sentence.\n\nReturn ONLY a JSON object: {"items":[{"title":"...","url":"https://...","source":"...","date":"YYYY-MM-DD","summary":"..."}]}`;
   let data;
@@ -35341,33 +35354,42 @@ async function newsRefreshFeed(feedKey){
 }
 // Competitor lane: GDELT, one call per account (no key).
 function newsCompetitorNames(account){
-  try { const c = account.competitorsJson ? JSON.parse(account.competitorsJson) : []; return (Array.isArray(c) ? c : []).map(x => x && x.name && String(x.name).trim()).filter(Boolean).slice(0, 4); } catch (e){ return []; }
+  // A competitor saved with a web address as its name (e.g. https://www.travelhx.com/) is searched by the site's name, not the address.
+  const clean = n => { n = String(n || '').trim(); if (!n) return ''; if (/^https?:\/\/|^www\./i.test(n) || /^[\w-]+(\.[\w-]+)+\/?$/.test(n)){ const h = n.replace(/^https?:\/\//i, '').replace(/^www\./i, '').split('/')[0].split('.')[0]; return h; } return n; };
+  try { const c = account.competitorsJson ? JSON.parse(account.competitorsJson) : []; return [...new Set((Array.isArray(c) ? c : []).map(x => x && clean(x.name)).filter(Boolean))].slice(0, 5); } catch (e){ return []; }
 }
 async function newsRefreshCompetitors(accountId){
   const account = db.prepare('SELECT * FROM accounts WHERE accountId = ?').get(accountId);
   const names = account ? newsCompetitorNames(account) : [];
   const week = bdWeekStart(new Date()); const feedKey = 'competitors:' + accountId;
   if (!names.length) return { feedKey, status: 'skipped', count: 0, note: 'No competitors named on this account.' };
-  let arts;
+  const items = []; const seen = new Set(); const notes = [];
+  let arts = [];
   try { arts = await repGdeltFetch('(' + names.map(n => '"' + n.replace(/"/g, '') + '"').join(' OR ') + ') sourcelang:english'); }
-  catch (e){ return { feedKey, status: 'failed', count: 0, note: 'GDELT news search failed: ' + String(e.message || e).slice(0, 140) }; }
-  const items = []; const seen = new Set();
+  catch (e){ notes.push('GDELT news search failed: ' + String(e.message || e).slice(0, 140)); }
   for (const a of arts){
     const url = repSafeUrl(a && a.url); if (!url) continue; const k = repUrlKey(url); if (seen.has(k)) continue;
     const sd = String(a.seendate || ''); const date = /^\d{8}T/.test(sd) ? `${sd.slice(0, 4)}-${sd.slice(4, 6)}-${sd.slice(6, 8)}` : null;
     if (!newsIsFresh(date)) continue; seen.add(k);
     const lower = String(a.title || '').toLowerCase(); const hit = names.find(n => lower.includes(n.toLowerCase())) || null;
-    items.push({ title: String(a.title || url).trim().slice(0, 220), url, sourceName: a.domain || repHost(url), publishedDate: date, summary: hit ? `Mentions ${hit}.` : null });
+    items.push({ title: String(a.title || url).trim().slice(0, 220), url, sourceName: a.domain || repHost(url), publishedDate: date, summary: hit ? `Mentions ${hit}.` : null, origin: 'gdelt' });
     if (items.length >= 6) break;
   }
+  // GDELT only looks back 7 days and matches exact names, so it often returns nothing. Top up from a web search of the same names.
+  if (items.length < 3 && process.env.PERPLEXITY_API_KEY){
+    const r = await newsPerplexityLane('competitors', `these companies: ${names.join(', ')} (new itineraries, ships or products, partnerships, pricing and promotions, leadership changes, awards, marketing campaigns and press coverage). Only include articles that are actually about these companies`);
+    for (const m of r.items){ const k = repUrlKey(m.url); if (seen.has(k)) continue; seen.add(k); items.push(m); if (items.length >= 6) break; }
+    if (r.note && /failed/.test(r.note)) notes.push(r.note);
+  }
+  const failedAll = !items.length && notes.some(n => /failed/.test(n));
   const now = new Date().toISOString();
   db.prepare('DELETE FROM news_feed_items WHERE feedKey = ? AND feedWeek = ?').run(feedKey, week);
   const ins = db.prepare('INSERT INTO news_feed_items (id, feedKey, feedWeek, title, url, sourceName, publishedDate, summary, origin, createdAt) VALUES (?,?,?,?,?,?,?,?,?,?)');
-  items.forEach(m => ins.run(generateId('NFI'), feedKey, week, m.title, m.url, m.sourceName, m.publishedDate, m.summary, 'gdelt', now));
+  items.forEach(m => ins.run(generateId('NFI'), feedKey, week, m.title, m.url, m.sourceName, m.publishedDate, m.summary, m.origin || 'gdelt', now));
   const runId = feedKey + '|' + week;
   db.prepare('DELETE FROM news_feed_runs WHERE id = ?').run(runId);
-  db.prepare('INSERT INTO news_feed_runs (id, feedKey, feedWeek, ranAt, status, note, itemCount) VALUES (?,?,?,?,?,?,?)').run(runId, feedKey, week, now, 'ok', null, items.length);
-  return { feedKey, status: 'ok', count: items.length, note: null };
+  db.prepare('INSERT INTO news_feed_runs (id, feedKey, feedWeek, ranAt, status, note, itemCount) VALUES (?,?,?,?,?,?,?)').run(runId, feedKey, week, now, failedAll ? 'failed' : 'ok', (notes.join(' ') || (items.length ? null : 'No news found about ' + names.join(', ') + ' in the last ' + NEWS_FRESH_DAYS + ' days.')), items.length);
+  return { feedKey, status: failedAll ? 'failed' : 'ok', count: items.length, note: notes.join(' ') || null };
 }
 function newsLaneItems(feedKey, accountId, limit){
   // Latest week that has rows for this lane, fresh items only, minus anything this account hid.
