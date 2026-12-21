@@ -19647,14 +19647,14 @@ async function vizReadout(accountId, b){
     if (pac && pac.abstract){ ctx += 'Demand pacing (year to date): ' + pac.abstract + '\n'; const ms = /[Ss]pend is (behind|ahead of|on) pace at ([\d.]+)%/.exec(pac.abstract), mi = /impressions are (behind|ahead of|on) pace at ([\d.]+)%/.exec(pac.abstract); if (ms) stats.push({ label: 'Spend pace', value: ms[2] + '%', tone: ms[1] === 'behind' ? 'bad' : '' }); if (mi) stats.push({ label: 'Impressions pace', value: mi[2] + '%', tone: mi[1] === 'behind' ? 'bad' : '' }); }
     if (roas && roas.abstract) ctx += 'Performance (year to date): ' + roas.abstract + '\n';
   } catch (e){}
-  if (!f && !cardText) return { text: '', stats: [], ai: false };
+  if (!f && (!cardText || !/\d/.test(cardText) || /^(loading|reading)/i.test(cardText))) return { text: '', stats: [], ai: false };  // nothing real to read yet (card still loading): say nothing rather than talk about other numbers
   stats.splice(2); if (f && f.top && f.top.share != null && f.additive) stats.push({ label: 'Largest share', value: f.top.label + ' ' + (Math.round(f.top.share * 10) / 10) + '%', tone: '' });
   let text = f ? plain : '', ai = false;
   try {
     const rows = f ? (b.data.labels || []).slice(0, 14).map((l, i) => `${l}: ${vizFmtNum(Number(b.data.series[0].values[i]) || 0, f.kind)}`).join('; ') : cardText;
     const prompt = `You are a marketing analyst writing a short readout under a chart for a busy marketing leader.\nChart: ${String(b.title || '').slice(0, 120)}${b.period ? ' (' + String(b.period).slice(0, 60) + ')' : ''}.\nThe numbers shown on the report at its default time frame (use only these, do not invent any): ${rows}.\n${ctx ? 'Other headline numbers for this account that you may tie in only if they genuinely help explain the story:\n' + ctx : ''}\nWrite 2 to 4 plain sentences: lead with the one thing that matters, say what it means for the plan or budget, and end with what to look at next. No headings, no bullets, no hype. Never state a number that is not given above.`;
-    const r = await callClaudeForJSON({ model: ANTHROPIC_STANDARD_MODEL, maxTokens: 260, timeoutMs: 20000, content: prompt, toolName: 'write_readout', toolDescription: 'Write the analyst readout.', schema: { type: 'object', properties: { text: { type: 'string' } }, required: ['text'] } });
-    if (r && r.text && String(r.text).length > 30){ text = String(r.text).slice(0, 700); ai = true; }
+    const r = await callClaudeForJSON({ model: ANTHROPIC_STANDARD_MODEL, maxTokens: 420, timeoutMs: 20000, content: prompt, toolName: 'write_readout', toolDescription: 'Write the analyst readout.', schema: { type: 'object', properties: { text: { type: 'string' } }, required: ['text'] } });
+    if (r && r.text && String(r.text).length > 30){ let t = String(r.text); if (t.length > 900){ t = t.slice(0, 900); const e = Math.max(t.lastIndexOf('. '), t.lastIndexOf('.')); if (e > 200) t = t.slice(0, e + 1); } text = t; ai = true; }
   } catch (e){ console.warn('[visualize/readout] AI unavailable, plain readout used:', e && e.message); }
   return { text, stats, ai };
 }
@@ -20854,7 +20854,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-window-41';
+const BUILD_STAMP = '2026-12-31-window-42';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
