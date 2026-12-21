@@ -20528,6 +20528,36 @@ function ga4ReadoutFacts(d, key){
   if (f.country || f.region) L.push('Data note: location-filtered numbers come from a separate location pull; users are approximate and tiny rows are grouped as (other).');
   return L.join('\n');
 }
+
+// Drivers behind a traffic change, from the stored GA4 data, so the readout can say what caused it without leaving the card (2026-12-21)
+function ga4DriverFacts(accountId, d, key){
+  const f = d.filter || {}; const geo = !!(f.country || f.region); const L = [];
+  const addDays = (iso, n) => { const t = new Date(iso + 'T00:00:00Z'); t.setUTCDate(t.getUTCDate() + n); return t.toISOString().slice(0, 10); };
+  let curFrom, curTo, prevFrom, prevTo, label;
+  if (d.compare && d.compare.from){ curFrom = d.from; curTo = d.to; prevFrom = d.compare.from; prevTo = d.compare.to; label = 'this window vs the comparison window'; }
+  else { curTo = d.to; curFrom = addDays(d.to, -27); prevTo = addDays(d.to, -28); prevFrom = addDays(d.to, -55); label = 'the last 28 days (' + curFrom + ' to ' + curTo + ') vs the 28 days before'; }
+  const N = v => Number(v) || 0; const num = v => Math.round(v).toLocaleString('en-US');
+  const two = (sqlBuilder) => { const a = sqlBuilder(curFrom, curTo), b = sqlBuilder(prevFrom, prevTo); const m = {}; a.forEach(r => { m[r.k] = { k: r.k, cur: N(r.s), prev: 0 }; }); b.forEach(r => { (m[r.k] = m[r.k] || { k: r.k, cur: 0, prev: 0 }).prev = N(r.s); }); return Object.values(m); };
+  const fmt = (arr, n) => arr.slice(0, n).map(x => (x.k || '(not set)') + ' ' + num(x.prev) + ' -> ' + num(x.cur) + ' (' + (x.cur - x.prev >= 0 ? '+' : '') + num(x.cur - x.prev) + ')').join('; ');
+  try {
+    const chan = two((a, b) => { if (!geo) return db.prepare('SELECT channelgroup AS k, SUM(sessions) AS s FROM account_ga4_daily WHERE accountid = ? AND day >= ? AND day <= ? GROUP BY channelgroup').all(accountId, a, b); const pr = [accountId, a, b]; const ex = ga4GeoCond(f, 1, 2, pr); return db.prepare("SELECT d3 AS k, SUM(m1) AS s FROM account_ga4_detail WHERE accountid = ? AND kind = 'geo_channel' AND day >= ? AND day <= ?" + ex + ' GROUP BY d3').all(...pr); });
+    const tc = chan.reduce((a, x) => a + x.cur, 0), tp = chan.reduce((a, x) => a + x.prev, 0);
+    if (tc || tp){ L.push('WHAT MOVED (' + label + '). Total sessions ' + num(tp) + ' -> ' + num(tc) + ' (' + (tc - tp >= 0 ? '+' : '') + num(tc - tp) + ').');
+      L.push('By channel group (before -> now, change), biggest movers first: ' + fmt(chan.slice().sort((x, y) => Math.abs(y.cur - y.prev) - Math.abs(x.cur - x.prev)), 6) + '.');
+      const camp = two((a, b) => { if (!geo) return db.prepare("SELECT campaign || ' [' || sourcemedium || ']' AS k, SUM(sessions) AS s FROM account_ga4_daily WHERE accountid = ? AND day >= ? AND day <= ? GROUP BY campaign, sourcemedium").all(accountId, a, b); const pr = [accountId, a, b]; const ex = ga4GeoCond(f, 1, 2, pr); return db.prepare("SELECT d3 || ' [' || d4 || ']' AS k, SUM(m1) AS s FROM account_ga4_detail WHERE accountid = ? AND kind = 'geo_campaign' AND day >= ? AND day <= ?" + ex + ' GROUP BY d3, d4').all(...pr); });
+      L.push('By campaign and source / medium, biggest movers: ' + fmt(camp.slice().sort((x, y) => Math.abs(y.cur - y.prev) - Math.abs(x.cur - x.prev)), 6) + '.');
+      const land = two((a, b) => { if (!geo) return db.prepare("SELECT d1 AS k, SUM(m1) AS s FROM account_ga4_detail WHERE accountid = ? AND kind = 'landing' AND day >= ? AND day <= ? GROUP BY d1").all(accountId, a, b); const pr = [accountId, a, b]; const ex = ga4GeoCond(f, 1, 2, pr); return db.prepare("SELECT d3 AS k, SUM(m1) AS s FROM account_ga4_detail WHERE accountid = ? AND kind = 'geo_landing' AND day >= ? AND day <= ?" + ex + ' GROUP BY d3').all(...pr); }).filter(x => x.k && x.k !== '(not set)');
+      if (land.length) L.push('By landing page, biggest movers: ' + fmt(land.slice().sort((x, y) => Math.abs(y.cur - y.prev) - Math.abs(x.cur - x.prev)), 5) + '.');
+      if (key === 'ga4-daily' && d.rows && d.rows.length){ const top = d.rows.slice().sort((a, b) => b.sessions - a.sessions).slice(0, 3);
+        const sp = top.map(r => { let c = []; try { c = geo ? [] : db.prepare("SELECT channelgroup AS k, SUM(sessions) AS s FROM account_ga4_daily WHERE accountid = ? AND day = ? GROUP BY channelgroup ORDER BY 2 DESC LIMIT 2").all(accountId, r.day); } catch (e){} return r.day + ' (' + num(r.sessions) + ' sessions' + (c.length ? '; mostly ' + c.map(x => (x.k || '(not set)') + ' ' + num(N(x.s))).join(', ') : '') + ')'; });
+        L.push('Biggest days and what they were made of: ' + sp.join('; ') + '.'); }
+      const ev = two((a, b) => { if (geo) return []; return db.prepare("SELECT d1 AS k, SUM(m2) AS s FROM account_ga4_detail WHERE accountid = ? AND kind = 'events' AND day >= ? AND day <= ? GROUP BY d1 HAVING SUM(m2) > 0").all(accountId, a, b); });
+      if (ev.length) L.push('Key events by name, biggest movers: ' + fmt(ev.slice().sort((x, y) => Math.abs(y.cur - y.prev) - Math.abs(x.cur - x.prev)), 4) + '.');
+    }
+  } catch (e){ console.warn('[ga4-readout] driver facts failed:', e && e.message); }
+  return L.join('\n');
+}
+const GA4_CARD_LINK_NAMES = ['Daily website traffic', 'Website traffic by channel', 'Website traffic by campaign', 'Website traffic by campaign ID', 'Website events', 'Website landing pages', 'Website engagement by channel', 'Google Ads search traffic on the website', 'Website device and location', 'Website traffic by city and DMA'];
 async function ga4Readout(accountId, b){
   const key = String(b.report || ''); if (!GA4_REPORTS[key]) return { text: '', why: 'unknown report' };
   const from = pdDay(b.from), to = pdDay(b.to); if (!from || !to) return { text: '', why: 'no dates' };
@@ -20535,8 +20565,8 @@ async function ga4Readout(accountId, b){
   const f = { country: String(b.country || '').slice(0, 80), region: String(b.region || '').slice(0, 80), dma: String(b.dma || '').slice(0, 20), city: String(b.city || '').slice(0, 80) };
   const d = ga4Report(accountId, key, from, to, okC ? cF : null, okC ? cT : null, f);
   if (!d.hasData) return { text: '', why: 'no traffic is stored for this window and location' };
-  const facts = ga4ReadoutFacts(d, key);
-  const prompt = 'You are a senior digital marketing analyst reading a website traffic report (Google Analytics 4) for a busy marketing leader at a cruise company.\n\nFACTS (use only these; never state a number that is not here; if something cannot be known from them, say so):\n' + facts + '\n\nWrite 4 to 6 plain sentences, no headings or bullets:\n1. Lead with the single most important thing that changed or stands out, with its numbers.\n2. Say the likely driver, based only on the facts (channel mix, weekly trend, a spike, engagement rate). Say plainly when the facts cannot tell the cause.\n3. Say what it means for marketing spend or the plan.\n4. Give one or two specific next actions (what to check or change, and where in the platform data to look).\nIf the comparison window is present, anchor the story on the change against it. Sessions are visits, users are people, key events are conversions-type actions; do not mix them up. Note any data limit that could change the conclusion.';
+  let facts = ga4ReadoutFacts(d, key); const drv = (key === 'ga4-daily' || key === 'ga4-channels' || key === 'ga4-campaigns') ? ga4DriverFacts(accountId, d, key) : ''; if (drv) facts += '\n' + drv;
+  const prompt = 'You are a senior digital marketing analyst reading a website traffic report (Google Analytics 4) for a busy marketing leader at a cruise company.\n\nFACTS (use only these; never state a number that is not here; if something cannot be known from them, say so):\n' + facts + '\n\nWrite 4 to 6 plain sentences, no headings or bullets:\n1. Lead with the single most important thing that changed or stands out, with its numbers.\n2. Say what caused the change, from the WHAT MOVED facts: name the channel groups, campaigns, landing pages or days that account for most of it, with their before and after numbers and their share of the total change. Say plainly when the facts cannot tell the cause.\n3. Say what it means for marketing spend or the plan.\n4. Give one or two specific next actions. Everything stays inside this platform: when you point the reader to more detail, name the card in double square brackets, using exactly one of these names: ' + GA4_CARD_LINK_NAMES.filter(n => n !== d.title).map(n => '[[' + n + ']]').join(', ') + '. Never send the reader to Google Analytics or any other tool.\nIf the comparison window is present, anchor the story on the change against it. Sessions are visits, users are people, key events are conversions-type actions; do not mix them up. Note any data limit that could change the conclusion.';
   let why = '', text = '';
   try {
     const r = await Promise.race([callClaudeForJSON({ model: ANTHROPIC_STANDARD_MODEL, maxTokens: 650, timeoutMs: 25000, content: prompt, toolName: 'write_readout', toolDescription: 'Write the analyst readout.', schema: { type: 'object', properties: { text: { type: 'string' } }, required: ['text'] } }), new Promise((_, rej) => setTimeout(() => rej(new Error('the AI did not answer within 30 seconds')), 30000))]);
@@ -20544,7 +20574,7 @@ async function ga4Readout(accountId, b){
     if (text.length < 40){ why = 'the AI answered with too little text'; text = ''; }
     else if (text.length > 1400){ text = text.slice(0, 1400); const e = text.lastIndexOf('.'); if (e > 300) text = text.slice(0, e + 1); }
   } catch (e){ why = String(e && e.message || e).slice(0, 200); console.warn('[ga4-readout] failed:', e && e.stack || e && e.message); }
-  return { text, why };
+  return { text, why, links: GA4_CARD_LINK_NAMES };
 }
 function dmDailyMetrics(src, from, to){
   const days = {}; const estimated = new Set();
@@ -20903,7 +20933,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-window-55';
+const BUILD_STAMP = '2026-12-31-window-56';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
