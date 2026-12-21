@@ -19641,7 +19641,7 @@ async function vizReadout(accountId, b){
   const cardText = String(b.text || '').replace(/\s+/g, ' ').trim().slice(0, 2500);
   const stats = [];
   let ctx = '';
-  try {
+  if (f || !cardText) try {  // a card that supplies its own text is read on that text alone; account pacing is not pulled in (it made readouts drift off topic and added load)
     const g = gpCached('cards|' + accountId + '|{"preset":"ytd"}', 60000, () => buildGpCards(accountId, { preset: 'ytd' }));
     const pac = (g.cards || []).find(c => c.key === 'pacing'); const roas = (g.cards || []).find(c => c.key === 'roas');
     if (pac && pac.abstract){ ctx += 'Demand pacing (year to date): ' + pac.abstract + '\n'; const ms = /[Ss]pend is (behind|ahead of|on) pace at ([\d.]+)%/.exec(pac.abstract), mi = /impressions are (behind|ahead of|on) pace at ([\d.]+)%/.exec(pac.abstract); if (ms) stats.push({ label: 'Spend pace', value: ms[2] + '%', tone: ms[1] === 'behind' ? 'bad' : '' }); if (mi) stats.push({ label: 'Impressions pace', value: mi[2] + '%', tone: mi[1] === 'behind' ? 'bad' : '' }); }
@@ -20854,7 +20854,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-window-44';
+const BUILD_STAMP = '2026-12-31-window-46';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
