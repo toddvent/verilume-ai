@@ -20933,7 +20933,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-window-57';
+const BUILD_STAMP = '2026-12-31-window-59';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -40769,7 +40769,7 @@ async function handleRequestInner(req, res) {
         dbReachable, dbMs, ...(dbError ? { dbError } : {}),
         queues: { claude: aiQueues.anthropic.snapshot(), openai: aiQueues.openai.snapshot(), xai: aiQueues.xai.snapshot(), gemini: aiQueues.gemini.snapshot(), voice: voiceQueue.snapshot() },
         dbHost: (() => { try { return process.env.DATABASE_URL ? new URL(process.env.DATABASE_URL).hostname : null; } catch (e){ return 'unparseable DATABASE_URL'; } })(),
-        buildStamp: BUILD_STAMP, docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
+        buildStamp: BUILD_STAMP, weeklyJobs: (() => { try { return wjStatus(); } catch (e){ return null; } })(), docs: { loaded: !!VLDOCS, pdf: !!(VLDOCS && VLDOCS.available()), error: VLDOCS_ERR || (VLDOCS && VLDOCS.error ? VLDOCS.error() : '') || null },
         interviewWeeklyCap: INTERVIEW_WEEKLY_CAP,
         xaiPrModel: (process.env.XAI_PR_MODEL || '').trim() || null,
         // 2026-09-27 — which vendor integrations this running instance has
@@ -48380,24 +48380,7 @@ Submit your response via the campaign_intake_turn tool.`;
     if (req.method === 'GET' && parts.length === 3 && parts[0] === 'api' && parts[1] === 'cron' && parts[2] === 'news-feed'){
       if (!process.env.CRON_SECRET) return sendJson(res, 501, { error: 'CRON_SECRET is not configured — refusing to run an unauthenticated cron endpoint.' });
       if ((req.headers['authorization'] || '') !== `Bearer ${process.env.CRON_SECRET}`) return sendJson(res, 401, { error: 'unauthorized' });
-      const out = { feeds: [], competitors: { swept: 0, failed: [], remaining: 0 } };
-      const deadline = Date.now() + 95000;
-      // Shared lanes first (six Perplexity calls, run together), then competitors per account (GDELT, spaced).
-      // One lane at a time with a short pause: all six at once tripped Perplexity's rate limit (HTTP 429) on 2026-10-15.
-      for (const k of ['ai_marketing', ...Object.keys(NEWS_GROUPS)]){
-        out.feeds.push(await newsRefreshFeed(k).catch(e => ({ feedKey: k, status: 'failed', note: e.message })));
-        await new Promise(r => setTimeout(r, 2500));
-      }
-      const week = bdWeekStart(new Date());
-      const accts = db.prepare('SELECT accountId FROM accounts WHERE paidTier IS NOT NULL AND archivedAt IS NULL').all().map(a => aliasVal(a, 'accountId'))
-        .filter(id => !db.prepare('SELECT id FROM news_feed_runs WHERE id = ?').get('competitors:' + id + '|' + week));
-      for (let i = 0; i < accts.length; i++){
-        if (Date.now() > deadline){ out.competitors.remaining = accts.length - i; break; }
-        const r = await newsRefreshCompetitors(accts[i]).catch(e => ({ status: 'failed', note: e.message }));
-        if (r.status === 'failed') out.competitors.failed.push({ accountId: accts[i], note: r.note }); else out.competitors.swept++;
-        if (r.status === 'ok') await repSleep(5200);
-      }
-      return sendJson(res, 200, out);
+      return sendJson(res, 200, await runNewsCron(95000));
     }
 
     // GET /api/cron/brain-dump — runs and posts the weekly Brain Dump for every paid account.
@@ -63222,6 +63205,97 @@ function enforceRlsOnPublicTables(){
   } catch (e) { console.error('[rls-sweep] check failed:', (e && e.message) || e); }
 }
 
+// The weekly external-news pull, shared by GET /api/cron/news-feed and the built-in weekly scheduler.
+async function runNewsCron(budgetMs){
+  const out = { feeds: [], competitors: { swept: 0, failed: [], remaining: 0 } };
+  const deadline = Date.now() + budgetMs;
+  // Shared lanes first (six Perplexity calls, run together), then competitors per account (GDELT, spaced).
+  // One lane at a time with a short pause: all six at once tripped Perplexity's rate limit (HTTP 429) on 2026-10-15.
+  for (const k of ['ai_marketing', ...Object.keys(NEWS_GROUPS)]){
+    out.feeds.push(await newsRefreshFeed(k).catch(e => ({ feedKey: k, status: 'failed', note: e.message })));
+    await new Promise(r => setTimeout(r, 2500));
+  }
+  const week = bdWeekStart(new Date());
+  const accts = db.prepare('SELECT accountId FROM accounts WHERE paidTier IS NOT NULL AND archivedAt IS NULL').all().map(a => aliasVal(a, 'accountId'))
+    .filter(id => !db.prepare('SELECT id FROM news_feed_runs WHERE id = ?').get('competitors:' + id + '|' + week));
+  for (let i = 0; i < accts.length; i++){
+    if (Date.now() > deadline){ out.competitors.remaining = accts.length - i; break; }
+    const r = await newsRefreshCompetitors(accts[i]).catch(e => ({ status: 'failed', note: e.message }));
+    if (r.status === 'failed') out.competitors.failed.push({ accountId: accts[i], note: r.note }); else out.competitors.swept++;
+    if (r.status === 'ok') await repSleep(5200);
+  }
+  return out;
+}
+
+// ===== Built-in weekly jobs scheduler (2026-12-21) =====
+// Why: the curated-news refresh and the Brain Dump only ran when something outside the server called /api/cron/news-feed and
+// /api/cron/brain-dump. Nothing was calling them (last automatic news run 2026-10-19; no automatic Brain Dump edition on file), so the
+// server now runs them itself. Every Monday from 13:00 UTC: news first, then a Brain Dump for every paid account. A missed Monday is
+// caught up on the next look any day that week. The old cron endpoints still work; this skips anything already done this week.
+// State lives in news_feed_runs under ids starting "sched-" so a restart or a second instance never repeats work.
+const WJ_LOCK_ID = 'sched-lock';
+function wjRow(id){ return db.prepare('SELECT * FROM news_feed_runs WHERE id = ?').get(id); }
+function wjMark(id, week, status, note, attempts){ db.prepare('DELETE FROM news_feed_runs WHERE id = ?').run(id); db.prepare('INSERT INTO news_feed_runs (id, feedKey, feedWeek, ranAt, status, note, itemCount) VALUES (?,?,?,?,?,?,?)').run(id, 'sched', week, new Date().toISOString(), status, note ? String(note).slice(0, 300) : null, attempts || 0); }
+function wjTakeLock(){
+  const iso = new Date().toISOString(), stale = new Date(Date.now() - 25 * 60000).toISOString();
+  try { db.prepare('INSERT INTO news_feed_runs (id, feedKey, feedWeek, ranAt, status, note, itemCount) VALUES (?,?,?,?,?,?,?)').run(WJ_LOCK_ID, 'sched', 'lock', iso, 'running', null, 0); return true; } catch (e){ /* row exists */ }
+  const r = db.prepare("UPDATE news_feed_runs SET ranAt = ?, status = 'running' WHERE id = ? AND (status <> 'running' OR ranAt < ?)").run(iso, WJ_LOCK_ID, stale);
+  return !!(r && r.changes > 0);
+}
+function wjFreeLock(){ try { db.prepare("UPDATE news_feed_runs SET status = 'idle' WHERE id = ?").run(WJ_LOCK_ID); } catch (e){} }
+function wjPaidAccounts(){ return db.prepare('SELECT accountId FROM accounts WHERE paidTier IS NOT NULL AND archivedAt IS NULL').all().map(a => aliasVal(a, 'accountId')); }
+function wjMissingEditions(week){ return wjPaidAccounts().filter(id => !db.prepare('SELECT accountId FROM brain_dump_weeks WHERE accountId = ? AND weekStart = ? AND postedAt IS NOT NULL').get(id, week)); }
+function wjNewsState(week){
+  const r = wjRow('sched-news|' + week); const attempts = r ? Number(aliasVal(r, 'itemCount')) || 0 : 0; const status = r ? r.status : null; const ranAt = r ? aliasVal(r, 'ranAt') : null;
+  const waiting = status === 'failed' && ranAt && Date.now() - new Date(ranAt).getTime() < 60 * 60000;
+  return { status, attempts, done: status === 'ok', gaveUp: status !== 'ok' && attempts >= 4, waiting };
+}
+function wjStatus(){
+  const week = bdWeekStart(new Date()); const n = wjNewsState(week);
+  let missing = null; try { missing = wjMissingEditions(week).length; } catch (e){}
+  return { schedulerOn: wjOn, week, runsFrom: week + 'T13:00:00Z', news: n.status || 'not run yet', newsAttempts: n.attempts, brainDumpAccountsWaiting: missing };
+}
+let wjBusy = false, wjOn = false, wjTimer = null;
+async function weeklyJobsTick(){
+  if (wjBusy) return; wjBusy = true;
+  try {
+    const now = new Date(), week = bdWeekStart(now);
+    if (now < new Date(week + 'T13:00:00Z')) return;
+    const ns = wjNewsState(week); const needNews = !ns.done && !ns.gaveUp && !ns.waiting; const missing = wjMissingEditions(week);
+    const dumpReady = ns.done || ns.gaveUp || ns.attempts >= 3;
+    if (!needNews && !(dumpReady && missing.length)) return;
+    if (!wjTakeLock()) return;
+    try {
+      if (needNews){
+        const attempts = ns.attempts + 1; wjMark('sched-news|' + week, week, 'running', null, attempts);
+        let out = null, err = null; try { out = await runNewsCron(10 * 60 * 1000); } catch (e){ err = e; }
+        const ok = out && (out.feeds || []).filter(f => f && f.status === 'ok').length; const left = out && out.competitors ? out.competitors.remaining : 0;
+        const note = err ? err.message : (out.feeds || []).map(f => f.feedKey + ':' + f.status).join(' ') + ' competitors ' + out.competitors.swept + (left ? ' (' + left + ' left)' : '');
+        wjMark('sched-news|' + week, week, err || !ok ? 'failed' : left > 0 ? 'partial' : 'ok', note, attempts);
+        console.log('[weekly-jobs] news pull for ' + week + ': ' + (err || !ok ? 'failed' : left > 0 ? 'partial' : 'ok') + ' — ' + note);
+      }
+      const ns2 = wjNewsState(week);
+      if (ns2.done || ns2.gaveUp || ns2.attempts >= 3){
+        const t0 = Date.now(); const todo = wjMissingEditions(week);
+        for (const id of todo){
+          if (Date.now() - t0 > 8 * 60 * 1000) break;
+          const mk = 'sched-bd|' + week + '|' + id; const prev = wjRow(mk); const att = prev ? Number(aliasVal(prev, 'itemCount')) || 0 : 0;
+          if (att >= 3 || (prev && prev.status === 'failed' && Date.now() - new Date(aliasVal(prev, 'ranAt')).getTime() < 30 * 60000)) continue;
+          try { await postBrainDump(id); wjMark(mk, week, 'ok', null, att + 1); console.log('[weekly-jobs] Brain Dump posted for ' + id + ' (week ' + week + ')'); }
+          catch (e){ wjMark(mk, week, 'failed', e && e.message, att + 1); console.error('[weekly-jobs] Brain Dump failed for ' + id + ':', e && e.message); }
+        }
+      }
+    } finally { wjFreeLock(); }
+  } catch (e){ console.error('[weekly-jobs] tick failed:', e && e.message); }
+  finally { wjBusy = false; }
+}
+function startWeeklyJobs(){
+  if (wjTimer || String(process.env.WEEKLY_JOBS_OFF || '') === '1') return;
+  wjOn = true; setTimeout(() => weeklyJobsTick(), 90 * 1000); wjTimer = setInterval(() => weeklyJobsTick(), 15 * 60 * 1000); if (wjTimer.unref) wjTimer.unref();
+  console.log('[weekly-jobs] scheduler on: news pull and Brain Dump every Monday from 13:00 UTC, with same-week catch-up');
+}
+// ===== end weekly jobs =====
+
 if (require.main === module) {
   const server = http.createServer(handleRequest);
   const PORT = process.env.PORT || 8787;
@@ -63263,6 +63337,7 @@ if (require.main === module) {
   if (VL_ROLE !== 'api') try { startGa4Worker(); startGa4DailySchedule(); } catch (e){ console.error('[ga4-daily] could not start:', e && e.message); }
   if (VL_ROLE !== 'api') try { startMetaDailySchedule(); } catch (e){ console.error('[meta-daily] could not start:', e && e.message); }
   if (VL_ROLE !== 'worker') try { startBenchSchedule(); } catch (e){ console.error('[benchmarks] could not start:', e && e.message); }
+  if (VL_ROLE !== 'worker') try { startWeeklyJobs(); } catch (e){ console.error('[weekly-jobs] could not start:', e && e.message); }
   if (VL_ROLE !== 'worker') try { startCredentialReminders(); } catch (e){ console.error('[credentials] could not start:', e && e.message); }
   if (VL_ROLE !== 'worker') try { backfillClientStatus(); } catch (e){ console.error('[client-status] could not start:', e && e.message); }
   if (VL_ROLE !== 'api') try { startGoogleAdsDailySchedule(); } catch (e){ console.error('[gads-daily] could not start:', e && e.message); }
