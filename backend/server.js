@@ -20933,7 +20933,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-window-62';
+const BUILD_STAMP = '2026-12-31-window-64';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -25477,6 +25477,10 @@ async function bdCompetitorWatch(accountId, now, prevComp){
       .filter(e => e.headline && e.url && ((e.seen && e.seen >= since) || (e.date && e.date >= since.slice(0, 10))))
       .slice(0, 8).map(e => { delete e.seen; return e; });
   } catch (e){ console.warn('[brain-dump] competitor events read failed:', e.message); }
+  try {
+    out.updates = db.prepare("SELECT * FROM competitor_weekly_log WHERE accountId = ? AND kind IN ('filing','price','promo') ORDER BY seenat DESC LIMIT 60").all(accountId)
+      .filter(r => (aliasVal(r, 'seenat') || '') >= since).slice(0, 10).map(r => ({ competitor: aliasVal(r, 'cname'), kind: r.kind, line: r.headline, detail: r.detail || null, url: r.url || null, date: aliasVal(r, 'evdate') || null }));
+  } catch (e){ out.updates = []; }
   try { const acct = db.prepare('SELECT * FROM accounts WHERE accountId = ?').get(accountId); const o = acct ? aicOpportunity(accountId, acct) : null; if (o && o.totals.questions) out.ai = { questions: o.totals.questions, contested: o.totals.contested, lost: o.totals.lost, topSource: o.opportunities[0] ? { host: o.opportunities[0].host, type: o.opportunities[0].typeLabel, questions: o.opportunities[0].questions } : null, lastRun: o.lastRun }; } catch (e){}
   const snap = bdCompSnapshot(accountId);
   out.monitored = Object.keys(snap).length;
@@ -60192,6 +60196,69 @@ Submit the rewritten copy with the submit_copy tool.`;
       try { sotCache.clear(); } catch (e){}
       return sendJson(res, 200, { accountId, saved: clean.length, provider, dtcRows: clean.filter(r => r.channelClass === 'dtc').length, updatedAt: now, receipt: body.fileName ? out.receipt : null });
     }
+    // ===== Warehouse connector (Snowflake) routes — 2026-12-21 =====
+    // GET /api/accounts/:id/warehouse ; POST .../warehouse/{key|connection|test|browse|source|sync|disconnect}
+    if (parts.length >= 4 && parts[0] === 'api' && parts[1] === 'accounts' && parts[3] === 'warehouse' && parts.length <= 5){
+      const accountId = decodeURIComponent(parts[2]);
+      if (!requireAccount(req, res, accountId)) return;
+      const sub = parts[4] || '';
+      try {
+        if (req.method === 'GET' && !sub){
+          const row = sfwConnRow(accountId);
+          return sendJson(res, 200, { accountId, provider: 'snowflake', sealingReady: !!pbKeyBytes(), historyChoices: SFW_HISTORY_CHOICES, connection: sfwConnPublic(row),
+            publicKey: row && row.public_key ? row.public_key : null, setupScript: row && row.public_key ? sfwSetupScript(row, row.public_key) : null, sources: sfwSourcesView(accountId), syncing: !!sfwRunning[accountId] });
+        }
+        if (req.method !== 'POST' && req.method !== 'DELETE') return sendJson(res, 405, { error: 'method not allowed' });
+        const body = req.method === 'POST' ? await readBody(req) : {};
+        const now = new Date().toISOString();
+        if (sub === 'key'){
+          if (!pbKeyBytes()) return sendJson(res, 500, { error: 'The server has no encryption key set (BILLING_ENCRYPTION_KEY or META_TOKEN_KEY), so a private key cannot be stored safely. Ask Verilume support to set one.' });
+          const kp = crypto.generateKeyPairSync('rsa', { modulusLength: 2048, publicKeyEncoding: { type: 'spki', format: 'pem' }, privateKeyEncoding: { type: 'pkcs8', format: 'pem' } });
+          const sealed = pbSeal(kp.privateKey); const ex = sfwConnRow(accountId);
+          if (ex) db.prepare("UPDATE account_warehouse_connections SET public_key = ?, private_sealed = ?, status = 'key_created', last_test_ok = NULL, last_test_note = NULL, updated_at = ? WHERE account_id = ?").run(kp.publicKey, sealed, now, accountId);
+          else db.prepare('INSERT INTO account_warehouse_connections (account_id, provider, history_months, status, public_key, private_sealed, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?)').run(accountId, 'snowflake', 13, 'key_created', kp.publicKey, sealed, now, now);
+          const row = sfwConnRow(accountId); return sendJson(res, 200, { accountId, connection: sfwConnPublic(row), publicKey: kp.publicKey, setupScript: sfwSetupScript(row, kp.publicKey), rotated: !!ex });
+        }
+        if (sub === 'connection'){
+          const row = sfwConnRow(accountId); if (!row || !row.private_sealed) return sendJson(res, 400, { error: 'Create the key first.' });
+          const clean = (v, n) => String(v == null ? '' : v).trim().slice(0, n || 120);
+          let ident; try { ident = sfwAccountParts(body.identifier).raw; } catch (e){ return sendJson(res, 400, { error: e.message }); }
+          const user = clean(body.user, 100); if (!/^[A-Za-z0-9_$.-]{1,100}$/.test(user)) return sendJson(res, 400, { error: 'Enter the Snowflake user name Verilume will sign in as (for example VERILUME_SVC).' });
+          const hm = SFW_HISTORY_CHOICES.indexOf(Number(body.historyMonths)) >= 0 ? Number(body.historyMonths) : (Number(row.history_months) || 13);
+          db.prepare("UPDATE account_warehouse_connections SET identifier = ?, sf_user = ?, sf_role = ?, sf_warehouse = ?, sf_database = ?, sf_schema = ?, history_months = ?, status = 'saved', updated_at = ? WHERE account_id = ?")
+            .run(ident, user, clean(body.role), clean(body.warehouse), clean(body.database), clean(body.schema), hm, now, accountId);
+          const r2 = sfwConnRow(accountId); return sendJson(res, 200, { accountId, connection: sfwConnPublic(r2), setupScript: sfwSetupScript(r2, r2.public_key) });
+        }
+        if (sub === 'test'){ const r = await sfwTest(accountId); return sendJson(res, 200, Object.assign({ accountId, connection: sfwConnPublic(sfwConnRow(accountId)) }, r)); }
+        if (sub === 'browse'){ const r = await sfwBrowse(accountId, body); return sendJson(res, 200, r); }
+        if (sub === 'source'){
+          const source = String(body.source || ''); const spec = SFW_SOURCES[source]; if (!spec) return sendJson(res, 400, { error: 'Unknown source.' });
+          if (body.remove){ db.prepare('DELETE FROM account_warehouse_sources WHERE account_id = ? AND source = ?').run(accountId, source); return sendJson(res, 200, { accountId, sources: sfwSourcesView(accountId) }); }
+          const t = body.table || {}; if (!t.database || !t.schema || !t.name) return sendJson(res, 400, { error: 'Choose the table first.' });
+          const columns = {}; spec.fields.forEach(f => { const v = body.columns && body.columns[f[0]]; if (v) columns[f[0]] = String(v).slice(0, 200); });
+          const constants = {}; const bc = body.constants || {}; if (bc.leadType) constants.leadType = String(bc.leadType).slice(0, 40); if (bc.source) constants.source = String(bc.source).slice(0, 80); if (bc.provider) constants.provider = /invoca/i.test(bc.provider) ? 'invoca' : 'ringcentral';
+          const cfg = { table: { database: String(t.database), schema: String(t.schema), name: String(t.name) }, columns, constants };
+          const ex = sfwSourceRow(accountId, source);
+          if (ex) db.prepare('UPDATE account_warehouse_sources SET config_json = ?, enabled = ? WHERE account_id = ? AND source = ?').run(JSON.stringify(cfg), body.enabled === false ? 0 : 1, accountId, source);
+          else db.prepare('INSERT INTO account_warehouse_sources (account_id, source, config_json, enabled) VALUES (?,?,?,?)').run(accountId, source, JSON.stringify(cfg), body.enabled === false ? 0 : 1);
+          return sendJson(res, 200, { accountId, sources: sfwSourcesView(accountId) });
+        }
+        if (sub === 'sync'){
+          if (sfwRunning[accountId]) return sendJson(res, 200, { accountId, started: false, running: true });
+          const src = body.source ? String(body.source) : null; sfwSyncAccount(accountId, src).catch(e => console.error('[warehouse-sync]', e && e.message));
+          return sendJson(res, 200, { accountId, started: true });
+        }
+        if (sub === 'history'){
+          const hm = Number(body.historyMonths); if (SFW_HISTORY_CHOICES.indexOf(hm) < 0) return sendJson(res, 400, { error: 'Choose 3, 6, 13 or 25 months.' });
+          db.prepare('UPDATE account_warehouse_connections SET history_months = ?, updated_at = ? WHERE account_id = ?').run(hm, now, accountId); return sendJson(res, 200, { accountId, connection: sfwConnPublic(sfwConnRow(accountId)) });
+        }
+        if (sub === 'disconnect' || (req.method === 'DELETE' && !sub)){
+          db.prepare('DELETE FROM account_warehouse_connections WHERE account_id = ?').run(accountId); db.prepare('DELETE FROM account_warehouse_sources WHERE account_id = ?').run(accountId);
+          return sendJson(res, 200, { accountId, disconnected: true, note: 'The connection and its saved key were removed. Data already loaded stays in place.' });
+        }
+        return sendJson(res, 404, { error: 'unknown warehouse route' });
+      } catch (e){ return sendJson(res, 400, { error: String(e && e.message || e).slice(0, 400) }); }
+    }
     // DELETE /api/accounts/:id/lead-counts?year=&month=[&source=&leadType=&formName=]
     if (req.method === 'DELETE' && parts.length === 4 && parts[0] === 'api' && parts[1] === 'accounts' && parts[3] === 'lead-counts'){
       const accountId = decodeURIComponent(parts[2]);
@@ -63249,6 +63316,462 @@ async function runNewsCron(budgetMs){
   return out;
 }
 
+// ===== Warehouse connector: Snowflake (2026-12-21) =====
+// Route 1 of 3 (warehouse, then direct connections, then uploads). The client's own Snowflake is read with a read-only service user and
+// a key pair Verilume generates per account (the private key is sealed here and never shown; the client's IT team only ever gets the
+// public key and a setup script). Tables are browsed and mapped on screen; four sources are supported: transactions, leads by day,
+// media delivery and spend by day, and calls. Rows are rolled up to the shapes the uploads already use and saved through the SAME upload
+// routes (loopback), so receipts, replace-the-months rules and every report work unchanged.
+db.exec(`CREATE TABLE IF NOT EXISTS account_warehouse_connections (
+  account_id TEXT PRIMARY KEY, provider TEXT, identifier TEXT, sf_user TEXT, sf_role TEXT, sf_warehouse TEXT, sf_database TEXT, sf_schema TEXT,
+  public_key TEXT, private_sealed TEXT, history_months INTEGER, status TEXT, last_test_at TEXT, last_test_ok INTEGER, last_test_note TEXT, created_at TEXT, updated_at TEXT)`);
+db.exec(`CREATE TABLE IF NOT EXISTS account_warehouse_sources (
+  account_id TEXT NOT NULL, source TEXT NOT NULL, config_json TEXT, enabled INTEGER DEFAULT 1, last_sync_at TEXT, last_status TEXT, last_note TEXT, last_rows INTEGER, last_data_day TEXT, PRIMARY KEY (account_id, source))`);
+db.exec(`CREATE TABLE IF NOT EXISTS account_lead_daily (
+  account_id TEXT NOT NULL, day TEXT NOT NULL, source TEXT NOT NULL, lead_type TEXT NOT NULL, form_name TEXT NOT NULL DEFAULT '', leads REAL, bookings REAL, updated_at TEXT, PRIMARY KEY (account_id, day, source, lead_type, form_name))`);
+const SFW_HISTORY_CHOICES = [3, 6, 13, 25];
+const SFW_SOURCES = {
+  transactions: { label: 'Transactions', blurb: 'One row per guest on a booking, as in the customer transaction file.', dateField: 'bookingDate',
+    fields: [['bookingCode', 'Booking number', 1, ['bookingcode', 'bookingnumber', 'bookingid', 'confirmationnumber', 'confirmation', 'reservationid', 'transactionid', 'ordernumber']],
+      ['bookingDate', 'Booking date and time', 1, ['bookingdate', 'bookingdatetime', 'bookedat', 'bookeddate', 'transactiondate', 'orderdate', 'createdat', 'createddate']],
+      ['grossRevenue', 'Gross revenue', 0, ['grossrevenue', 'gross', 'revenue', 'totalrevenue', 'amount', 'totalprice', 'grossamount']],
+      ['netRevenue', 'Net revenue', 0, ['netrevenue', 'net', 'netamount']], ['bookingStatus', 'Booking status', 0, ['bookingstatus', 'status']], ['bookingType', 'Booking type', 0, ['bookingtype', 'type', 'channel']],
+      ['promoType', 'Promotion', 0, ['promotype', 'promo', 'promotion', 'promocode', 'offer']], ['sailDate', 'Sail or travel date', 0, ['saildate', 'traveldate', 'departuredate', 'startdate', 'eventstart']],
+      ['tripDays', 'Trip length (days)', 0, ['tripdays', 'tripnights', 'nights', 'lengthdays', 'duration', 'days']], ['productGroup', 'Product group', 0, ['productgroup', 'product', 'productline', 'category']],
+      ['creativeFocus', 'Creative focus / region', 0, ['creativefocus', 'region', 'destination', 'market']], ['age', 'Guest age', 0, ['age', 'guestage']], ['guestState', 'Guest state', 0, ['gueststate', 'state', 'stateprovince']],
+      ['guestPostalCode', 'Guest postal code', 0, ['guestpostalcode', 'postalcode', 'zip', 'zipcode', 'postcode']], ['guestCountry', 'Guest country', 0, ['guestcountry', 'country']],
+      ['agencyCode', 'Agency code', 0, ['agencycode', 'agentcode', 'iata']], ['agencyName', 'Agency name', 0, ['agencyname', 'agentname', 'agency']]] },
+  leads_daily: { label: 'Leads by day', blurb: 'One row per lead, or one row per day with a count. Rolled up to months for reports; the daily detail is kept.', dateField: 'date',
+    fields: [['date', 'Lead date', 1, ['date', 'leaddate', 'createddate', 'createdat', 'day', 'submitteddate', 'submittedat', 'timestamp']],
+      ['source', 'Lead source', 0, ['source', 'leadsource', 'utmsource', 'channel', 'origin']], ['leadType', 'Lead type', 0, ['leadtype', 'type', 'leadcategory', 'segment']],
+      ['formName', 'Form name', 0, ['formname', 'form', 'campaign', 'formid']], ['count', 'Number of leads (leave blank if each row is one lead)', 0, ['count', 'leads', 'leadcount', 'totalleads', 'numleads']],
+      ['bookings', 'Bookings from the lead', 0, ['bookings', 'booked', 'converted', 'conversions']]] },
+  media_daily: { label: 'Media delivery and spend by day', blurb: 'Daily impressions, clicks and spend by channel. Rolled up to months.', dateField: 'date',
+    fields: [['date', 'Date', 1, ['date', 'day', 'reportdate', 'segmentsdate']], ['sourceChannel', 'Channel', 1, ['channel', 'sourcechannel', 'mediachannel', 'platform', 'medium', 'network']],
+      ['publisher', 'Publisher / account', 0, ['publisher', 'accountname', 'site', 'vendor', 'partner']], ['tactic', 'Tactic / campaign', 0, ['tactic', 'campaign', 'campaignname', 'adgroup']],
+      ['spend', 'Spend', 1, ['spend', 'cost', 'amountspent', 'costusd', 'mediacost']], ['impressions', 'Impressions', 0, ['impressions', 'imps']], ['clicks', 'Clicks', 0, ['clicks', 'linkclicks']],
+      ['leads', 'Leads', 0, ['leads', 'conversions', 'results']], ['calls', 'Calls', 0, ['calls', 'phonecalls']]] },
+  calls: { label: 'Calls', blurb: 'One row per call (or one row per day and queue with a count). Rolled up to months by location and queue.', dateField: 'date',
+    fields: [['date', 'Call date', 1, ['date', 'calldate', 'starttime', 'calltime', 'startdate', 'timestamp', 'createdat']], ['skill', 'Queue / skill', 1, ['skill', 'queue', 'queuename', 'department', 'callreason', 'campaign', 'trackingnumberlabel']],
+      ['location', 'Location', 0, ['location', 'site', 'callcenter', 'office']], ['calls', 'Number of calls (leave blank if each row is one call)', 0, ['calls', 'callcount', 'count']],
+      ['bookings', 'Booked on the call (yes/no or a count)', 0, ['bookings', 'booked', 'converted', 'sale', 'issale', 'conversion']]] }
+};
+function sfwNorm(s){ return String(s || '').toLowerCase().replace(/[^a-z0-9]/g, ''); }
+function sfwSuggest(source, columns){
+  const spec = SFW_SOURCES[source]; const out = {}; if (!spec) return out;
+  const cols = columns.map(c => ({ name: c.name, n: sfwNorm(c.name) })); const used = new Set();
+  spec.fields.forEach(([key, , , aliases]) => {
+    let hit = null;
+    for (const a of aliases){ hit = cols.find(c => c.n === a && !used.has(c.name)); if (hit) break; }
+    if (!hit) for (const a of aliases){ if (a.length < 4) continue; hit = cols.find(c => c.n.indexOf(a) >= 0 && !used.has(c.name)); if (hit) break; }
+    if (hit){ out[key] = hit.name; used.add(hit.name); }
+  });
+  return out;
+}
+function sfwSqlId(name){ const s = String(name == null ? '' : name); if (!s || s.length > 200 || /["\u0000]/.test(s)) throw new Error('That name cannot be used: ' + s.slice(0, 60)); return '"' + s + '"'; }
+function sfwSqlStr(v){ return "'" + String(v).replace(/'/g, "''") + "'"; }
+function sfwAccountParts(identifier){
+  const raw = String(identifier || '').trim().replace(/^https?:\/\//i, '').replace(/\.snowflakecomputing\.com.*$/i, '').replace(/\/+$/, '');
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]{1,100}$/.test(raw)) throw new Error('The account identifier looks wrong. It is the part before .snowflakecomputing.com, for example myorg-myaccount or xy12345.us-east-1.');
+  const jwtAcct = (raw.indexOf('.') >= 0 ? raw.split('.')[0] : raw).toUpperCase();
+  return { host: raw + '.snowflakecomputing.com', jwtAcct, raw };
+}
+function sfwConnRow(accountId){ return db.prepare('SELECT * FROM account_warehouse_connections WHERE account_id = ?').get(accountId) || null; }
+function sfwKeyFingerprint(publicPem){ const der = crypto.createPublicKey(publicPem).export({ type: 'spki', format: 'der' }); return 'SHA256:' + crypto.createHash('sha256').update(der).digest('base64'); }
+function sfwJwt(conn){
+  const priv = pbOpen(conn.private_sealed); if (!priv) throw new Error('The sealed private key cannot be read. Create a new key pair on the connection screen.');
+  const { jwtAcct } = sfwAccountParts(conn.identifier); const user = String(conn.sf_user || '').toUpperCase();
+  const qual = jwtAcct + '.' + user; const now = Math.floor(Date.now() / 1000);
+  const b64 = o => Buffer.from(JSON.stringify(o)).toString('base64url');
+  const head = b64({ alg: 'RS256', typ: 'JWT' }); const claims = b64({ iss: qual + '.' + sfwKeyFingerprint(conn.public_key), sub: qual, iat: now, exp: now + 55 * 60 });
+  const sig = crypto.sign('RSA-SHA256', Buffer.from(head + '.' + claims), crypto.createPrivateKey(priv)).toString('base64url');
+  return head + '.' + claims + '.' + sig;
+}
+const SFW_TZ = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York', hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' });
+function sfwFmtEastern(ms){ const p = {}; SFW_TZ.formatToParts(new Date(ms)).forEach(x => { p[x.type] = x.value; }); return `${p.year}-${p.month}-${p.day} ${p.hour}:${p.minute}:${p.second}`; }
+function sfwFmtUtc(ms){ return new Date(ms).toISOString().slice(0, 19).replace('T', ' '); }
+// Snowflake's JSON result sends dates as days since 1970 and timestamps as epoch seconds; turn them into readable text.
+function sfwCoerce(v, type){
+  if (v === null || v === undefined) return null;
+  const t = String(type || '').toLowerCase();
+  if (t === 'date'){ const d = Number(v); return Number.isFinite(d) ? new Date(d * 86400000).toISOString().slice(0, 10) : String(v); }
+  if (t === 'timestamp_ntz'){ const s = Number(v); return Number.isFinite(s) ? sfwFmtUtc(s * 1000) : String(v); }
+  if (t === 'timestamp_ltz'){ const s = Number(v); return Number.isFinite(s) ? sfwFmtEastern(s * 1000) : String(v); }
+  if (t === 'timestamp_tz'){ const s = Number(String(v).split(' ')[0]); return Number.isFinite(s) ? sfwFmtEastern(s * 1000) : String(v); }
+  if (t === 'fixed' || t === 'real') return v === '' ? null : Number(v);
+  if (t === 'boolean') return String(v).toLowerCase() === 'true';
+  return String(v);
+}
+async function sfwExec(conn, statement, opts){
+  const o = opts || {}; const { host } = sfwAccountParts(conn.identifier); const token = sfwJwt(conn);
+  const headers = { 'Authorization': 'Bearer ' + token, 'X-Snowflake-Authorization-Token-Type': 'KEYPAIR_JWT', 'Content-Type': 'application/json', 'Accept': 'application/json', 'User-Agent': 'Verilume/1.0' };
+  const body = { statement, timeout: o.timeoutSec || 110, parameters: { TIMEZONE: 'America/New_York', MULTI_STATEMENT_COUNT: '1' } };
+  if (conn.sf_warehouse) body.warehouse = conn.sf_warehouse; if (conn.sf_role) body.role = conn.sf_role;
+  if (o.database || conn.sf_database) body.database = o.database || conn.sf_database; if (o.schema || conn.sf_schema) body.schema = o.schema || conn.sf_schema;
+  const call = async (url, init) => { const r = await fetchWithTimeout(url, Object.assign({ headers }, init), (o.timeoutSec || 110) * 1000 + 15000); const text = await r.text(); let j = null; try { j = text ? JSON.parse(text) : null; } catch (e){ j = null; } return { status: r.status, j, text }; };
+  let r = await call(`https://${host}/api/v2/statements`, { method: 'POST', body: JSON.stringify(body) });
+  const t0 = Date.now();
+  while (r.status === 202 && r.j && r.j.statementStatusUrl){
+    if (Date.now() - t0 > 100000) throw new Error('Snowflake is still running the query after 100 seconds. Try again, or use a larger warehouse for this connection.');
+    await new Promise(res => setTimeout(res, 1500)); r = await call(`https://${host}${r.j.statementStatusUrl}`, { method: 'GET' });
+  }
+  if (r.status !== 200 || !r.j){
+    const msg = (r.j && (r.j.message || r.j.code)) || String(r.text || '').slice(0, 200) || ('HTTP ' + r.status);
+    const hint = r.status === 401 || r.status === 403 ? ' (Snowflake did not accept the key. Check the user name, the account identifier and that the public key was set on the user.)' : '';
+    throw new Error('Snowflake: ' + String(msg).slice(0, 300) + hint);
+  }
+  const meta = r.j.resultSetMetaData || {}; const cols = (meta.rowType || []).map(c => ({ name: c.name, type: String(c.type || '').toLowerCase() }));
+  let data = Array.isArray(r.j.data) ? r.j.data : []; const parts = (meta.partitionInfo || []).length; const cap = o.maxRows || 1500000;
+  for (let p = 1; p < parts && data.length < cap; p++){
+    const pr = await call(`https://${host}/api/v2/statements/${r.j.statementHandle}?partition=${p}`, { method: 'GET' });
+    if (pr.status !== 200 || !pr.j) throw new Error('Snowflake: could not read result part ' + (p + 1) + ' of ' + parts + '.');
+    data = data.concat(pr.j.data || []);
+  }
+  if (data.length > cap) data.length = cap;
+  const rows = data.map(row => { const out = {}; cols.forEach((c, i) => { out[c.name] = sfwCoerce(row[i], c.type); }); return out; });
+  return { columns: cols, rows, truncated: parts > 1 && data.length >= cap, total: Number(meta.numRows) || rows.length };
+}
+function sfwConnPublic(row){
+  if (!row) return null;
+  return { identifier: row.identifier || '', user: row.sf_user || '', role: row.sf_role || '', warehouse: row.sf_warehouse || '', database: row.sf_database || '', schema: row.sf_schema || '', historyMonths: Number(row.history_months) || 13,
+    keyReady: !!row.private_sealed, status: row.status || 'new', lastTestAt: row.last_test_at || null, lastTestOk: row.last_test_ok == null ? null : !!row.last_test_ok, lastTestNote: row.last_test_note || null, updatedAt: row.updated_at || null };
+}
+function sfwSetupScript(row, publicPem){
+  const body = String(publicPem || '').replace(/-----(BEGIN|END) PUBLIC KEY-----/g, '').replace(/\s+/g, '');
+  const u = String((row && row.sf_user) || 'VERILUME_SVC').toUpperCase(), wh = String((row && row.sf_warehouse) || 'VERILUME_WH').toUpperCase(), role = String((row && row.sf_role) || 'VERILUME_READER').toUpperCase();
+  const db_ = String((row && row.sf_database) || '<YOUR_DATABASE>'), sc = String((row && row.sf_schema) || '<YOUR_SCHEMA>');
+  return `-- Verilume read-only access. Run as ACCOUNTADMIN (or a role that can create users and grant privileges).
+CREATE ROLE IF NOT EXISTS ${role};
+CREATE WAREHOUSE IF NOT EXISTS ${wh} WAREHOUSE_SIZE = XSMALL AUTO_SUSPEND = 60 AUTO_RESUME = TRUE INITIALLY_SUSPENDED = TRUE;
+GRANT USAGE ON WAREHOUSE ${wh} TO ROLE ${role};
+CREATE USER IF NOT EXISTS ${u} TYPE = SERVICE DEFAULT_ROLE = ${role} DEFAULT_WAREHOUSE = ${wh};
+ALTER USER ${u} SET RSA_PUBLIC_KEY = '${body}';
+GRANT ROLE ${role} TO USER ${u};
+-- Give the role read access to the data Verilume should see (repeat for each schema that holds it):
+GRANT USAGE ON DATABASE ${db_} TO ROLE ${role};
+GRANT USAGE ON SCHEMA ${db_}.${sc} TO ROLE ${role};
+GRANT SELECT ON ALL TABLES IN SCHEMA ${db_}.${sc} TO ROLE ${role};
+GRANT SELECT ON ALL VIEWS IN SCHEMA ${db_}.${sc} TO ROLE ${role};
+GRANT SELECT ON FUTURE TABLES IN SCHEMA ${db_}.${sc} TO ROLE ${role};
+GRANT SELECT ON FUTURE VIEWS IN SCHEMA ${db_}.${sc} TO ROLE ${role};
+-- If your account uses a network policy, it must allow Verilume's connection (ask your Verilume contact for the address to allow).`;
+}
+async function sfwTest(accountId){
+  const conn = sfwConnRow(accountId); if (!conn) throw new Error('Save the connection details first.');
+  let note, ok = false, info = null;
+  try {
+    const who = await sfwExec(conn, 'SELECT CURRENT_USER() AS U, CURRENT_ROLE() AS R, CURRENT_WAREHOUSE() AS W, CURRENT_ACCOUNT() AS A', { timeoutSec: 60 });
+    const w = who.rows[0] || {}; info = { user: w.U, role: w.R, warehouse: w.W, account: w.A };
+    ok = true; note = `Connected as ${w.U || conn.sf_user}${w.R ? ' with role ' + w.R : ''}${w.W ? ' on warehouse ' + w.W : ' (no warehouse is set: add one so queries can run)'}.`;
+  } catch (e){ note = String(e.message || e).slice(0, 400); }
+  db.prepare('UPDATE account_warehouse_connections SET last_test_at = ?, last_test_ok = ?, last_test_note = ?, status = ?, updated_at = ? WHERE account_id = ?').run(new Date().toISOString(), ok ? 1 : 0, note, ok ? 'connected' : 'error', new Date().toISOString(), accountId);
+  return { ok, note, info };
+}
+async function sfwBrowse(accountId, q){
+  const conn = sfwConnRow(accountId); if (!conn) throw new Error('Save the connection details first.');
+  const database = q && q.database ? String(q.database) : '', schema = q && q.schema ? String(q.schema) : '', table = q && q.table ? String(q.table) : '';
+  if (!database){ const r = await sfwExec(conn, 'SHOW DATABASES', { timeoutSec: 60 }); return { level: 'databases', items: r.rows.map(x => x.name || x.NAME).filter(Boolean).filter(n => !/^SNOWFLAKE/i.test(n)) }; }
+  const DB = sfwSqlId(database);
+  if (!table){
+    const r = await sfwExec(conn, `SELECT TABLE_SCHEMA, TABLE_NAME, TABLE_TYPE, ROW_COUNT FROM ${DB}.INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA <> 'INFORMATION_SCHEMA' ${schema ? 'AND TABLE_SCHEMA = ' + sfwSqlStr(schema) : ''} ORDER BY TABLE_SCHEMA, TABLE_NAME LIMIT 1000`, { database, timeoutSec: 60 });
+    return { level: 'tables', items: r.rows.map(x => ({ schema: x.TABLE_SCHEMA, name: x.TABLE_NAME, type: x.TABLE_TYPE, rows: x.ROW_COUNT == null ? null : Number(x.ROW_COUNT) })) };
+  }
+  if (!schema) throw new Error('Choose a schema.');
+  const cr = await sfwExec(conn, `SELECT COLUMN_NAME, DATA_TYPE FROM ${DB}.INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = ${sfwSqlStr(schema)} AND TABLE_NAME = ${sfwSqlStr(table)} ORDER BY ORDINAL_POSITION`, { database, timeoutSec: 60 });
+  const columns = cr.rows.map(x => ({ name: x.COLUMN_NAME, type: x.DATA_TYPE }));
+  if (!columns.length) throw new Error('No columns found. The role may not have SELECT on this table.');
+  let sample = []; try { const pr = await sfwExec(conn, `SELECT * FROM ${DB}.${sfwSqlId(schema)}.${sfwSqlId(table)} LIMIT 5`, { database, timeoutSec: 60 }); sample = pr.rows; } catch (e){ sample = []; }
+  const out = { level: 'columns', columns, sample }; if (q && q.source && SFW_SOURCES[q.source]) out.suggested = sfwSuggest(q.source, columns);
+  return out;
+}
+function sfwSourceRow(accountId, source){ return db.prepare('SELECT * FROM account_warehouse_sources WHERE account_id = ? AND source = ?').get(accountId, source) || null; }
+function sfwCfg(row){ try { return row && row.config_json ? JSON.parse(row.config_json) : null; } catch (e){ return null; } }
+function sfwStartMonth(months){ const d = new Date(); return new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() - Number(months || 13), 1)).toISOString().slice(0, 10); }
+function sfwNum(v){ if (v === null || v === undefined || v === '') return null; if (typeof v === 'number') return Number.isFinite(v) ? v : null; const n = Number(String(v).replace(/[$,%\s]/g, '')); return Number.isFinite(n) ? n : null; }
+function sfwTruthy(v){ if (v === null || v === undefined || v === '') return 0; if (typeof v === 'number') return v > 0 ? v : 0; const s = String(v).trim().toLowerCase(); if (/^(true|yes|y|1|booked|converted|sale)$/.test(s)) return 1; const n = Number(s); return Number.isFinite(n) && n > 0 ? n : 0; }
+function sfwYm(day){ const m = /^(\d{4})-(\d{2})/.exec(String(day || '')); return m ? { y: Number(m[1]), m: Number(m[2]), key: m[1] + '-' + m[2] } : null; }
+// Calls the same upload routes a person's file goes through, as that account, from inside the server.
+async function sfwPost(accountId, route, body){
+  const port = process.env.PORT || 8787; const token = 'sfw_' + Date.now().toString(36) + crypto.randomBytes(6).toString('hex'); const started = new Date().toISOString();
+  db.prepare('INSERT INTO sessions (token, accountId, memberId, createdAt, expiresAt) VALUES (?,?,?,?,?)').run(token, accountId, null, started, new Date(Date.now() + 30 * 60 * 1000).toISOString());
+  try {
+    const resp = await fetch(`http://127.0.0.1:${port}/api/accounts/${encodeURIComponent(accountId)}/${route}`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer ' + token }, body: JSON.stringify(body) });
+    const j = await resp.json().catch(() => ({}));
+    if (resp.status !== 200) throw new Error((j && j.error) || ('the ' + route + ' save answered HTTP ' + resp.status));
+    return j;
+  } finally { try { db.prepare('DELETE FROM sessions WHERE token = ?').run(token); } catch (e){} }
+}
+async function sfwFetchRows(conn, cfg, spec, startDay){
+  const t = cfg.table || {}; const map = cfg.columns || {};
+  const used = Object.keys(map).filter(k => map[k]); if (!used.length) throw new Error('No columns are mapped yet.');
+  const selectList = used.map(k => `${sfwSqlId(map[k])} AS ${sfwSqlId(k)}`).join(', ');
+  const dateCol = map[spec.dateField]; if (!dateCol) throw new Error('The date column is not mapped.');
+  const sql = `SELECT ${selectList} FROM ${sfwSqlId(t.database)}.${sfwSqlId(t.schema)}.${sfwSqlId(t.name)} WHERE ${sfwSqlId(dateCol)} >= ${sfwSqlStr(startDay)}`;
+  const r = await sfwExec(conn, sql, { database: t.database, schema: t.schema, timeoutSec: 110 });
+  return r;
+}
+const SFW_HANDLERS = {
+  async transactions(accountId, rows, cfg, ctx){
+    const out = []; let skipped = 0;
+    rows.forEach(r => {
+      const code = r.bookingCode == null ? '' : String(r.bookingCode).trim(); const w = txnParseWhen(r.bookingDate);
+      if (!code || !w){ skipped++; return; }
+      const o = {}; Object.keys(r).forEach(k => { if (r[k] !== null && r[k] !== undefined) o[k] = r[k]; });
+      o.bookingCode = code; o.bookingDate = typeof r.bookingDate === 'string' ? r.bookingDate : w.iso; if (o.sailDate && typeof o.sailDate !== 'string') o.sailDate = String(o.sailDate);
+      out.push(o);
+    });
+    if (!out.length) throw new Error('No usable rows: every row needs a booking number and a booking date.');
+    const batchId = 'sfw_' + Date.now(); const CH = 500; const totals = { rows: out.length, codes: new Set(out.map(x => x.bookingCode)).size, gross: 0, units: 0, byMonth: {} }; const codesBy = {};
+    out.forEach(x => { const w = txnParseWhen(x.bookingDate); const k = w.y + '-' + w.m; const g = sfwNum(x.grossRevenue) || 0; totals.gross += g; totals.units += Math.max(0, Math.min(3650, sfwNum(x.tripDays) || 0)); const b = totals.byMonth[k] = totals.byMonth[k] || { rows: 0, codes: 0, gross: 0 }; b.rows++; b.gross += g; (codesBy[k] = codesBy[k] || new Set()).add(x.bookingCode); });
+    Object.keys(codesBy).forEach(k => { totals.byMonth[k].codes = codesBy[k].size; totals.byMonth[k].gross = Math.round(totals.byMonth[k].gross); }); totals.gross = Math.round(totals.gross);
+    try {
+      for (let i = 0; i < out.length; i += CH){ ctx.progress(`Saving transactions ${Math.min(i + CH, out.length).toLocaleString('en-US')} of ${out.length.toLocaleString('en-US')}`); await sfwPost(accountId, 'guest-bookings', { batchId, rows: out.slice(i, i + CH) }); }
+      const fin = await sfwPost(accountId, 'guest-bookings', { batchId, final: true, mode: 'replace', fileName: 'Snowflake: ' + cfg.table.name, fileTotals: totals });
+      return { saved: out.length, skipped, matched: fin.receipt ? fin.receipt.matched === 1 : null, note: fin.receipt ? fin.receipt.note : null, lastDay: out.map(x => String(x.bookingDate).slice(0, 10)).sort().pop() };
+    } catch (e){ try { await sfwPost(accountId, 'guest-bookings', { batchId, cancel: true }); } catch (e2){} throw e; }
+  },
+  async leads_daily(accountId, rows, cfg, ctx){
+    const k = cfg.constants || {}; const daily = new Map(); const bad = {}; let skipped = 0; let lastDay = null;
+    rows.forEach(r => {
+      const day = String(r.date == null ? '' : r.date).slice(0, 10); if (!sfwYm(day)){ skipped++; return; }
+      const lt = normalizeLeadType(r.leadType != null && r.leadType !== '' ? r.leadType : k.leadType);
+      if (!lt){ const n = String(r.leadType == null ? '(blank)' : r.leadType).slice(0, 40); bad[n] = (bad[n] || 0) + 1; skipped++; return; }
+      const src = String(r.source != null && r.source !== '' ? r.source : (k.source || 'warehouse')).trim().slice(0, 80); const form = String(r.formName != null ? r.formName : '').trim().slice(0, 120);
+      const cnt = r.count != null && r.count !== '' ? sfwNum(r.count) : 1; if (cnt == null || cnt < 0){ skipped++; return; }
+      const bk = r.bookings != null && r.bookings !== '' ? sfwTruthy(r.bookings) : 0;
+      const key = [day, src, lt, form].join('||'); const a = daily.get(key) || { day, src, lt, form, n: 0, b: 0 }; a.n += cnt; a.b += bk; daily.set(key, a); if (!lastDay || day > lastDay) lastDay = day;
+    });
+    if (!daily.size) throw new Error('No usable rows.' + (Object.keys(bad).length ? ' Lead types not recognized: ' + Object.keys(bad).slice(0, 5).join(', ') + '. Map a lead type column, or set a default lead type.' : ''));
+    const now = new Date().toISOString(); const startDay = ctx.startDay; const stmts = [{ sql: 'DELETE FROM account_lead_daily WHERE account_id = ? AND day >= ?', params: [accountId, startDay] }];
+    daily.forEach(a => stmts.push({ sql: 'INSERT INTO account_lead_daily (account_id, day, source, lead_type, form_name, leads, bookings, updated_at) VALUES (?,?,?,?,?,?,?,?)', params: [accountId, a.day, a.src, a.lt, a.form, a.n, a.b, now] }));
+    db.batch(stmts, 120000);
+    const thisMonth = new Date().toISOString().slice(0, 7); const monthly = new Map();
+    daily.forEach(a => { const ym = sfwYm(a.day); if (ym.key >= thisMonth) return; const key = [ym.y, ym.m, a.src, a.lt, a.form].join('||'); const m = monthly.get(key) || { year: ym.y, month: ym.m, source: a.src, leadType: a.lt, formName: a.form, count: 0, bookings: 0 }; m.count += a.n; m.bookings += a.b; monthly.set(key, m); });
+    const periods = new Map(); monthly.forEach(m => periods.set(m.year + '-' + m.month, { year: m.year, month: m.month }));
+    if (!monthly.size) return { saved: daily.size, skipped, matched: null, note: 'Daily rows saved. No complete month is in the window yet, so monthly lead counts were not changed.', lastDay };
+    ctx.progress('Saving monthly lead counts');
+    const j = await sfwPost(accountId, 'lead-counts', { fileName: 'Snowflake: ' + cfg.table.name, rows: [...monthly.values()], replacePeriods: [...periods.values()] });
+    const noteBad = Object.keys(bad).length ? ' Lead types not recognized (rows left out): ' + Object.keys(bad).slice(0, 5).map(n => n + ' ×' + bad[n]).join(', ') + '.' : '';
+    return { saved: monthly.size, skipped, matched: j.receipt ? j.receipt.matched === 1 : null, note: j.receipt ? j.receipt.note : '', warn: noteBad, lastDay };
+  },
+  async media_daily(accountId, rows, cfg, ctx){
+    const thisMonth = new Date().toISOString().slice(0, 7); const agg = new Map(); let skipped = 0, lastDay = null;
+    rows.forEach(r => {
+      const day = String(r.date == null ? '' : r.date).slice(0, 10); const ym = sfwYm(day); const ch = String(r.sourceChannel == null ? '' : r.sourceChannel).trim();
+      if (!ym || !ch){ skipped++; return; } if (!lastDay || day > lastDay) lastDay = day; if (ym.key >= thisMonth) return;
+      const pub = String(r.publisher || '').trim(), tac = String(r.tactic || '').trim(); const key = [ym.y, ym.m, ch, pub, tac].join('||');
+      const a = agg.get(key) || { year: ym.y, month: ym.m, grain: 'overview', sourceChannel: ch, publisher: pub, tactic: tac, spend: 0, impressions: 0, clicks: 0, leads: 0, calls: 0 };
+      ['spend', 'impressions', 'clicks', 'leads', 'calls'].forEach(f => { a[f] += sfwNum(r[f]) || 0; }); agg.set(key, a);
+    });
+    const list = [...agg.values()]; if (!list.length) throw new Error('No complete month of media rows is in the window yet.'); if (list.length > 20000) throw new Error('More than 20,000 monthly rows. Narrow the history window or map fewer detail columns.');
+    const periods = new Map(); list.forEach(a => periods.set(a.year + '-' + a.month, { year: a.year, month: a.month, grain: 'overview' }));
+    ctx.progress('Saving media delivery and spend');
+    const j = await sfwPost(accountId, 'digital-performance', { fileName: 'Snowflake: ' + cfg.table.name, rows: list.map(a => Object.assign({}, a, { sourceSheet: 'Snowflake' })), replace: [...periods.values()] });
+    return { saved: list.length, skipped, matched: j.receipt ? j.receipt.matched === 1 : null, note: j.receipt ? j.receipt.note : null, lastDay };
+  },
+  async calls(accountId, rows, cfg, ctx){
+    const thisMonth = new Date().toISOString().slice(0, 7); const agg = new Map(); let skipped = 0, lastDay = null;
+    rows.forEach(r => {
+      const day = String(r.date == null ? '' : r.date).slice(0, 10); const ym = sfwYm(day); const skill = String(r.skill == null ? '' : r.skill).trim();
+      if (!ym || !skill){ skipped++; return; } if (!lastDay || day > lastDay) lastDay = day; if (ym.key >= thisMonth) return;
+      const loc = String(r.location || '').trim().slice(0, 120); const key = [ym.y, ym.m, loc, skill].join('||'); const a = agg.get(key) || { year: ym.y, month: ym.m, location: loc, skill, calls: 0, bookings: 0 };
+      a.calls += r.calls != null && r.calls !== '' ? (sfwNum(r.calls) || 0) : 1; a.bookings += sfwTruthy(r.bookings); agg.set(key, a);
+    });
+    const list = [...agg.values()]; if (!list.length) throw new Error('No complete month of call rows is in the window yet.');
+    const periods = new Map(); list.forEach(a => periods.set(a.year + '-' + a.month, { year: a.year, month: a.month }));
+    ctx.progress('Saving call counts');
+    const j = await sfwPost(accountId, 'call-counts', { fileName: 'Snowflake: ' + cfg.table.name, provider: (cfg.constants && cfg.constants.provider) || 'ringcentral', rows: list, replacePeriods: [...periods.values()] });
+    return { saved: list.length, skipped, matched: j.receipt ? j.receipt.matched === 1 : null, note: j.receipt ? j.receipt.note : null, lastDay };
+  }
+};
+const sfwRunning = {};
+async function sfwSyncSource(accountId, source){
+  const spec = SFW_SOURCES[source]; const conn = sfwConnRow(accountId); const row = sfwSourceRow(accountId, source); const cfg = sfwCfg(row);
+  if (!spec || !conn || !cfg || !cfg.table || !cfg.table.name) throw new Error('This source is not set up yet.');
+  const mark = (status, note, extra) => db.prepare('UPDATE account_warehouse_sources SET last_status = ?, last_note = ?, last_sync_at = ?, last_rows = COALESCE(?, last_rows), last_data_day = COALESCE(?, last_data_day) WHERE account_id = ? AND source = ?')
+    .run(status, note ? String(note).slice(0, 500) : null, new Date().toISOString(), extra && extra.rows != null ? extra.rows : null, extra && extra.lastDay ? extra.lastDay : null, accountId, source);
+  const ctx = { startDay: sfwStartMonth(conn.history_months), progress: t => { try { mark('running', t); } catch (e){} } };
+  mark('running', 'Reading from Snowflake');
+  try {
+    const miss = spec.fields.filter(f => f[2] && !(cfg.columns || {})[f[0]]).map(f => f[1]); if (miss.length) throw new Error('Map these required fields first: ' + miss.join(', ') + '.');
+    const r = await sfwFetchRows(conn, cfg, spec, ctx.startDay);
+    if (r.truncated) throw new Error('More rows than one sync can read (1.5 million). Shorten the history window.');
+    ctx.progress(`Read ${r.rows.length.toLocaleString('en-US')} rows`);
+    const out = await SFW_HANDLERS[source](accountId, r.rows, cfg, ctx);
+    const note = `${r.rows.length.toLocaleString('en-US')} rows read, ${out.saved.toLocaleString('en-US')} saved${out.skipped ? ', ' + out.skipped.toLocaleString('en-US') + ' left out' : ''}. ${out.matched === true ? 'Saved totals match what was read. ' : out.matched === false ? 'CHECK: the saved totals differ from what was read. ' : ''}${out.note && out.matched !== true ? out.note : ''}${out.warn || ''}`.trim();
+    mark(out.matched === false ? 'check' : 'ok', note, { rows: r.rows.length, lastDay: out.lastDay }); try { sotCache.clear(); } catch (e){}
+    return { source, ok: out.matched !== false, note };
+  } catch (e){ mark('failed', e.message); throw e; }
+}
+async function sfwSyncAccount(accountId, onlySource){
+  if (sfwRunning[accountId]) return { running: true };
+  sfwRunning[accountId] = true; const results = [];
+  try {
+    const rows = db.prepare('SELECT * FROM account_warehouse_sources WHERE account_id = ? AND enabled = 1').all(accountId);
+    for (const r of rows){ if (onlySource && r.source !== onlySource) continue; try { results.push(await sfwSyncSource(accountId, r.source)); } catch (e){ results.push({ source: r.source, ok: false, note: e.message }); } }
+  } finally { delete sfwRunning[accountId]; }
+  return { results };
+}
+function sfwSourcesView(accountId){
+  const rows = db.prepare('SELECT * FROM account_warehouse_sources WHERE account_id = ?').all(accountId); const by = {}; rows.forEach(r => { by[r.source] = r; });
+  const out = {};
+  Object.keys(SFW_SOURCES).forEach(k => {
+    const sp = SFW_SOURCES[k]; const r = by[k]; const cfg = sfwCfg(r);
+    out[k] = { label: sp.label, blurb: sp.blurb, fields: sp.fields.map(f => ({ key: f[0], label: f[1], required: !!f[2] })), config: cfg, enabled: r ? r.enabled === 1 : false,
+      lastSyncAt: r ? r.last_sync_at : null, status: r ? r.last_status : null, note: r ? r.last_note : null, rows: r ? r.last_rows : null, dataThrough: r ? r.last_data_day : null, running: !!(r && r.last_status === 'running' && r.last_sync_at && Date.now() - new Date(r.last_sync_at).getTime() < 2 * 3600000) };
+  });
+  return out;
+}
+let sfwTimer = null;
+function startWarehouseSync(){
+  if (sfwTimer) return;
+  const tick = async () => {
+    try {
+      const conns = db.prepare("SELECT account_id FROM account_warehouse_connections WHERE status = 'connected'").all();
+      for (const c of conns){
+        const src = db.prepare('SELECT * FROM account_warehouse_sources WHERE account_id = ? AND enabled = 1').all(c.account_id); if (!src.length) continue;
+        const due = src.some(s => { if (s.last_status === 'running') return new Date(s.last_sync_at || 0).getTime() < Date.now() - 2 * 3600000; const gap = (s.last_status === 'failed' || s.last_status === 'check') ? 3 * 3600000 : 22 * 3600000; return !s.last_sync_at || Date.now() - new Date(s.last_sync_at).getTime() > gap; });
+        if (due) await sfwSyncAccount(c.account_id);
+      }
+    } catch (e){ console.error('[warehouse-sync]', e && e.message); }
+  };
+  setTimeout(tick, 420 * 1000); sfwTimer = setInterval(tick, 60 * 60 * 1000); if (sfwTimer.unref) sfwTimer.unref();
+}
+
+// ===== Weekly competitor monitoring (2026-12-21) =====
+// Before this, competitor news, investor documents, advertised prices and AI-answer checks each had their own timer (or none) and several
+// had not fired for weeks. They now run from the weekly jobs scheduler below, per paid account, before the Brain Dump is posted:
+//   events   material competitor news in the last 7 days (ownership, leadership, fleet, financing, promotions, safety, routes)
+//   filings  new SEC filings and new documents on a competitor's investor page
+//   prices   advertised prices re-captured for competitors that already have captures, with what moved since last week
+//   ai       the competitor AI-answer check (where AI assistants cite competitors and not you); AIC_WEEKLY=0 turns it off
+// Each stage records its own run so a failure is visible and retried (3 attempts, 30 minutes apart) instead of silently skipping a week.
+db.exec(`CREATE TABLE IF NOT EXISTS competitor_weekly_log (
+  id TEXT PRIMARY KEY, accountId TEXT NOT NULL, week TEXT, cname TEXT, kind TEXT, headline TEXT, detail TEXT, url TEXT, evdate TEXT, seenat TEXT)`);
+const CW_STAGES = ['events', 'filings', 'prices', 'ai'];
+function cwLog(accountId, week, cname, kind, refKey, headline, detail, url, evdate){
+  const id = 'CWL-' + require('crypto').createHash('sha1').update(accountId + '|' + kind + '|' + refKey).digest('hex').slice(0, 20);
+  if (db.prepare('SELECT id FROM competitor_weekly_log WHERE id = ?').get(id)) return false;
+  db.prepare('INSERT INTO competitor_weekly_log (id, accountId, week, cname, kind, headline, detail, url, evdate, seenat) VALUES (?,?,?,?,?,?,?,?,?,?)').run(id, accountId, week, cname, kind, String(headline).slice(0, 240), detail ? String(detail).slice(0, 500) : null, url || null, evdate || null, new Date().toISOString());
+  return true;
+}
+function cwCompetitors(accountId){
+  return db.prepare('SELECT * FROM competitor_profiles WHERE accountId = ?').all(accountId).map(r => ({ name: aliasVal(r, 'competitorName'), key: aliasVal(r, 'competitorKey'), site: aliasVal(r, 'websiteUrl') })).filter(c => c.name);
+}
+async function cwFilings(accountId, week){
+  let added = 0, checked = 0; const notes = [];
+  for (const c of cwCompetitors(accountId)){
+    const had = !!db.prepare("SELECT id FROM competitor_weekly_log WHERE accountId = ? AND cname = ? AND kind IN ('filing','filing_seen')").get(accountId, c.name);
+    const cutoff = new Date(Date.now() - 21 * 86400000).toISOString().slice(0, 10);
+    try {
+      const sec = await ciSecLookup(c.name);
+      if (sec && sec.filings.length){
+        checked++;
+        for (const f of sec.filings){
+          const recent = f.date >= cutoff; const kind = (had || recent) ? 'filing' : 'filing_seen';
+          if (cwLog(accountId, week, c.name, kind, c.key + '|' + f.url, `${c.name} filed a ${f.form} with the SEC on ${f.date}`, `${sec.name}${sec.ticker ? ' (' + sec.ticker + ')' : ''}. Form ${f.form}.`, f.url, f.date) && kind === 'filing') added++;
+        }
+      }
+    } catch (e){ notes.push(c.name + ' SEC: ' + String(e && e.message || e).slice(0, 60)); }
+    try {
+      const site = ciPublicUrl(c.site);
+      if (site){
+        const home = await ciFetchPage(site, { timeoutMs: 15000 });
+        if (home.ok){
+          const links = ciFindLinks(home.html, home.url); let irPages = [];
+          for (const u of links.investor.slice(0, 1)){ const r = await ciFetchPage(u, { timeoutMs: 12000 }); if (r.ok) irPages.push(r); }
+          if (!irPages.length){ for (const p of ['/investors/', '/investor-relations/']){ try { const r = await ciFetchPage(new URL(p, home.url).toString(), { timeoutMs: 10000 }); if (r.ok && r.text && r.text.length > 300){ irPages.push(r); break; } } catch (e2){} } }
+          for (const pg of irPages){
+            checked++;
+            ciPickInvestorPdfs(pg.html, pg.url, 'all').slice(0, 25).forEach(d => {
+              const kind = had ? 'filing' : 'filing_seen';
+              if (cwLog(accountId, week, c.name, kind, c.key + '|' + d.url, `${c.name} added "${d.label}" to its investor page`, d.kind === 'annual' ? 'Annual report.' : d.kind === 'deck' ? 'Earnings or investor presentation.' : 'Quarterly or interim report.', d.url, null) && kind === 'filing') added++;
+            });
+          }
+        }
+      }
+    } catch (e){ notes.push(c.name + ' IR page: ' + String(e && e.message || e).slice(0, 60)); }
+  }
+  return { added, checked, notes };
+}
+function cwPriceCells(accountId, key){
+  const rows = db.prepare('SELECT * FROM competitor_price_points WHERE accountId = ? AND competitorKey = ?').all(accountId, key).map(pricePointOut);
+  const by = {}; let promo = 0;
+  rows.forEach(p => { if (p.promoFlag === 'yes') promo++; if (!p.perDay) return; const k = (p.region || 'All regions') + '|' + (p.departureMonth || 'itinerary'); (by[k] = by[k] || []).push(p.perDay); });
+  const cells = {}; Object.keys(by).forEach(k => { const v = by[k].sort((a, b) => a - b); cells[k] = { n: v.length, median: v[Math.floor(v.length / 2)] }; });
+  return { cells, promo, total: rows.length };
+}
+async function cwPrices(accountId, week){
+  let captured = 0, changed = 0; const notes = [];
+  for (const c of cwCompetitors(accountId)){
+    const ok = db.prepare("SELECT id FROM competitor_price_runs WHERE accountId = ? AND competitorKey = ? AND status = 'ok' LIMIT 1").get(accountId, c.key);
+    if (!ok || !priceSourcesFor(accountId, c.name)) continue; // first captures are started by the account owner; this keeps them current
+    const before = cwPriceCells(accountId, c.key);
+    let r; try { r = await capturePricesFor(accountId, c.name); } catch (e){ notes.push(c.name + ': ' + String(e && e.message || e).slice(0, 80)); continue; }
+    if (!r || r.status !== 'ok'){ notes.push(c.name + ': ' + (r && r.status || 'no result')); continue; }
+    captured++;
+    const after = cwPriceCells(accountId, c.key); const moves = [];
+    Object.keys(after.cells).forEach(k => { const a = after.cells[k], b = before.cells[k]; if (!b || a.n < 3 || b.n < 3 || !b.median) return; const pct = (a.median - b.median) / b.median; if (Math.abs(pct) >= 0.05) moves.push({ k, from: b.median, to: a.median, pct }); });
+    if (moves.length){
+      moves.sort((x, y) => Math.abs(y.pct) - Math.abs(x.pct)); const m = moves[0]; const [reg, mon] = m.k.split('|');
+      const lab = reg + (mon !== 'itinerary' ? ' ' + bdMonthName(mon) : '');
+      if (cwLog(accountId, week, c.name, 'price', c.key + '|' + week, `${c.name}: advertised price per person per day moved in ${moves.length} region-month${moves.length === 1 ? '' : 's'}; biggest is ${lab}, $${m.from} to $${m.to} (${m.pct > 0 ? '+' : ''}${Math.round(m.pct * 100)}%)`, 'Median advertised price per person per day, compared with last week\'s capture (cells with at least 3 departures, moves of 5% or more).', null, null)) changed++;
+    }
+    const dp = after.promo - before.promo;
+    if (before.total && (Math.abs(dp) >= 3 && Math.abs(dp) >= before.promo * 0.25)){
+      if (cwLog(accountId, week, c.name, 'promo', c.key + '|' + week, `${c.name}: ${after.promo} advertised departures carry a promotion, ${dp > 0 ? 'up' : 'down'} from ${before.promo} last week`, 'A price counts as a promotion only when a struck-through "was" price is shown.', null, null)) changed++;
+    }
+  }
+  return { captured, changed, notes };
+}
+async function cwStage(accountId, stage, week){
+  if (stage === 'events'){
+    const r = await runCompetitorEventsWatch(accountId);
+    if (r.status === 'failed') throw new Error('news scan failed: ' + (r.notes || []).join('; ').slice(0, 160));
+    return `${r.competitors} competitors, ${r.added} new event${r.added === 1 ? '' : 's'}`;
+  }
+  if (stage === 'filings'){ const r = await cwFilings(accountId, week); return `${r.checked} sources checked, ${r.added} new${r.notes.length ? '; ' + r.notes.join('; ') : ''}`; }
+  if (stage === 'prices'){ const r = await cwPrices(accountId, week); if (r.notes.length && !r.captured) throw new Error(r.notes.join('; ').slice(0, 200)); return `${r.captured} captured, ${r.changed} change${r.changed === 1 ? '' : 's'}${r.notes.length ? '; ' + r.notes.join('; ') : ''}`; }
+  if (stage === 'ai'){
+    if (process.env.AIC_WEEKLY === '0') return 'off (AIC_WEEKLY=0)';
+    if (!aicProviders().length) return 'no AI assistant keys set';
+    const account = db.prepare('SELECT * FROM accounts WHERE accountId = ?').get(accountId); if (!account) return 'no account';
+    const qs = aicCompetitorQuestions(accountId, account); if (!qs.length) return 'no competitor questions yet';
+    const r = aicStartRun(accountId, account, 'weekly', null, qs, 6);
+    if (r && r.error) throw new Error(r.error);
+    return r && r.started === false ? (r.note || 'already checked this week') : 'started';
+  }
+  return 'skipped';
+}
+function cwAccounts(){ return wjPaidAccounts().filter(id => { try { return !!db.prepare('SELECT 1 AS x FROM competitor_profiles WHERE accountId = ? LIMIT 1').get(id); } catch (e){ return false; } }); }
+function cwStageState(week, id, stage){
+  const r = wjRow('sched-cw|' + week + '|' + id + '|' + stage); const attempts = r ? Number(aliasVal(r, 'itemCount')) || 0 : 0; const status = r ? r.status : null;
+  const waiting = status === 'failed' && Date.now() - new Date(aliasVal(r, 'ranAt')).getTime() < 30 * 60000;
+  return { status, attempts, done: status === 'ok', gaveUp: status !== 'ok' && attempts >= 3, waiting, note: r ? r.note : null };
+}
+function cwPending(week){
+  const out = []; cwAccounts().forEach(id => CW_STAGES.forEach(st => { const s = cwStageState(week, id, st); if (!s.done && !s.gaveUp) out.push({ id, stage: st, waiting: s.waiting, attempts: s.attempts }); })); return out;
+}
+// A Brain Dump waits for its account's competitor work, but never past 36 hours after Monday 13:00 UTC.
+function cwBlocking(week, id){
+  if (Date.now() > new Date(week + 'T13:00:00Z').getTime() + 36 * 3600000) return false;
+  return CW_STAGES.some(st => { const s = cwStageState(week, id, st); return !s.done && !s.gaveUp; });
+}
+async function cwRunAll(week, budgetMs){
+  const t0 = Date.now();
+  for (const p of cwPending(week)){
+    if (Date.now() - t0 > budgetMs) break; if (p.waiting) continue;
+    const mk = 'sched-cw|' + week + '|' + p.id + '|' + p.stage; const att = p.attempts + 1;
+    wjMark(mk, week, 'running', null, att);
+    try { const note = await cwStage(p.id, p.stage, week); wjMark(mk, week, 'ok', note, att); console.log('[weekly-competitors] ' + p.id + ' ' + p.stage + ': ' + note); }
+    catch (e){ wjMark(mk, week, 'failed', e && e.message, att); console.error('[weekly-competitors] ' + p.id + ' ' + p.stage + ' failed:', e && e.message); }
+  }
+}
+function cwStatus(week){
+  try { const accts = cwAccounts(); const states = []; accts.forEach(id => CW_STAGES.forEach(st => states.push(cwStageState(week, id, st).status || 'not run yet')));
+    const count = k => states.filter(x => x === k).length; return { accounts: accts.length, stages: states.length, ok: count('ok'), failed: count('failed'), notRunYet: count('not run yet') }; } catch (e){ return null; }
+}
+
 // ===== Built-in weekly jobs scheduler (2026-12-21) =====
 // Why: the curated-news refresh and the Brain Dump only ran when something outside the server called /api/cron/news-feed and
 // /api/cron/brain-dump. Nothing was calling them (last automatic news run 2026-10-19; no automatic Brain Dump edition on file), so the
@@ -63259,7 +63782,7 @@ const WJ_LOCK_ID = 'sched-lock';
 function wjRow(id){ return db.prepare('SELECT * FROM news_feed_runs WHERE id = ?').get(id); }
 function wjMark(id, week, status, note, attempts){ db.prepare('DELETE FROM news_feed_runs WHERE id = ?').run(id); db.prepare('INSERT INTO news_feed_runs (id, feedKey, feedWeek, ranAt, status, note, itemCount) VALUES (?,?,?,?,?,?,?)').run(id, 'sched', week, new Date().toISOString(), status, note ? String(note).slice(0, 300) : null, attempts || 0); }
 function wjTakeLock(){
-  const iso = new Date().toISOString(), stale = new Date(Date.now() - 25 * 60000).toISOString();
+  const iso = new Date().toISOString(), stale = new Date(Date.now() - 40 * 60000).toISOString();
   try { db.prepare('INSERT INTO news_feed_runs (id, feedKey, feedWeek, ranAt, status, note, itemCount) VALUES (?,?,?,?,?,?,?)').run(WJ_LOCK_ID, 'sched', 'lock', iso, 'running', null, 0); return true; } catch (e){ /* row exists */ }
   const r = db.prepare("UPDATE news_feed_runs SET ranAt = ?, status = 'running' WHERE id = ? AND (status <> 'running' OR ranAt < ?)").run(iso, WJ_LOCK_ID, stale);
   return !!(r && r.changes > 0);
@@ -63275,7 +63798,7 @@ function wjNewsState(week){
 function wjStatus(){
   const week = bdWeekStart(new Date()); const n = wjNewsState(week);
   let missing = null; try { missing = wjMissingEditions(week).length; } catch (e){}
-  return { schedulerOn: wjOn, week, runsFrom: week + 'T13:00:00Z', news: n.status || 'not run yet', newsAttempts: n.attempts, brainDumpAccountsWaiting: missing };
+  return { schedulerOn: wjOn, week, runsFrom: week + 'T13:00:00Z', news: n.status || 'not run yet', newsAttempts: n.attempts, brainDumpAccountsWaiting: missing, competitorWatch: cwStatus(week) };
 }
 let wjBusy = false, wjOn = false, wjTimer = null;
 async function weeklyJobsTick(){
@@ -63285,7 +63808,9 @@ async function weeklyJobsTick(){
     if (now < new Date(week + 'T13:00:00Z')) return;
     const ns = wjNewsState(week); const needNews = !ns.done && !ns.gaveUp && !ns.waiting; const missing = wjMissingEditions(week);
     const dumpReady = ns.done || ns.gaveUp || ns.attempts >= 3;
-    if (!needNews && !(dumpReady && missing.length)) return;
+    const cwTodo = cwPending(week).filter(p => !p.waiting).length;
+    const dumpsNow = missing.filter(id => !cwBlocking(week, id));
+    if (!needNews && !cwTodo && !(dumpReady && dumpsNow.length)) return;
     if (!wjTakeLock()) return;
     try {
       if (needNews){
@@ -63296,9 +63821,10 @@ async function weeklyJobsTick(){
         wjMark('sched-news|' + week, week, err || !ok ? 'failed' : left > 0 ? 'partial' : 'ok', note, attempts);
         console.log('[weekly-jobs] news pull for ' + week + ': ' + (err || !ok ? 'failed' : left > 0 ? 'partial' : 'ok') + ' — ' + note);
       }
+      try { await cwRunAll(week, 8 * 60 * 1000); } catch (e){ console.error('[weekly-competitors] failed:', e && e.message); }
       const ns2 = wjNewsState(week);
       if (ns2.done || ns2.gaveUp || ns2.attempts >= 3){
-        const t0 = Date.now(); const todo = wjMissingEditions(week);
+        const t0 = Date.now(); const todo = wjMissingEditions(week).filter(id => !cwBlocking(week, id));
         for (const id of todo){
           if (Date.now() - t0 > 8 * 60 * 1000) break;
           const mk = 'sched-bd|' + week + '|' + id; const prev = wjRow(mk); const att = prev ? Number(aliasVal(prev, 'itemCount')) || 0 : 0;
@@ -63326,7 +63852,7 @@ if (require.main === module) {
   server.listen(PORT, () => { console.log(`CXMedia.AI demo backend listening on http://localhost:${PORT}`); if (VL_ROLE !== 'worker'){ setTimeout(enforceRlsEverywhere, 20000); setInterval(enforceRlsEverywhere, 10 * 60 * 1000); } });
   if (VL_ROLE !== 'worker') setTimeout(enforceRlsOnPublicTables, 5000);
   if (VL_ROLE !== 'worker') try { startModelWatch(); } catch (e){ console.error('[model-watch] could not start:', e && e.message); }
-  if (VL_ROLE !== 'worker') try { startWebsiteMonitor(); startPriceQuarterly(); startCompetitorEventsWatch(); startAicWeekly(); startUploadChecks(); } catch (e){ console.error('[website-monitor] could not start:', e && e.message); }
+  if (VL_ROLE !== 'worker') try { startWebsiteMonitor(); try { startWarehouseSync(); } catch (e){ console.error('[warehouse-sync] could not start:', e && e.message); } startPriceQuarterly(); startCompetitorEventsWatch(); startAicWeekly(); startUploadChecks(); } catch (e){ console.error('[website-monitor] could not start:', e && e.message); }
   // One-time cleanup: earlier builds saved templated "Claude reasoning from
   // known category patterns" trends text and templated competitor notes into
   // account records. Those must never display, so blank them (idempotent).
