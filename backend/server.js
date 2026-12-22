@@ -20933,7 +20933,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-window-67';
+const BUILD_STAMP = '2026-12-31-window-69';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -25891,6 +25891,7 @@ function buildTrainTheBrain(accountId){
       { label: 'Meta ads', done: (() => { try { return !!metaConnectionView(accountId).connected; } catch (e) { return false; } })(), gain: 'Daily spend, impressions, reach and clicks from Facebook and Instagram.', step: 'connectMeta' },
       { label: 'Google Analytics 4', done: (() => { try { return !!googleConnectionView(accountId, 'ga4').connected || rowsOf('account_ga4_daily') > 0; } catch (e) { return false; } })(), gain: 'Daily sessions, engagement and key events by channel.', step: 'connectGa4' },
       { label: 'Google Ads', done: (() => { try { return !!googleConnectionView(accountId, 'ads').connected; } catch (e) { return false; } })(), gain: 'Daily spend, clicks and conversions by campaign, including Performance Max.', step: 'connectGoogleAds' },
+      { label: 'Google Search Console', done: (() => { try { return !!googleConnectionView(accountId, 'gsc').connected; } catch (e) { return false; } })(), gain: 'Daily search clicks, queries, indexing and Google AI answer visits for your site.', step: 'connectGsc' },
       { label: 'Snowflake, The Trade Desk and other partners', done: integrationDone, gain: 'Guided setup for warehouse, programmatic and listening partners.', step: 'partnerIntegrations' } ] },
     { key: 'numbers', title: 'Numbers', minutes: 8, gain: 'Turns on the forecast, the story and the weekly Brain Dump.', items: [
       { label: 'Marketing budget upload', done: budgetDone, gain: 'Gives the forecast a spend plan to test.', step: 'marketingBudgetUpload', stepArg: 'configuration' },
