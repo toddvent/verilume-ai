@@ -12442,6 +12442,46 @@ createTableIfNeeded(`
   );
 `);
 try { db.exec('CREATE INDEX IF NOT EXISTS idx_trade_holding_acct ON account_trade_holding (account_id, status)'); } catch (e){}
+// 2026-12-22 - Audiences: custom audiences per account, each mapped to a marketing loop stage. The built-in audiences keep their fixed rules.
+createTableIfNeeded(`
+  CREATE TABLE IF NOT EXISTS account_audiences (
+    account_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    stage TEXT,
+    updated_at TEXT,
+    PRIMARY KEY (account_id, name)
+  );
+`);
+const AUDIENCE_AOV_SEED = [['Trade Clients', 'Consideration']];
+const AUDIENCE_BUILTINS = [
+  { name: 'Past Customers', stage: 'Loyalty', note: 'Always Loyalty.' },
+  { name: 'Hand-Raisers', stage: 'Consideration', note: 'Always Consideration.' },
+  { name: 'Prospects', stage: 'Awareness or Consideration', note: 'Awareness, or Consideration when the line has a brand or product-group intent.' },
+  { name: 'Future Customers', stage: 'Awareness or Consideration', note: 'Same as Prospects.' },
+  { name: 'Cancelled Orders', stage: 'Channel default', note: 'No audience rule; the channel decides the stage.' },
+  { name: 'Anonymous Website Traffic', stage: 'Purchase', note: 'Always Purchase (remarketing).' }
+];
+const audCache = new Map();
+function customAudiences(accountId){
+  if (!accountId) return [];
+  const hit = audCache.get(accountId); if (hit && Date.now() - hit.t < 60000) return hit.rows;
+  let rows = [];
+  try {
+    if (AUDIENCE_AOV_SEED.length && CONSORTIA_AOV_ACCOUNTS.indexOf(accountId) >= 0 && !db.prepare("SELECT 1 AS x FROM account_audiences WHERE account_id = ? AND name = '~seeded'").get(accountId)){
+      const ins = db.prepare('INSERT INTO account_audiences (account_id, name, stage, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(account_id, name) DO NOTHING'); const now = new Date().toISOString();
+      AUDIENCE_AOV_SEED.forEach(r => ins.run(accountId, r[0], r[1], now)); ins.run(accountId, '~seeded', '', now);
+    }
+    rows = db.prepare("SELECT name, stage FROM account_audiences WHERE account_id = ? AND name <> '~seeded' ORDER BY name").all(accountId).map(r => ({ name: String(r.name), stage: String(r.stage || '') })).filter(r => r.stage);
+  } catch (e){}
+  audCache.set(accountId, { t: Date.now(), rows });
+  return rows;
+}
+function customAudienceStage(accountId, audience){
+  const list = customAudiences(accountId); if (!list.length) return null;
+  const toks = String(audience || '').split(/[;,]/).map(x => x.trim().toLowerCase()).filter(Boolean);
+  for (const t of toks){ const m = list.find(x => x.name.toLowerCase() === t); if (m) return m; }
+  return null;
+}
 const TRADE_REQUIRED = [['campaign_name', 'Campaign name'], ['start_date', 'Start date'], ['end_date', 'End date'], ['creative_focus', 'Creative focus group'], ['product_group', 'Product group'], ['spend', 'Spend']];
 function tradeMissing(r){
   const out = [];
@@ -21005,7 +21045,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-window-73';
+const BUILD_STAMP = '2026-12-31-window-75';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -23598,6 +23638,7 @@ function loopHasIntent(productGroup){
 function loopStageForLine(line){
   const l = line || {}; const ch = String(l.channel || '').trim(); const chKey = ch.toLowerCase();
   const kinds = loopAudienceKinds(l.audience);
+  if (!kinds.size && l.accountId){ const ca = customAudienceStage(l.accountId, l.audience); if (ca && LOOP_STAGES_SET.has(ca.stage)) return { stage: ca.stage, rule: 'custom_audience', reason: ca.name + ' is mapped to ' + ca.stage + ' in Audiences.' }; }
   const isBrandSearch = /brand search/i.test(ch) && !/non[- ]?brand/i.test(ch);
   const isRemarketing = /remarket|retarget/i.test(ch);
   let d = {}; try { d = (l.detailsJson && typeof l.detailsJson === 'object') ? l.detailsJson : (l.detailsJson ? JSON.parse(l.detailsJson) : {}); } catch (e){ d = {}; }
@@ -23620,7 +23661,7 @@ function loopStageForLine(line){
 
 const LOOP_GAP_LABEL = { no_audience: 'No audience on the line, so the channel default stage is used', unrecognized_audience: 'Audience not recognised (use Past Customers, Hand-Raisers, Prospects, Future Customers or Anonymous Website Traffic)', mixed_audience: 'Past Customers mixed with another audience, so the spend cannot be split', new_no_intent: 'New to Brand with no brand or product group, so Awareness is assumed' };
 function loopGapKind(audience, rs){
-  if (!rs || rs.rule === 'advocacy') return null;
+  if (!rs || rs.rule === 'advocacy' || rs.rule === 'custom_audience') return null;
   const aud = String(audience || '').trim(); const kk = loopAudienceKinds(aud);
   if (!aud) return 'no_audience';
   if (!kk.size) return 'unrecognized_audience';
@@ -23644,7 +23685,7 @@ function applyLoopStageRules(accountId, opts){
       const amt = Number(r.budget) || 0; let d = {}; try { const dj = aliasVal(r, 'detailsJson'); d = dj ? JSON.parse(dj) : {}; } catch (e){ d = {}; }
       const curRaw = aliasVal(r, 'stage'); const cur = LOOP_STAGES_SET.has(curRaw) ? curRaw : null; out.lines++; bump(out.before, cur, amt);
       if (d.stageSource === 'manual'){ out.manualKept++; bump(out.after, cur, amt); return; }
-      const rs = loopStageForLine({ channel: r.channel, audience: r.audience, productGroup: aliasVal(r, 'productGroup'), detailsJson: d });
+      const rs = loopStageForLine({ accountId, channel: r.channel, audience: r.audience, productGroup: aliasVal(r, 'productGroup'), detailsJson: d });
       { const gk = loopGapKind(r.audience, rs); if (gk) noteGap(gk, r, cid, cname, amt, rs.stage || null, ccode); }
       if (!rs.stage){ out.noRule++; bump(out.after, cur, amt); return; }
       if (rs.stage === cur){ out.unchanged++; bump(out.after, rs.stage, amt); if (!dry && d.stageSource !== 'rule'){ d.stageSource = 'rule'; d.stageRule = rs.rule; upd.run(rs.stage, JSON.stringify(d), now, r.id); } return; }
@@ -25968,6 +26009,7 @@ function buildTrainTheBrain(accountId){
     { key: 'numbers', title: 'Numbers', minutes: 8, gain: 'Turns on the forecast, the story and the weekly Brain Dump.', items: [
       { label: 'Marketing budget upload', done: budgetDone, gain: 'Gives the forecast a spend plan to test.', step: 'marketingBudgetUpload', stepArg: 'configuration' },
       { label: 'Transactions or booking file', done: txnDone, gain: 'Lets the forecast learn from what actually sold.', step: 'bulkUpload' },
+      { label: 'Audiences and their marketing loop stage', done: customAudiences(accountId).length > 0, rows: customAudiences(accountId).length, gain: 'Add your own audiences, such as Trade Clients, and choose the marketing loop stage each one counts as.', step: 'audiences' },
       { label: 'Trade holding table (partner calendars)', done: cnt("SELECT COUNT(*) AS n FROM account_trade_holding WHERE account_id = ?", accountId) > 0, rows: cnt("SELECT COUNT(*) AS n FROM account_trade_holding WHERE account_id = ?", accountId), gain: 'Partner calendar rows wait here as Pending. A row becomes a campaign, and counts in campaign budgets, only when its required details are in and it is Approved.', step: 'tradeHolding' },
       { label: 'Consortia codes', done: cnt("SELECT COUNT(*) AS n FROM account_consortia WHERE account_id = ? AND code <> '~seeded' AND name <> ''", accountId) > 0, rows: cnt("SELECT COUNT(*) AS n FROM account_consortia WHERE account_id = ? AND code <> '~seeded' AND name <> ''", accountId), gain: 'Names the short consortium and reseller codes in your transaction files, so reviews, previews and trade campaigns show Virtuoso or Expedia instead of a code.', step: 'consortiaCodes' },
       { label: 'Website users by month', done: rowsOf('account_website_users_monthly') > 0, rows: rowsOf('account_website_users_monthly'), gain: 'Sets the reach and cost per website user the forecast starts from.', step: 'websiteUsers' },
@@ -49281,6 +49323,33 @@ Submit your response via the campaign_intake_turn tool.`;
     }
 
     // POST /api/accounts/:id/campaigns — create a campaign under this account
+    // 2026-12-22 - Audiences. GET returns the built-in audiences (fixed rules) and this account's custom ones with their loop stage. PUT { custom: [{ name, stage }] } replaces the custom list.
+    if ((req.method === 'GET' || req.method === 'PUT' || req.method === 'POST') && parts.length === 4 && parts[0] === 'api' && parts[1] === 'accounts' && parts[3] === 'audiences'){
+      const accountId = decodeURIComponent(parts[2]);
+      if (!requireAccount(req, res, accountId)) return;
+      if (req.method !== 'GET'){
+        const body = await readBody(req);
+        if (!Array.isArray(body.custom)) return sendJson(res, 400, { error: 'custom must be a list of { name, stage }' });
+        const builtin = new Set(AUDIENCE_BUILTINS.map(b => b.name.toLowerCase()).concat(['cx transactions']));
+        const seen = new Map();
+        for (const r of body.custom){
+          const name = String((r && r.name) || '').trim().replace(/[;,]/g, ' ').replace(/\s+/g, ' ').slice(0, 60);
+          const stage = String((r && r.stage) || '').trim();
+          if (!name) continue;
+          if (builtin.has(name.toLowerCase())) return sendJson(res, 400, { error: name + ' is already a built-in audience.' });
+          if (!LOOP_STAGES_SET.has(stage)) return sendJson(res, 400, { error: 'Pick a marketing loop stage for ' + name + '.' });
+          seen.set(name, stage);
+        }
+        customAudiences(accountId);
+        const now = new Date().toISOString();
+        db.prepare("DELETE FROM account_audiences WHERE account_id = ? AND name <> '~seeded'").run(accountId);
+        const ins = db.prepare('INSERT INTO account_audiences (account_id, name, stage, updated_at) VALUES (?, ?, ?, ?)');
+        seen.forEach((stage, name) => ins.run(accountId, name, stage, now));
+        audCache.delete(accountId);
+        try { sotCache.clear(); } catch (e){}
+      }
+      return sendJson(res, 200, { accountId, builtin: AUDIENCE_BUILTINS, custom: customAudiences(accountId), stages: [...LOOP_STAGES_SET], saved: req.method !== 'GET' });
+    }
     // 2026-12-22 - Trade holding table. Nothing here touches a campaign or a budget until a row is approved.
     if (parts[0] === 'api' && parts[1] === 'accounts' && parts[3] === 'trade-holding' && parts.length >= 4 && parts.length <= 6){
       const accountId = decodeURIComponent(parts[2]);
@@ -49335,7 +49404,7 @@ Submit your response via the campaign_intake_turn tool.`;
         if (!row) return sendJson(res, 404, { error: 'row not found' });
         if (row.status !== 'pending') return sendJson(res, 409, { error: 'Only a Pending row can be edited. An Approved row is now a campaign: change it there.' });
         const body = await readBody(req);
-        const map = { partnerCode: 'partner_code', partnerName: 'partner_name', campaignName: 'campaign_name', channel: 'channel', creativeDue: 'creative_due', startDate: 'start_date', endDate: 'end_date', partnerStatus: 'partner_status', country: 'country', creativeFocus: 'creative_focus', productGroup: 'product_group', spend: 'spend', distribution: 'distribution', distributionDetail: 'distribution_detail', notes: 'notes' };
+        const map = { partnerCode: 'partner_code', partnerName: 'partner_name', campaignName: 'campaign_name', channel: 'channel', creativeDue: 'creative_due', startDate: 'start_date', endDate: 'end_date', partnerStatus: 'partner_status', country: 'country', creativeFocus: 'creative_focus', productGroup: 'product_group', spend: 'spend', distribution: 'distribution', distributionDetail: 'distribution_detail', distributionSource: 'distribution_source', notes: 'notes' };
         const sets = [], vals = [];
         Object.keys(map).forEach(k => { if (body[k] === undefined) return; let v = body[k]; if (k === 'spend') v = numOrNull(v); else if (/Date|Due/.test(k)) v = dateOnly(v); else if (k === 'partnerCode') v = clean(v).toUpperCase(); else v = clean(v).slice(0, 500); sets.push(map[k] + ' = ?'); vals.push(v); });
         if (!sets.length) return sendJson(res, 400, { error: 'nothing to change' });
@@ -49378,13 +49447,14 @@ Submit your response via the campaign_intake_turn tool.`;
         const spend = Number(row.spend);
         const who = clean(body.approvedBy).slice(0, 120);
         const kpi = 'Brand Recognition';
+        try { if (!customAudiences(accountId).some(a => a.name.toLowerCase() === 'trade clients')){ db.prepare('INSERT INTO account_audiences (account_id, name, stage, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(account_id, name) DO NOTHING').run(accountId, 'Trade Clients', 'Consideration', nowIso); audCache.delete(accountId); } } catch (e){}
         try {
           db.prepare(`INSERT INTO campaigns (id, accountId, objective, segment, stage, keyMessage, createdAt, name, budget, startDate, endDate, isAdHoc, channels, fundingSource, primaryKpi, productGroups, creativeFocusGroups, productCode, campaignCode, campaignType, audienceTargets, businessInitiative, status)
             VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
-            campaignId, accountId, 'Trade', '', 'Consideration', '', nowIso, row.campaign_name, spend, row.start_date, row.end_date, 0, row.channel || '', 'unplanned', kpi, row.product_group, row.creative_focus, productCode || null, campaignCode, 'trade', 'Trade', 'brand_recognition',
+            campaignId, accountId, 'Trade', '', 'Consideration', '', nowIso, row.campaign_name, spend, row.start_date, row.end_date, 0, row.channel || '', 'unplanned', kpi, row.product_group, row.creative_focus, productCode || null, campaignCode, 'trade', 'Trade Clients', 'brand_recognition',
             deriveCampaignStatusFromDates({ startDate: row.start_date, endDate: row.end_date }));
-          const det = { source: 'trade_holding', tradeHoldingId: row.id, partnerCode: row.partner_code || '', partnerStatus: row.partner_status || '', stageSource: 'rule', distribution: row.distribution || '', distributionDetail: row.distribution_detail || '', notes: row.notes || '' };
-          const ins = buildChannelPlanningInsert({ campaignId, channel: row.channel || 'Field / ABM', partner: row.partner_name || row.partner_code || '', audience: 'Trade', productGroup: row.product_group, creativeMarket: row.creative_focus, budget: spend, hitDate: row.start_date, dropDate: row.creative_due || row.start_date, endDate: row.end_date, stage: 'Consideration', status: 'approved', actorRole: 'client', actorName: who, detailsJson: det });
+          const det = { source: 'trade_holding', tradeHoldingId: row.id, partnerCode: row.partner_code || '', partnerStatus: row.partner_status || '', country: row.country || '', distributionSource: row.distribution_source || '', creativeDue: row.creative_due || '', stageSource: 'rule', distribution: row.distribution || '', distributionDetail: row.distribution_detail || '', notes: row.notes || '' };
+          const ins = buildChannelPlanningInsert({ campaignId, channel: row.channel || 'Field / ABM', partner: row.partner_name || row.partner_code || '', audience: 'Trade Clients', productGroup: row.product_group, creativeMarket: row.creative_focus, budget: spend, hitDate: row.start_date, dropDate: row.creative_due || row.start_date, endDate: row.end_date, stage: 'Consideration', status: 'approved', actorRole: 'client', actorName: who, detailsJson: det });
           db.prepare(ins.sql).run(...ins.params);
           // Trade is always Consideration, whatever the audience rules would pick.
           db.prepare('UPDATE channel_planning_details SET stage = ?, detailsJson = ? WHERE id = ?').run('Consideration', JSON.stringify(Object.assign({}, det, { stageSource: 'manual', stageRuleWas: 'trade' })), ins.entryId);
@@ -50147,7 +50217,7 @@ Submit your response via the campaign_intake_turn tool.`;
       let stage = normalizeChannelPlanningStage(body.stage);
       // 2026-10-10 loop-stage rules: a stage that differs from the rule is a manual override; otherwise the rule decides.
       try {
-        const rs = loopStageForLine({ channel: body.channel, audience: body.audience, productGroup: body.productGroup, detailsJson });
+        const rs = loopStageForLine({ accountId: campaign.accountId, channel: body.channel, audience: body.audience, productGroup: body.productGroup, detailsJson });
         if (rs.stage){
           if (stage && stage !== rs.stage && !body.stageFromAi){ detailsJson.stageSource = 'manual'; detailsJson.stageRuleWas = rs.stage; }
           else { stage = rs.stage; detailsJson.stageSource = 'rule'; detailsJson.stageRule = rs.rule; }
@@ -50343,7 +50413,7 @@ Submit your response via the campaign_intake_turn tool.`;
       // 2026-10-10 loop-stage rules on edit: a stage the person sets by hand that differs from the rule is kept as a manual override;
       // otherwise the rule re-runs (channel, audience or product group may have changed). A line already marked manual keeps its stage.
       try {
-        const rs = loopStageForLine({ channel: merged.channel, audience: merged.audience, productGroup: merged.productGroup, detailsJson: mergedDetails });
+        const rs = loopStageForLine({ accountId: campaign.accountId, channel: merged.channel, audience: merged.audience, productGroup: merged.productGroup, detailsJson: mergedDetails });
         if (rs.stage){
           const stageSent = body.stage !== undefined ? normalizeChannelPlanningStage(body.stage) : null;
           if (stageSent && stageSent !== rs.stage){ mergedDetails.stageSource = 'manual'; mergedDetails.stageRuleWas = rs.stage; merged.stage = stageSent; }
@@ -61592,7 +61662,7 @@ Submit the rewritten copy with the submit_copy tool.`;
       const rows = Array.isArray(body.rows) ? body.rows.slice(0, 2000) : [];
       const gaps = {}; let flagged = 0;
       rows.forEach(r => {
-        const rs = loopStageForLine({ channel: r.channel, audience: r.audience, productGroup: r.productGroup, detailsJson: {} });
+        const rs = loopStageForLine({ accountId, channel: r.channel, audience: r.audience, productGroup: r.productGroup, detailsJson: {} });
         const k = loopGapKind(r.audience, rs); if (!k) return; flagged++;
         const g = gaps[k] || (gaps[k] = { label: LOOP_GAP_LABEL[k], lines: 0, budget: 0, examples: [] });
         g.lines++; g.budget += Number(r.budget) || 0;
