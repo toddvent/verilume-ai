@@ -3289,9 +3289,31 @@ function isValidTransactionStatus(status, settings){
 }
 // The columns a client can filter on, besides status. Everything is imported; these are the values the client has chosen to leave out of reports.
 const TXN_FILTER_COLUMNS = [['bookingStatus', 'Transaction status'], ['bookingType', 'Transaction type'], ['promoType', 'Offer / promo type'], ['productGroup', 'Product group'], ['creativeFocus', 'Creative focus group']];
+// 2026-12-22 — Consortium filter. A read-only account request carrying ?consortia=CODE counts only the transaction rows whose
+// agency consortia matches (value '__none__' = rows with no consortia). The choice travels in request-scoped storage so every
+// report that reads transaction rows applies it through rowCounts, and so it never leaks to another request or to uploads.
+const { AsyncLocalStorage: _ConsALS_ctor } = require('node:async_hooks');
+const _consALS = new _ConsALS_ctor();
+function consCode(){ const c = _consALS.getStore(); return c && c.code ? c.code : ''; }
+function consSuffix(){ const c = consCode(); return c ? '|cons:' + c : ''; }
+function consMakeContext(accountId, raw){
+  const v = String(raw || '').trim(); if (!v) return null;
+  if (v === '__none__') return { code: v, none: true, accept: null };
+  const up = v.toUpperCase(); const accept = new Set([up]);
+  try { consortiaList(accountId).forEach(c => { if (c.code.toUpperCase() === up || (c.name && c.name.toUpperCase() === up)){ accept.add(c.code.toUpperCase()); if (c.name) accept.add(c.name.toUpperCase()); } }); } catch (e){ /* the raw value still works */ }
+  return { code: v, none: false, accept };
+}
+let _consWarned = false;
+function consRowOk(r){
+  const c = _consALS.getStore(); if (!c || !c.code) return true;
+  if (!('agency_consortia' in r) && !('agency_Consortia' in r)){ if (!_consWarned){ _consWarned = true; console.warn('[consortia] a report read transaction rows without the consortia column; those rows are left out of the filtered view'); } return false; }
+  const val = String(r.agency_consortia == null ? '' : r.agency_consortia).trim().toUpperCase();
+  return c.none ? val === '' : c.accept.has(val);
+}
 // True when a customer row counts: its status is ticked and none of its filtered columns holds an unticked value.
 function rowCounts(r, settings){
   if (!isValidTransactionStatus(aliasVal(r, 'bookingStatus'), settings)) return false;
+  if (!consRowOk(r)) return false;
   const f = settings && settings.filters; if (!f) return true;
   for (const col of Object.keys(f)){ const v = aliasVal(r, col); if (f[col].includes(String(v == null ? '' : v).trim().toLowerCase())) return false; }
   return true;
@@ -13331,7 +13353,7 @@ function getCostPerBookingFromBudget(accountId, audit){
     const ym = (y, m) => `${y}-${String(m).padStart(2, '0')}`;
     const MONTHS = { jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6, jul: 7, aug: 8, sep: 9, oct: 10, nov: 11, dec: 12 };
     const txBy = {}, revBy = {};
-    try { db.prepare('SELECT year, month, SUM(transactions) AS t, SUM(revenue) AS rv FROM account_transactions_monthly WHERE accountId = ? GROUP BY year, month').all(accountId).forEach(r => { const k = ym(r.year, r.month); if (k >= fk && k <= tk){ txBy[k] = Number(r.t) || 0; revBy[k] = Number(r.rv) || 0; } }); } catch (e){}
+    try { txnMonthSums(accountId).forEach(r => { const k = ym(r.year, r.month); if (k >= fk && k <= tk){ txBy[k] = Number(r.t) || 0; revBy[k] = Number(r.rv) || 0; } }); } catch (e){}
     // 1) the confirmed marketing budget, working media by channel and month
     const spendByCat = {}; const spendMonths = new Set();
     try {
@@ -13601,6 +13623,7 @@ function geoLatestUpload(accountId, uploadId){
 // Uploads never change after they are written, so the heavy roll-up is computed once per upload and kept for ten minutes.
 const geoCache = new Map();
 function geoCached(key, ttlMs, fn){
+  key = key + consSuffix();
   const hit = geoCache.get(key); if (hit && Date.now() - hit.at < ttlMs) return hit.v;
   const v = fn(); geoCache.set(key, { at: Date.now(), v });
   if (geoCache.size > 40){ const oldest = [...geoCache.entries()].sort((a, b) => a[1].at - b[1].at)[0]; if (oldest) geoCache.delete(oldest[0]); }
@@ -13805,7 +13828,7 @@ function geoOverviewCompute(accountId, upload){
 // ---- AI text: geographic sales trends and best practices, written from this account's own market figures
 const geoInsightCache = new Map();
 async function geoInsights(accountId, upload, overview){
-  const key = upload.id + '|' + (overview.marketCount || 0) + '|' + JSON.stringify(overview.tiers);
+  const key = upload.id + '|' + (overview.marketCount || 0) + '|' + JSON.stringify(overview.tiers) + consSuffix();
   if (geoInsightCache.has(key)) return geoInsightCache.get(key);
   { const saved = geoDbCacheGet(accountId, `ins:${GEO_CACHE_V}:${upload.id}:${key.length}:${String(key).split('').reduce((a, c) => (a * 31 + c.charCodeAt(0)) | 0, 7)}`); if (saved){ geoInsightCache.set(key, saved); return saved; } }
   const topNames = (overview.topMarkets || []).map(m => `${m.dmaName} (index ${m.populationIndex})`);
@@ -13867,7 +13890,7 @@ async function geoParseIntent(question, categoryNames){
 // Weekly booking counts for a group of markets, from the booking history (distinct bookings per Monday week).
 function geoWeeklyBookings(accountId, testCodes, controlCodes){
   const settings = getTransactionSettings(accountId);
-  const rows = db.prepare('SELECT year, month, "bookingDate", "bookingCode", "bookingStatus", "bookingType", "promoType", "productGroup", "creativeFocus", "guestPostalCode" FROM account_guest_bookings WHERE accountId = ?').all(accountId);
+  const rows = db.prepare('SELECT year, month, "bookingDate", "bookingCode", "bookingStatus", "bookingType", "promoType", "productGroup", "creativeFocus", "guestPostalCode", agency_consortia FROM account_guest_bookings WHERE accountId = ?').all(accountId);
   const zips = new Set(); rows.forEach(r => { const z = String(aliasVal(r, 'guestPostalCode') || '').trim(); if (z) zips.add(z); });
   const keyOf = {}; const normZ = Array.from(zips); normZ.forEach(z => { const g = normalizeGeoKey(z, 'US'); if (g && !/^DMA:/.test(g.key)) keyOf[z] = g.key; });
   const keys = Array.from(new Set(Object.values(keyOf))).map(k => String(k).padStart(5, '0'));
@@ -14394,7 +14417,7 @@ function geoBookingFingerprint(accountId){
 // Distinct transactions (booking codes) per market and product group, inside the upload's own date window.
 function geoBookingsByDmaGroup(accountId, audit){
   const settings = getTransactionSettings(accountId);
-  const all = db.prepare('SELECT year, month, "bookingDate", "bookingCode", "bookingStatus", "bookingType", "promoType", "productGroup", "creativeFocus", "guestPostalCode" FROM account_guest_bookings WHERE accountId = ?').all(accountId);
+  const all = db.prepare('SELECT year, month, "bookingDate", "bookingCode", "bookingStatus", "bookingType", "promoType", "productGroup", "creativeFocus", "guestPostalCode", agency_consortia FROM account_guest_bookings WHERE accountId = ?').all(accountId);
   const from = audit && audit.dateFrom ? String(audit.dateFrom).slice(0, 10) : null, to = audit && audit.dateTo ? String(audit.dateTo).slice(0, 10) : null;
   const dateOf = r => { const d = String(aliasVal(r, 'bookingDate') || ''); if (/^\d{4}-\d{2}-\d{2}/.test(d)) return d.slice(0, 10); if (r.year && r.month) return `${r.year}-${String(r.month).padStart(2, '0')}-15`; return null; };
   const zips = new Set(); all.forEach(r => { const z = String(aliasVal(r, 'guestPostalCode') || '').trim(); if (z) zips.add(z); });
@@ -16359,6 +16382,7 @@ createTableIfNeeded(`
 const aiBrainCtxMem = new Map(); // cachekey -> { value, builtAtMs } (this instance only)
 const AI_BRAIN_CTX_MEM_MAX = 500;
 function aiBrainCtxGet(key, maxAgeMs){
+  if (consCode()) return null; // a consortium-filtered request never reads or writes the shared prompt-block cache
   const now = Date.now();
   const mem = aiBrainCtxMem.get(key);
   if (mem && (now - mem.builtAtMs) < maxAgeMs) return mem.value;
@@ -16374,6 +16398,7 @@ function aiBrainCtxGet(key, maxAgeMs){
   return value;
 }
 function aiBrainCtxSet(key, value){
+  if (consCode()) return;
   const builtAt = new Date().toISOString();
   if (aiBrainCtxMem.size >= AI_BRAIN_CTX_MEM_MAX) aiBrainCtxMem.delete(aiBrainCtxMem.keys().next().value);
   aiBrainCtxMem.set(key, { value, builtAtMs: Date.now() });
@@ -19308,8 +19333,20 @@ async function getElevenLabsSignedUrl(agentId){
 // bridge or the roll-up written by a customer-level upload); when that table has nothing, derives the same
 // numbers straight from the customer-level rows (unique booking codes, this account's status settings), so
 // a customer-level upload alone is enough. camelCase columns go through aliasVal for Postgres.
+// Monthly transactions and gross revenue, summed over product groups. With a consortium filter on, derived from the transaction rows.
+function txnMonthSums(accountId){
+  if (!consCode()) return db.prepare('SELECT year, month, SUM(transactions) AS t, SUM(revenue) AS rv FROM account_transactions_monthly WHERE accountId = ? GROUP BY year, month').all(accountId);
+  const settings = getTransactionSettings(accountId); const agg = {};
+  guestBookingsCached(accountId).forEach(r => {
+    if (!rowCounts(r, settings)) return;
+    const k = r.year + '-' + r.month; const a = agg[k] || (agg[k] = { year: Number(r.year), month: Number(r.month), codes: new Set(), rv: 0 });
+    a.codes.add(aliasVal(r, 'bookingCode')); a.rv += Number(aliasVal(r, 'grossRevenue')) || 0;
+  });
+  return Object.values(agg).map(a => ({ year: a.year, month: a.month, t: a.codes.size, rv: a.rv }));
+}
 function storyTxnRows(accountId){
-  const rows = db.prepare('SELECT * FROM account_transactions_monthly WHERE accountId = ?').all(accountId)
+  // With a consortium filter on, the monthly summary (no consortia in it) is skipped and the same numbers are derived from the transaction rows below.
+  const rows = consCode() ? [] : db.prepare('SELECT * FROM account_transactions_monthly WHERE accountId = ?').all(accountId)
     .map(r => ({ year: Number(r.year), month: Number(r.month), productGroup: String(aliasVal(r, 'productGroup') || '').trim(), transactions: Number(r.transactions) || 0, revenue: Number(r.revenue) || 0 }))
     .filter(r => r.year && r.month && (r.revenue > 0 || r.transactions > 0));
   if (rows.length) return { rows, source: 'account_transactions_monthly' };
@@ -19546,6 +19583,7 @@ function buildStoryDemand(accountId, opts){
 // Short caches (2026-10-16): the three cards each asked for the same heavy build, one after another on a single thread, so the third timed out. Sources, series and plan targets are kept for a minute or five; a card build is kept for a minute.
 const _gpCache = new Map();
 function gpCached(key, ttl, fn){
+  key = key + consSuffix();
   const h = _gpCache.get(key); if (h && Date.now() - h.t < ttl) return h.v;
   const v = fn(); _gpCache.set(key, { t: Date.now(), v });
   if (_gpCache.size > 80){ const oldest = Array.from(_gpCache.entries()).sort((a, b) => a[1].t - b[1].t).slice(0, 20); oldest.forEach(e => _gpCache.delete(e[0])); }
@@ -19729,7 +19767,7 @@ async function vizDrivers(accountId, b){
   const g = gpCached('cards|' + accountId + '|' + JSON.stringify(sp), 60000, () => buildGpCards(accountId, sp));
   const card = (g.cards || []).find(c => c.key === key); const f = card && card.facts;
   if (!f) return { ok: true, thin: true, headline: '', drivers: [], actions: [], caution: 'There is not enough history on file to separate the causes for these dates. Try a longer range.' };
-  const ck = accountId + '|' + key + '|' + JSON.stringify(sp) + '|' + JSON.stringify(f); const hit = vizDrvCache.get(ck); if (hit && Date.now() - hit.t < 600000) return hit.v;
+  const ck = accountId + '|' + key + '|' + JSON.stringify(sp) + '|' + JSON.stringify(f) + consSuffix(); const hit = vizDrvCache.get(ck); if (hit && Date.now() - hit.t < 600000) return hit.v;
   const f1 = x => (x == null || !isFinite(x)) ? '—' : (Math.abs(x) >= 100 ? Math.round(x).toLocaleString('en-US') : String(Math.round(x * 100) / 100));
   const drivers = f.steps.filter(x => x.effectPct != null).map(x => ({ key: x.key, name: x.name, effectPct: x.effectPct, changePct: x.changePct, share: x.share, estimated: !!x.estimated, evidence: `${f1(x.from)} to ${f1(x.to)} (${x.changePct >= 0 ? '+' : ''}${x.changePct}%)`, confidence: x.estimated ? 'low' : 'medium' }))
     .sort((p, q) => Math.abs(q.effectPct) - Math.abs(p.effectPct));
@@ -20193,7 +20231,7 @@ function buildStrategyCards(accountId, spec, only){
 // 60-second cache per account and year: the card is requested by several pages at once, and the build reads uploads, spend and every scheduled line.
 const _budgetFlowCache = new Map();
 function budgetFlowCached(accountId, year){
-  const key = accountId + '|' + (year || '');
+  const key = accountId + '|' + (year || '') + consSuffix();
   const hit = _budgetFlowCache.get(key);
   if (hit && Date.now() - hit.at < 60000) return hit.data;
   const data = buildBudgetFlow(accountId, { year });
@@ -20877,9 +20915,6 @@ const FD_REGISTRY = [
   { key: 'meta-performance', mount: 'meta-performance', functions: ['Performance Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], title: 'Meta performance by campaign, ad set and ad', tab: 'dataScientist', tabLabel: 'Meta', subjects: ['campaign','channel'], needs: ['list', 'compare', 'number'], words: ['meta performance','meta campaigns','facebook performance','instagram performance','meta ads report','cost per result','meta ad sets'] },
   { key: 'meta-trend', mount: 'meta-trend', functions: ['Performance Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], title: 'Meta trend and commentary', tab: 'dataScientist', tabLabel: 'Meta', subjects: ['channel'], needs: ['trend', 'compare', 'number'], words: ['meta trend','meta spend trend','facebook trend','paid social trend','meta commentary'] },
   { key: 'meta-creative', mount: 'meta-creative', functions: ['Creative','Performance Marketing'], roles: ['Analyst','Marketer'], title: 'Meta creative: hook and hold', tab: 'dataScientist', tabLabel: 'Meta', subjects: ['campaign'], needs: ['list', 'compare'], words: ['hook rate','hold rate','meta creative','video thruplay','creative fatigue','quality ranking'] },
-  { key: 'trade-exec', mount: 'trade-exec', functions: ['Strategy','Media Science'], roles: ['Executive'], title: 'Trade at a glance', tab: 'dataScientist', tabLabel: 'Trade', subjects: ['channel'], needs: ['number', 'compare'], words: ['trade revenue','consortia revenue','trade at a glance','consortia share','trade gross revenue','consortium'] },
-  { key: 'trade-scorecard', mount: 'trade-scorecard', functions: ['Strategy','Media Science'], roles: ['Executive','Marketer','Analyst'], title: 'Consortia scorecard', tab: 'dataScientist', tabLabel: 'Trade', subjects: ['channel'], needs: ['list', 'compare'], words: ['consortia scorecard','consortia ranking','revenue per passenger consortia','revenue per trip day','consortia compare','consortium comparison'] },
-  { key: 'trade-profile', mount: 'trade-profile', functions: ['Strategy','Media Science'], roles: ['Marketer','Analyst'], title: 'Consortia profile', tab: 'dataScientist', tabLabel: 'Trade', subjects: ['channel'], needs: ['list', 'compare'], words: ['consortia profile','consortia geo','consortia age','consortia booking window','consortia product group','consortium markets'] },
   { key: 'meta-geo', mount: 'meta-geo', functions: ['Performance Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], title: 'Meta by state and metro', tab: 'dataScientist', tabLabel: 'Meta', subjects: ['channel'], needs: ['list', 'compare'], words: ['meta geo','meta by state','meta by metro','meta dma','facebook by market','geo performance'] },
   { key: 'test-results', mount: 'test-results', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], title: 'Test results', tab: 'dataScientist', tabLabel: 'Tests', subjects: ['campaign'], needs: ['list', 'compare'], words: ['test results','ab test','a/b test','test lift','test winner','experiment','truth lab test'] },
   { key: 'test-learning-log', mount: 'test-learning-log', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], title: 'Test learning log', tab: 'dataScientist', tabLabel: 'Tests', subjects: ['campaign'], needs: ['list', 'compare'], words: ['learning log','test lessons','testing habits','what we learned','test process'] },
@@ -21071,7 +21106,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-window-83';
+const BUILD_STAMP = '2026-12-31-window-86';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -23576,7 +23611,7 @@ function buildCreativeMedia(accountId, opts){
   let focusRows = [];
   try {
     const settings = getTransactionSettings(accountId); const g = {};
-    db.prepare('SELECT year, month, "creativeFocus", "bookingCode", "bookingStatus", "bookingType", "promoType", "productGroup", "grossRevenue" FROM account_guest_bookings WHERE accountId = ?').all(accountId).forEach(r => {
+    db.prepare('SELECT year, month, "creativeFocus", "bookingCode", "bookingStatus", "bookingType", "promoType", "productGroup", "grossRevenue", agency_consortia FROM account_guest_bookings WHERE accountId = ?').all(accountId).forEach(r => {
       if (!wset.has(key(r.year, r.month))) return; if (!rowCounts(r, settings)) return;
       const cf = String(aliasVal(r, 'creativeFocus') || '').trim() || 'Unassigned'; const x = g[cf] = g[cf] || { creativeFocus: cf, codes: new Set(), gross: 0 };
       x.codes.add(aliasVal(r, 'bookingCode')); x.gross += Number(aliasVal(r, 'grossRevenue')) || 0; });
@@ -26216,7 +26251,7 @@ function buildReport1(accountId, from, to, view){
     const cr = Object.values(by); hasCalls = cr.length > 0; calls = monthly(cr, r => r.c);
   } catch (e){}
   out.callClasses = callClasses;
-  const tx = db.prepare('SELECT year, month, SUM(transactions) AS t, SUM(revenue) AS r FROM account_transactions_monthly WHERE accountId = ? GROUP BY year, month').all(accountId);
+  const tx = txnMonthSums(accountId).map(x => ({ year: x.year, month: x.month, t: x.t, r: x.rv }));
   const txns = monthly(tx, r => r.t), revenue = monthly(tx, r => r.r); const hasTx = tx.length > 0, hasRev = tx.some(r => n(r.r) > 0);
   const leadsTotal = hv + gr + pr + calls;
   const rnd = (v, d) => v == null || !isFinite(v) ? null : Math.round(v * Math.pow(10, d || 0)) / Math.pow(10, d || 0);
@@ -29861,160 +29896,6 @@ function metaBrainDumpTheme(rep){
 }
 function metaClip(s){ s = String(s || ''); return s.length > 70 ? s.slice(0, 67) + '...' : s; }
 function metaAdMap(accountId){ const m = {}; try { db.prepare('SELECT * FROM account_meta_ads WHERE accountid = ?').all(accountId).forEach(a => { m[a.adid] = a; }); } catch (e) {} return m; }
-// ===== Trade revenue reports (2026-12-22) =====
-// One engine behind three cards: Trade at a glance (executive), Consortia scorecard, Consortia profile.
-// Rules: backend revenue reporting logic doc. Row revenue is per guest and rolls up to the booking; bookings = distinct booking codes; passengers = rows.
-// Counted statuses are R and V (Todd, 2026-12-22); the account's other filters (type, promo, product group, creative focus) still apply.
-const TRADE_REV_STATUSES = ['R', 'V'];
-const TRADE_DIRECT = 'Direct / no consortia', TRADE_OTHER = 'Other (not on consortia list)';
-const TRADE_AGE_BANDS = [['Under 18', 0, 17], ['18-34', 18, 34], ['35-44', 35, 44], ['45-54', 45, 54], ['55-64', 55, 64], ['65-74', 65, 74], ['75 and over', 75, 200]];
-function tradeDayNum(s){ const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(s || '')); return m ? Date.UTC(+m[1], +m[2] - 1, +m[3]) / 864e5 : null; }
-function tradeBucketOf(raw, list){
-  const v = String(raw == null ? '' : raw).trim(); if (!v) return { code: '', name: TRADE_DIRECT };
-  const up = v.toUpperCase();
-  const hit = list.find(c => c.code.toUpperCase() === up) || list.find(c => c.name && c.name.toUpperCase() === up);
-  return hit ? { code: hit.code, name: hit.name || hit.code } : { code: '', name: TRADE_OTHER };
-}
-function tradeLoadRows(accountId, from, to){
-  const settings = Object.assign({}, getTransactionSettings(accountId), { validStatuses: TRADE_REV_STATUSES });
-  const raw = db.prepare('SELECT "bookingCode", "bookingDate", "sailDate", age, "guestState", "guestCountry", "grossRevenue", "productGroup", "creativeFocus", "tripDays", "bookingStatus", "bookingType", "promoType", agency_consortia FROM account_guest_bookings WHERE accountId = ? AND "bookingDate" >= ? AND "bookingDate" <= ?').all(accountId, from, to + '~');
-  return raw.filter(r => rowCounts(r, settings));
-}
-// Aggregate counted rows into one bucket set. key(row) -> bucket name.
-function tradeAgg(rows, list){
-  const mk = () => ({ gross: 0, guests: 0, books: new Map(), ageGuests: 0, ageGross: 0, bands: {}, geo: {}, pg: {}, cf: {}, winPG: {}, winCF: {} });
-  const all = mk(), by = {};
-  const geoOf = r => { const st = String(aliasVal(r, 'guestState') || '').trim().toUpperCase(), co = String(aliasVal(r, 'guestCountry') || '').trim().toUpperCase(); const us = !co || co === 'US' || co === 'USA' || co === 'UNITED STATES'; return us ? (st || 'Unknown') : (co || 'Unknown'); };
-  rows.forEach(r => {
-    const gross = Number(aliasVal(r, 'grossRevenue')) || 0, code = String(aliasVal(r, 'bookingCode') || '');
-    const b = tradeBucketOf(r.agency_consortia, list), key = b.name;
-    const tgt = by[key] = by[key] || Object.assign(mk(), { code: b.code, name: b.name });
-    const pg = String(aliasVal(r, 'productGroup') || '').trim() || 'Unassigned', cf = String(aliasVal(r, 'creativeFocus') || '').trim() || 'Unassigned';
-    const age = Number(aliasVal(r, 'age')) || 0, g = geoOf(r);
-    const days = Number(aliasVal(r, 'tripDays')) || 0;
-    const d0 = tradeDayNum(aliasVal(r, 'bookingDate')), d1 = tradeDayNum(aliasVal(r, 'sailDate'));
-    const win = d0 != null && d1 != null && d1 >= d0 ? d1 - d0 : null;
-    [all, tgt].forEach(t => {
-      t.gross += gross; t.guests += 1;
-      if (!t.books.has(code)) t.books.set(code, { days: 0, gross: 0, win, pg, cf });
-      const bk = t.books.get(code); bk.gross += gross; if (days > bk.days) bk.days = days;
-      if (age > 0){ t.ageGuests += 1; t.ageGross += gross; const band = TRADE_AGE_BANDS.find(x => age >= x[1] && age <= x[2]); if (band){ const o = t.bands[band[0]] = t.bands[band[0]] || { guests: 0, gross: 0 }; o.guests += 1; o.gross += gross; } }
-      const o = t.geo[g] = t.geo[g] || { gross: 0, guests: 0 }; o.gross += gross; o.guests += 1;
-      const p = t.pg[pg] = t.pg[pg] || { gross: 0, guests: 0 }; p.gross += gross; p.guests += 1;
-      const c = t.cf[cf] = t.cf[cf] || { gross: 0, guests: 0 }; c.gross += gross; c.guests += 1;
-    });
-  });
-  return { all, by };
-}
-// Booking-level figures: windows and trip days are per booking (one value per booking code).
-function tradeBookFigs(t){
-  let days = 0, wSum = 0, wN = 0; const wp = {}, wc = {};
-  t.books.forEach(bk => {
-    days += bk.days;
-    if (bk.win != null){ wSum += bk.win; wN += 1;
-      const a = wp[bk.pg] = wp[bk.pg] || { s: 0, n: 0 }; a.s += bk.win; a.n += 1;
-      const c = wc[bk.cf] = wc[bk.cf] || { s: 0, n: 0 }; c.s += bk.win; c.n += 1; }
-  });
-  const bookings = t.books.size;
-  return {
-    gross: t.gross, bookings, passengers: t.guests, tripDays: days,
-    perPassenger: t.guests ? t.gross / t.guests : null,
-    perBooking: bookings ? t.gross / bookings : null,
-    perTripDay: days ? t.gross / days : null,
-    avgWindow: wN ? wSum / wN : null,
-    winByPG: Object.keys(wp).map(k => ({ name: k, avgDays: wp[k].s / wp[k].n, bookings: wp[k].n })).sort((x, y) => y.bookings - x.bookings),
-    winByCF: Object.keys(wc).map(k => ({ name: k, avgDays: wc[k].s / wc[k].n, bookings: wc[k].n })).sort((x, y) => y.bookings - x.bookings)
-  };
-}
-function tradeMix(map, total, top){
-  const rows = Object.keys(map).map(k => ({ name: k, gross: map[k].gross, share: total > 0 ? map[k].gross / total : null, passengers: map[k].guests })).sort((a, b) => b.gross - a.gross);
-  return top && rows.length > top ? rows.slice(0, top) : rows;
-}
-function tradeBuild(accountId, u){
-  const R = metaReportRange(u);
-  const to = R.to, from = R.from;
-  const list = consortiaList(accountId);
-  const rows = tradeLoadRows(accountId, from, to);
-  const A = tradeAgg(rows, list);
-  const overall = tradeBookFigs(A.all);
-  // Annual base: the calendar year the window ends in, same counting rules.
-  const yr = to.slice(0, 4);
-  const yRows = (from.slice(0, 4) === yr && from.slice(5) === '01-01' && to.slice(5) >= '12-31') ? rows : tradeLoadRows(accountId, yr + '-01-01', yr + '-12-31');
-  const yAll = tradeAgg(yRows, list), yByName = yAll.by, yTotal = yAll.all.gross;
-  // Comparison window (same rules)
-  let prevBy = null, prevAll = null;
-  const cf = pdDay(u.searchParams.get('cmpFrom')), ct = pdDay(u.searchParams.get('cmpTo'));
-  if (cf && ct && u.searchParams.get('cmp') !== 'none'){ const pr = tradeAgg(tradeLoadRows(accountId, cf, ct), list); prevBy = pr.by; prevAll = pr.all.gross; }
-  const figs = {};
-  const members = Object.keys(A.by).map(k => {
-    const t = A.by[k]; const f = figs[k] = tradeBookFigs(t);
-    return Object.assign({ code: t.code, name: t.name, kind: t.name === TRADE_DIRECT ? 'direct' : t.name === TRADE_OTHER ? 'other' : 'consortia',
-      share: overall.gross > 0 ? f.gross / overall.gross : null,
-      annualGross: yByName[k] ? yByName[k].gross : 0, annualShare: yTotal > 0 && yByName[k] ? yByName[k].gross / yTotal : (yTotal > 0 ? 0 : null),
-      idxPassenger: f.perPassenger != null && overall.perPassenger ? f.perPassenger / overall.perPassenger : null,
-      idxTripDay: f.perTripDay != null && overall.perTripDay ? f.perTripDay / overall.perTripDay : null,
-      idxBooking: f.perBooking != null && overall.perBooking ? f.perBooking / overall.perBooking : null,
-      prevGross: prevBy && prevBy[k] ? prevBy[k].gross : (prevBy ? 0 : null),
-      small: f.bookings < 10 }, f);
-  }).sort((a, b) => b.gross - a.gross);
-  const trade = members.filter(m => m.kind !== 'direct');
-  const tradeGross = trade.reduce((s, m) => s + m.gross, 0);
-  const out = { basis: { statuses: TRADE_REV_STATUSES, revenue: 'gross', dateBasis: 'booking date', from, to, annualYear: yr, annualGross: yTotal, note: 'Counted: booking statuses R and V. Revenue is per guest and rolls up to the booking. Bookings are distinct booking codes; passengers are guest rows.' },
-    overall: Object.assign({}, overall, { winByPG: undefined, winByCF: undefined }), prevGross: prevAll,
-    tradeGross, tradeShare: overall.gross > 0 ? tradeGross / overall.gross : null,
-    members, consortiaOnList: list.length };
-  // Profile for one consortia
-  const pick = String(u.searchParams.get('consortia') || '').trim();
-  if (pick){
-    const m = members.find(x => x.name === pick || x.code === pick);
-    if (m){ const t = A.by[m.name], f = figs[m.name];
-      const geo = tradeMix(t.geo, t.gross, 12), allGeo = tradeMix(A.all.geo, A.all.gross);
-      const geoIdx = {}; allGeo.forEach(g => { geoIdx[g.name] = g.share; });
-      geo.forEach(g => { g.accountShare = geoIdx[g.name] != null ? geoIdx[g.name] : null; g.index = g.accountShare ? g.share / g.accountShare : null; });
-      const bandsOf = x => TRADE_AGE_BANDS.map(b => { const o = x.bands[b[0]] || { guests: 0, gross: 0 }; return { band: b[0], guestShare: x.ageGuests ? o.guests / x.ageGuests : null, grossShare: x.ageGross ? o.gross / x.ageGross : null }; });
-      const bands = bandsOf(t), bandsAll = bandsOf(A.all);
-      bands.forEach((b, i) => { b.accountGuestShare = bandsAll[i].guestShare; });
-      const pgMix = tradeMix(t.pg, t.gross), cfMix = tradeMix(t.cf, t.gross), pgAll = tradeMix(A.all.pg, A.all.gross), cfAll = tradeMix(A.all.cf, A.all.gross);
-      const sh = (arr, n) => { const x = arr.find(y => y.name === n); return x ? x.share : null; };
-      pgMix.forEach(x => { x.accountShare = sh(pgAll, x.name); }); cfMix.forEach(x => { x.accountShare = sh(cfAll, x.name); });
-      const winAll = tradeBookFigs(A.all);
-      const wOf = (arr, n) => { const x = arr.find(y => y.name === n); return x ? x.avgDays : null; };
-      f.winByPG.forEach(x => { x.accountDays = wOf(winAll.winByPG, x.name); }); f.winByCF.forEach(x => { x.accountDays = wOf(winAll.winByCF, x.name); });
-      const notes = [];
-      geo.filter(g => g.index != null && g.index >= 2 && g.share >= 0.03 && g.name !== 'Unknown').slice(0, 3).forEach(g => notes.push({ tone: 'up', text: m.name + ' is concentrated in ' + g.name + ': ' + (g.share * 100).toFixed(1) + '% of its revenue against ' + (g.accountShare * 100).toFixed(1) + '% for the account.' }));
-      const absent = allGeo.filter(g => g.share >= 0.03 && g.name !== 'Unknown' && !(t.geo[g.name] && t.gross > 0 && t.geo[g.name].gross / t.gross >= 0.01)).slice(0, 2);
-      absent.forEach(g => notes.push({ tone: 'note', text: m.name + ' has almost no revenue in ' + g.name + ', which is ' + (g.share * 100).toFixed(1) + '% of the account.' }));
-      const ageGap = bands.filter(b => b.guestShare != null && b.accountGuestShare != null && b.guestShare - b.accountGuestShare >= 0.08 && b.guestShare >= 0.15);
-      ageGap.forEach(b => notes.push({ tone: 'note', text: 'Guests aged ' + b.band + ' are ' + (b.guestShare * 100).toFixed(0) + '% of ' + m.name + ' against ' + (b.accountGuestShare * 100).toFixed(0) + '% for the account.' }));
-      pgMix.filter(x => x.accountShare != null && x.share >= 0.1 && x.share - x.accountShare >= 0.1).slice(0, 2).forEach(x => notes.push({ tone: 'up', text: x.name + ' is ' + (x.share * 100).toFixed(0) + '% of ' + m.name + ' revenue against ' + (x.accountShare * 100).toFixed(0) + '% for the account.' }));
-      if (f.avgWindow != null && winAll.avgWindow != null && Math.abs(f.avgWindow - winAll.avgWindow) >= 20) notes.push({ tone: 'note', text: m.name + ' books ' + Math.round(f.avgWindow) + ' days ahead on average, ' + (f.avgWindow > winAll.avgWindow ? 'longer' : 'shorter') + ' than the account average of ' + Math.round(winAll.avgWindow) + ' days.' });
-      if (!notes.length) notes.push({ tone: 'note', text: 'No market, age, product or booking-window difference stands out for ' + m.name + ' in this window.' });
-      if (m.small) notes.unshift({ tone: 'flag', text: 'Small sample: ' + m.name + ' has ' + m.bookings + ' bookings in this window, so read the mix with care.' });
-      out.profile = { name: m.name, code: m.code, figs: { gross: f.gross, bookings: f.bookings, passengers: f.passengers, perPassenger: f.perPassenger, perTripDay: f.perTripDay, perBooking: f.perBooking, avgWindow: f.avgWindow, accountAvgWindow: winAll.avgWindow, avgAge: null },
-        geo, bands, productGroups: pgMix, creativeFocus: cfMix, winByPG: f.winByPG, winByCF: f.winByCF, commentary: notes };
-    }
-  }
-  // Commentary for the executive page and scorecard
-  const c = [];
-  const pc = v => (v * 100).toFixed(1) + '%', money = v => '$' + Math.round(v).toLocaleString('en-US');
-  if (!members.length) c.push({ tone: 'note', text: 'No counted bookings (statuses R and V) in this window.' });
-  else {
-    c.push({ tone: 'headline', text: 'Consortia and other trade partners delivered ' + money(tradeGross) + ' of ' + money(overall.gross) + ' gross revenue (' + (overall.gross > 0 ? pc(tradeGross / overall.gross) : '0%') + ') in this window.' });
-    const top = trade.filter(m => m.kind === 'consortia')[0];
-    if (top) c.push({ tone: 'note', text: top.name + ' is the largest consortia at ' + money(top.gross) + ', ' + pc(top.share) + ' of window revenue' + (top.annualShare != null ? ' and ' + pc(top.annualShare) + ' of ' + yr + ' gross' : '') + '.' });
-    const hi = trade.filter(m => !m.small && m.kind === 'consortia' && m.idxPassenger != null).sort((a, b) => b.idxPassenger - a.idxPassenger)[0];
-    const lo = trade.filter(m => !m.small && m.kind === 'consortia' && m.idxPassenger != null).sort((a, b) => a.idxPassenger - b.idxPassenger)[0];
-    if (hi && lo && hi !== lo){ c.push({ tone: 'up', text: 'Highest revenue per passenger: ' + hi.name + ' at ' + money(hi.perPassenger) + ', ' + Math.round((hi.idxPassenger - 1) * 100) + '% ' + (hi.idxPassenger >= 1 ? 'above' : 'below') + ' the account average of ' + money(overall.perPassenger) + '.' });
-      c.push({ tone: 'down', text: 'Lowest: ' + lo.name + ' at ' + money(lo.perPassenger) + ', ' + Math.round(Math.abs(lo.idxPassenger - 1) * 100) + '% ' + (lo.idxPassenger >= 1 ? 'above' : 'below') + ' the account average.' }); }
-    const direct = members.find(m => m.kind === 'direct');
-    if (direct) c.push({ tone: 'note', text: 'Direct and no-consortia bookings are shown as their own line (' + money(direct.gross) + ', ' + pc(direct.share) + ') so the comparison to the account stays fair.' });
-    const oth = members.find(m => m.kind === 'other');
-    if (oth) c.push({ tone: 'flag', text: oth.bookings + (oth.bookings === 1 ? ' booking carries' : ' bookings carry') + ' a consortia value that is not on the Consortia codes list (' + money(oth.gross) + '). Add the codes in Train the Brain, Consortia codes.' });
-  }
-  out.commentary = c;
-  return out;
-}
-
 function metaReportRange(u){
   const to = pdDay(u.searchParams.get('to')) || pdAddDays(pdToday(), -1); const from = pdDay(u.searchParams.get('from')) || pdAddDays(to, -29);
   return { from, to, nDays: pdDaysBetween(from, to) + 1 };
@@ -38069,7 +37950,7 @@ function productAgeInsight(g, focusList){
 function productTxnStats(accountId){
   const settings = getTransactionSettings(accountId);
   let rows = [];
-  try { rows = db.prepare('SELECT year, month, "productGroup", "bookingCode", "bookingType", "promoType", "creativeFocus", "bookingStatus", "grossRevenue", "netRevenue", age, "tripDays", "creativeFocus", "bookingDate", "sailDate" FROM account_guest_bookings WHERE accountId = ?').all(accountId); } catch (e){ rows = []; }
+  try { rows = db.prepare('SELECT year, month, "productGroup", "bookingCode", "bookingType", "promoType", "creativeFocus", "bookingStatus", "grossRevenue", "netRevenue", age, "tripDays", "creativeFocus", "bookingDate", "sailDate", agency_consortia FROM account_guest_bookings WHERE accountId = ?').all(accountId); } catch (e){ rows = []; }
   const kept = rows.filter(r0 => rowCounts(r0, settings)).map(r0 => ({ ym: Number(r0.year) * 12 + Number(r0.month) - 1, year: Number(r0.year), month: Number(r0.month), group: String(aliasVal(r0, 'productGroup') || '').trim(), code: String(aliasVal(r0, 'bookingCode') || ''), gross: Number(aliasVal(r0, 'grossRevenue')) || 0, age: Number(aliasVal(r0, 'age')) || 0, days: Number(aliasVal(r0, 'tripDays')) || 0, lead: (() => { const tm = v => { if (!v) return NaN; if (v instanceof Date) return v.getTime(); const t = Date.parse(String(v).slice(0, 10)); return t; }; const d = (tm(aliasVal(r0, 'sailDate')) - tm(aliasVal(r0, 'bookingDate'))) / 86400000; return Number.isFinite(d) && d >= 0 && d < 1500 ? Math.round(d) : null; })(), focus: (() => { const f = String(aliasVal(r0, 'creativeFocus') || '').trim().toUpperCase(); return /^SOUTH AMERICA/.test(f) ? 'ANTARCTICA' : f; })() }));
   if (!kept.length) return { hasData: false, groups: [] };
   const last = Math.max.apply(null, kept.map(r => r.ym)), first = last - 23; // trailing 24 months
@@ -38506,7 +38387,7 @@ const PRICE_MATCH_NOTES = [
 ];
 function atlasPriceSide(accountId){
   let rows = [];
-  try { rows = db.prepare('SELECT "creativeFocus", "sailDate", "grossRevenue", "tripDays", "bookingStatus", "bookingType", "promoType", "productGroup" FROM account_guest_bookings WHERE accountId = ? AND "sailDate" IS NOT NULL AND "tripDays" > 0 AND "grossRevenue" > 0').all(accountId); } catch (e){ return []; }
+  try { rows = db.prepare('SELECT "creativeFocus", "sailDate", "grossRevenue", "tripDays", "bookingStatus", "bookingType", "promoType", "productGroup", agency_consortia FROM account_guest_bookings WHERE accountId = ? AND "sailDate" IS NOT NULL AND "tripDays" > 0 AND "grossRevenue" > 0').all(accountId); } catch (e){ return []; }
   const settings = getTransactionSettings(accountId);
   const from = new Date().toISOString().slice(0, 7);
   const by = {};
@@ -40144,7 +40025,9 @@ function escapeHtmlBasic(t){ return String(t == null ? '' : t).replace(/&/g,'&am
 function handleRequest(req, res){
   const m = /^\/api\/accounts\/([^\/?#]+)/.exec(req.url || '');
   let accountId = null; try { accountId = m ? decodeURIComponent(m[1]) : null; } catch (e){}
-  return queueAccountStore.run({ accountId }, () => handleRequestInner(req, res));
+  let cctx = null;
+  if (req.method === 'GET' && accountId){ try { const cq = new URL(req.url, 'http://x').searchParams.get('consortia'); if (cq) cctx = consMakeContext(accountId, cq); } catch (e){ cctx = null; } }
+  return queueAccountStore.run({ accountId }, () => cctx ? _consALS.run(cctx, () => handleRequestInner(req, res)) : handleRequestInner(req, res));
 }
 async function handleRequestInner(req, res) {
   if (req.method !== 'GET' && req.method !== 'OPTIONS' && req.method !== 'HEAD'){ gbInvalidate(); try { res.on('finish', gbInvalidate); } catch (e){} }
@@ -47451,12 +47334,6 @@ Submit your response via the campaign_intake_turn tool.`;
       try { aiBrainCtxSet('acct:' + accountId + ':metaplan', null); } catch (e){}
       brainWrite(accountId, { dashboard: 'Meta', action: action === 'approve' ? 'Approved a Meta change' : action === 'dismiss' ? 'Dismissed a Meta change' : action === 'applied' ? 'Made a Meta change' : action === 'result' ? 'Recorded a Meta result (' + (META_VERDICT_TEXT[verdict] || '') + ')' : 'Reopened a Meta change', subject: item.title, refId: 'meta:' + key, scopeType: 'meta_action', reason: note, actor: actor.id || who });
       return sendJson(res, 200, { ok: true, status, testId, plan: metaOptimizePlan(accountId) });
-    }
-    if (parts.length === 4 && parts[0] === 'api' && parts[1] === 'accounts' && parts[3] === 'trade-revenue' && req.method === 'GET'){
-      const accountId = decodeURIComponent(parts[2]);
-      if (!requireAccount(req, res, accountId)) return;
-      try { return sendJson(res, 200, tradeBuild(accountId, new URL(req.url, 'http://x'))); }
-      catch (e){ console.warn('[trade-revenue] failed:', e.message); return sendJson(res, 500, { error: 'could not read the trade revenue data' }); }
     }
     if (parts.length === 4 && parts[0] === 'api' && parts[1] === 'accounts' && parts[3] === 'meta-geo' && req.method === 'GET'){
       const accountId = decodeURIComponent(parts[2]);
@@ -58429,7 +58306,7 @@ Submit the rewritten copy with the submit_copy tool.`;
     // zips. Preview first (what is in scope), then commit.
     const bkScope = (accountId, q) => {
       const settings = getTransactionSettings(accountId);
-      const all = db.prepare('SELECT year, month, "bookingDate", "bookingCode", "bookingStatus", "bookingType", "promoType", "productGroup", "creativeFocus", "guestPostalCode", "guestCountry", "grossRevenue" FROM account_guest_bookings WHERE accountId = ?').all(accountId);
+      const all = db.prepare('SELECT year, month, "bookingDate", "bookingCode", "bookingStatus", "bookingType", "promoType", "productGroup", "creativeFocus", "guestPostalCode", "guestCountry", "grossRevenue", agency_consortia FROM account_guest_bookings WHERE accountId = ?').all(accountId);
       const from = q.from ? String(q.from).slice(0, 10) : null, to = q.to ? String(q.to).slice(0, 10) : null;
       const groups = q.productGroups ? String(q.productGroups).split('|').filter(Boolean).map(x => x.trim().toLowerCase()) : null;
       const dateOf = r => { const d = String(aliasVal(r, 'bookingDate') || ''); if (/^\d{4}-\d{2}-\d{2}/.test(d)) return d.slice(0, 10); if (r.year && r.month) return `${r.year}-${String(r.month).padStart(2, '0')}-15`; return null; };
@@ -58558,6 +58435,25 @@ Submit the rewritten copy with the submit_copy tool.`;
       return sendJson(res, 201, { resellers: rClean.length, rows: zClean.length, bookings: nBook, uploadedAt: now });
     }
     // ---- Geographic Optimization page endpoints (2026-10-07) ----
+    // GET /api/accounts/:id/consortia-options — the values for the Consortium filter: every consortia on your list plus any code found in the
+    // transaction rows, with counted bookings and gross revenue (statuses and filters as set for the account; the consortium filter itself is not applied here).
+    if (req.method === 'GET' && parts.length === 4 && parts[0] === 'api' && parts[1] === 'accounts' && parts[3] === 'consortia-options'){
+      const accountId = decodeURIComponent(parts[2]);
+      if (!requireAccount(req, res, accountId)) return;
+      try {
+        const settings = getTransactionSettings(accountId); const list = consortiaList(accountId); const by = {};
+        guestBookingsCached(accountId).forEach(r => {
+          if (!isValidTransactionStatus(aliasVal(r, 'bookingStatus'), settings)) return;
+          const raw = String(r.agency_consortia == null ? '' : r.agency_consortia).trim(); const up = raw.toUpperCase();
+          const hit = raw ? (list.find(c => c.code.toUpperCase() === up) || list.find(c => c.name && c.name.toUpperCase() === up)) : null;
+          const value = !raw ? '__none__' : hit ? hit.code : raw;
+          const label = !raw ? 'Direct / no consortia' : hit ? (hit.name ? hit.code + ' - ' + hit.name : hit.code) : raw + ' - not on Consortia list';
+          const o = by[value] || (by[value] = { value, label, codes: new Set(), gross: 0 }); o.codes.add(aliasVal(r, 'bookingCode')); o.gross += Number(aliasVal(r, 'grossRevenue')) || 0;
+        });
+        const options = Object.values(by).map(o => ({ value: o.value, label: o.label, bookings: o.codes.size, gross: o.gross })).sort((a, b) => (a.value === '__none__') - (b.value === '__none__') || b.gross - a.gross);
+        return sendJson(res, 200, { options });
+      } catch (e){ console.warn('[consortia-options] failed:', e.message); return sendJson(res, 500, { error: 'could not read the consortia' }); }
+    }
     if (req.method === 'GET' && parts.length === 4 && parts[0] === 'api' && parts[1] === 'accounts' && parts[3] === 'geo-overview'){
       const accountId = decodeURIComponent(parts[2]);
       if (!requireAccount(req, res, accountId)) return;
