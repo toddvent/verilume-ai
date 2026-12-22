@@ -3296,11 +3296,16 @@ const { AsyncLocalStorage: _ConsALS_ctor } = require('node:async_hooks');
 const _consALS = new _ConsALS_ctor();
 function consCode(){ const c = _consALS.getStore(); return c && c.code ? c.code : ''; }
 function consSuffix(){ const c = consCode(); return c ? '|cons:' + c : ''; }
+// A transaction file may hold the code alone ("REG"), the name alone, or code and name together ("REG Regular Agencies"); all three are the same consortium.
+function consMatches(c, up){
+  const code = c.code.toUpperCase(), nm = String(c.name || '').toUpperCase();
+  return up === code || (nm && up === nm) || (nm && up === code + ' ' + nm) || up.indexOf(code + ' ') === 0;
+}
 function consMakeContext(accountId, raw){
   const v = String(raw || '').trim(); if (!v) return null;
   if (v === '__none__') return { code: v, none: true, accept: null };
   const up = v.toUpperCase(); const accept = new Set([up]);
-  try { consortiaList(accountId).forEach(c => { if (c.code.toUpperCase() === up || (c.name && c.name.toUpperCase() === up)){ accept.add(c.code.toUpperCase()); if (c.name) accept.add(c.name.toUpperCase()); } }); } catch (e){ /* the raw value still works */ }
+  try { consortiaList(accountId).forEach(c => { if (consMatches(c, up)){ accept.add(c.code.toUpperCase()); if (c.name){ accept.add(c.name.toUpperCase()); accept.add((c.code + ' ' + c.name).toUpperCase()); } } }); } catch (e){ /* the raw value still works */ }
   return { code: v, none: false, accept };
 }
 let _consWarned = false;
@@ -21106,7 +21111,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-window-86';
+const BUILD_STAMP = '2026-12-31-window-88';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -58445,9 +58450,9 @@ Submit the rewritten copy with the submit_copy tool.`;
         guestBookingsCached(accountId).forEach(r => {
           if (!isValidTransactionStatus(aliasVal(r, 'bookingStatus'), settings)) return;
           const raw = String(r.agency_consortia == null ? '' : r.agency_consortia).trim(); const up = raw.toUpperCase();
-          const hit = raw ? (list.find(c => c.code.toUpperCase() === up) || list.find(c => c.name && c.name.toUpperCase() === up)) : null;
+          const hit = raw ? list.find(c => consMatches(c, up)) : null;
           const value = !raw ? '__none__' : hit ? hit.code : raw;
-          const label = !raw ? 'Direct / no consortia' : hit ? (hit.name ? hit.code + ' - ' + hit.name : hit.code) : raw + ' - not on Consortia list';
+          const label = !raw ? 'Direct / no consortia' : hit ? (hit.name ? hit.code + ' - ' + hit.name : hit.code) : raw + ' (not on your Consortia list)';
           const o = by[value] || (by[value] = { value, label, codes: new Set(), gross: 0 }); o.codes.add(aliasVal(r, 'bookingCode')); o.gross += Number(aliasVal(r, 'grossRevenue')) || 0;
         });
         const options = Object.values(by).map(o => ({ value: o.value, label: o.label, bookings: o.codes.size, gross: o.gross })).sort((a, b) => (a.value === '__none__') - (b.value === '__none__') || b.gross - a.gross);
