@@ -12442,6 +12442,16 @@ createTableIfNeeded(`
   );
 `);
 try { db.exec('CREATE INDEX IF NOT EXISTS idx_trade_holding_acct ON account_trade_holding (account_id, status)'); } catch (e){}
+ensureColumn('account_trade_holding', 'budget_category', 'TEXT');
+// 2026-12-22 - Trade channels: the managed list of channel names used by trade rows (Agency Paid Email, Agency Advertising - Print, and so on).
+createTableIfNeeded(`
+  CREATE TABLE IF NOT EXISTS account_trade_channels (
+    account_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    created_at TEXT,
+    PRIMARY KEY (account_id, name)
+  );
+`);
 // 2026-12-22 - Audiences: custom audiences per account, each mapped to a marketing loop stage. The built-in audiences keep their fixed rules.
 createTableIfNeeded(`
   CREATE TABLE IF NOT EXISTS account_audiences (
@@ -12489,7 +12499,7 @@ function tradeMissing(r){
   return out;
 }
 function tradeRowOut(r){
-  const o = { id: r.id, partnerCode: r.partner_code || '', partnerName: r.partner_name || '', campaignName: r.campaign_name || '', channel: r.channel || '', creativeDue: r.creative_due || '', startDate: r.start_date || '', endDate: r.end_date || '', partnerStatus: r.partner_status || '', country: r.country || '', creativeFocus: r.creative_focus || '', productGroup: r.product_group || '', spend: r.spend == null ? null : Number(r.spend), distribution: r.distribution || '', distributionDetail: r.distribution_detail || '', distributionSource: r.distribution_source || '', notes: r.notes || '', status: r.status || 'pending', campaignId: r.campaign_id || '', approvedAt: r.approved_at || '', approvedBy: r.approved_by || '', cancelledAt: r.cancelled_at || '', sourceFile: r.source_file || '' };
+  const o = { id: r.id, budgetCategory: r.budget_category || '', partnerCode: r.partner_code || '', partnerName: r.partner_name || '', campaignName: r.campaign_name || '', channel: r.channel || '', creativeDue: r.creative_due || '', startDate: r.start_date || '', endDate: r.end_date || '', partnerStatus: r.partner_status || '', country: r.country || '', creativeFocus: r.creative_focus || '', productGroup: r.product_group || '', spend: r.spend == null ? null : Number(r.spend), distribution: r.distribution || '', distributionDetail: r.distribution_detail || '', distributionSource: r.distribution_source || '', notes: r.notes || '', status: r.status || 'pending', campaignId: r.campaign_id || '', approvedAt: r.approved_at || '', approvedBy: r.approved_by || '', cancelledAt: r.cancelled_at || '', sourceFile: r.source_file || '' };
   o.missing = o.status === 'pending' ? tradeMissing(r) : [];
   return o;
 }
@@ -20889,6 +20899,7 @@ const FD_REGISTRY = [
   { key: 'gp-view', mount: 'gp-view', functions: ['Performance Marketing'], roles: ['Marketer', 'Executive'], title: 'Performance and lifecycle', tab: 'marketer', tabLabel: 'Growth & Performance', subjects: [], needs: [], words: ['lifecycle', 'performance and lifecycle'] },
   { key: 'cx-media', mount: 'cx-media', functions: ['Creative', 'Performance Marketing'], roles: ['Marketer'], title: 'Creative and media together', tab: 'marketer', tabLabel: 'Growth & Performance', subjects: [], needs: [], words: ['creative and media'] },
   { key: 'cx-rep', mount: 'cx-rep', functions: ['Creative', 'Strategy'], roles: ['Executive', 'Marketer'], title: 'Reputation and the brand space', tab: 'brand', tabLabel: 'Customer Experiences', subjects: [], needs: [], words: ['reputation', 'brand space', 'reviews'] },
+  { key: 'cx-trade', mount: 'cx-trade', functions: ['Creative', 'Strategy'], roles: ['Executive', 'Marketer'], title: 'Trade campaigns by status', tab: 'brand', tabLabel: 'Customer Experiences', subjects: [], needs: [], words: ['trade campaigns', 'trade status', 'trade holding', 'trade calendar'] },
   { key: 'ops', mount: 'ops', functions: ['Performance Marketing', 'Creative'], roles: ['Marketer'], title: 'Execution', tab: 'marketer', tabLabel: 'Growth & Performance', subjects: [], needs: [], words: ['execution'] }
 ];
 function fdRegistryMatches(card, text){
@@ -21045,7 +21056,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-window-75';
+const BUILD_STAMP = '2026-12-31-window-80';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -49365,7 +49376,17 @@ Submit your response via the campaign_intake_turn tool.`;
         const sum = { pending: { n: 0, spend: 0 }, approved: { n: 0, spend: 0 }, cancelled: { n: 0, spend: 0 }, ready: 0 };
         rows.forEach(r => { const k = sum[r.status] ? r.status : 'pending'; sum[k].n++; sum[k].spend += Number(r.spend) || 0; if (r.status === 'pending' && !r.missing.length) sum.ready++; });
         const cons = consortiaList(accountId);
-        return sendJson(res, 200, { accountId, rows, summary: sum, partners: cons, required: TRADE_REQUIRED.map(x => x[1]) });
+        const chRows = db.prepare('SELECT name FROM account_trade_channels WHERE account_id = ? ORDER BY name').all(accountId).map(r => String(r.name));
+        rows.forEach(r => { if (r.channel && chRows.indexOf(r.channel) < 0) chRows.push(r.channel); });
+        return sendJson(res, 200, { accountId, rows, summary: sum, partners: cons, channels: chRows.sort(), required: TRADE_REQUIRED.map(x => x[1]) });
+      }
+      // POST channels { name } adds a trade channel to the managed list
+      if (req.method === 'POST' && parts.length === 5 && parts[4] === 'channels'){
+        const body = await readBody(req);
+        const name = clean(body.name).replace(/\s+/g, ' ').slice(0, 80);
+        if (!name) return sendJson(res, 400, { error: 'Enter a channel name.' });
+        db.prepare('INSERT INTO account_trade_channels (account_id, name, created_at) VALUES (?, ?, ?) ON CONFLICT(account_id, name) DO NOTHING').run(accountId, name, nowIso);
+        return sendJson(res, 200, { name });
       }
       // POST import { rows: [...], fileName }
       if (req.method === 'POST' && parts.length === 5 && parts[4] === 'import'){
@@ -49381,8 +49402,9 @@ Submit your response via the campaign_intake_turn tool.`;
           let code = clean(x.partnerCode).toUpperCase(); let pname = clean(x.partnerName);
           if (code && !pname) pname = nameOf(code);
           if (!code && pname) code = codeOf(pname);
-          const rec = { partner_code: code, partner_name: pname || nameOf(code), campaign_name: clean(x.campaignName), channel: clean(x.channel), creative_due: dateOnly(x.creativeDue), start_date: dateOnly(x.startDate), end_date: dateOnly(x.endDate), partner_status: clean(x.partnerStatus), country: clean(x.country), creative_focus: clean(x.creativeFocus), product_group: clean(x.productGroup), spend: numOrNull(x.spend), distribution: clean(x.distribution), distribution_detail: clean(x.distributionDetail), distribution_source: clean(x.distributionSource), notes: clean(x.notes) };
+          const rec = { budget_category: clean(x.budgetCategory) || 'TRADE', partner_code: code, partner_name: pname || nameOf(code), campaign_name: clean(x.campaignName), channel: clean(x.channel), creative_due: dateOnly(x.creativeDue), start_date: dateOnly(x.startDate), end_date: dateOnly(x.endDate), partner_status: clean(x.partnerStatus), country: clean(x.country), creative_focus: clean(x.creativeFocus), product_group: clean(x.productGroup), spend: numOrNull(x.spend), distribution: clean(x.distribution), distribution_detail: clean(x.distributionDetail), distribution_source: clean(x.distributionSource), notes: clean(x.notes) };
           if (!rec.campaign_name){ skipped++; continue; }
+          if (rec.channel){ try { db.prepare('INSERT INTO account_trade_channels (account_id, name, created_at) VALUES (?, ?, ?) ON CONFLICT(account_id, name) DO NOTHING').run(accountId, rec.channel, nowIso); } catch (e){} }
           if (rec.partner_code && !nameOf(rec.partner_code)) unmatched.add(rec.partner_code);
           const hit = find.get(accountId, rec.partner_code.toLowerCase(), rec.campaign_name.toLowerCase(), rec.start_date, rec.channel.toLowerCase());
           if (hit){
@@ -49391,8 +49413,8 @@ Submit your response via the campaign_intake_turn tool.`;
               .run(rec.partner_name || hit.partner_name, rec.creative_due || hit.creative_due, hit.status === 'approved' ? hit.end_date : (rec.end_date || hit.end_date), rec.partner_status || hit.partner_status, rec.country || hit.country, rec.distribution || hit.distribution, rec.distribution_detail || hit.distribution_detail, rec.distribution_source || hit.distribution_source, rec.notes || hit.notes, (hit.creative_focus || rec.creative_focus), (hit.product_group || rec.product_group), ((hit.spend != null && Number(hit.spend) !== 1) ? hit.spend : rec.spend), nowIso, hit.id);
             updated++;
           } else {
-            db.prepare('INSERT INTO account_trade_holding (id, account_id, partner_code, partner_name, campaign_name, channel, creative_due, start_date, end_date, partner_status, country, creative_focus, product_group, spend, distribution, distribution_detail, distribution_source, notes, status, source_file, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
-              .run(generateId('TRH'), accountId, rec.partner_code, rec.partner_name, rec.campaign_name, rec.channel, rec.creative_due, rec.start_date, rec.end_date, rec.partner_status, rec.country, rec.creative_focus, rec.product_group, rec.spend, rec.distribution, rec.distribution_detail, rec.distribution_source, rec.notes, 'pending', clean(body.fileName).slice(0, 200), nowIso, nowIso);
+            db.prepare('INSERT INTO account_trade_holding (id, account_id, budget_category, partner_code, partner_name, campaign_name, channel, creative_due, start_date, end_date, partner_status, country, creative_focus, product_group, spend, distribution, distribution_detail, distribution_source, notes, status, source_file, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
+              .run(generateId('TRH'), accountId, rec.budget_category, rec.partner_code, rec.partner_name, rec.campaign_name, rec.channel, rec.creative_due, rec.start_date, rec.end_date, rec.partner_status, rec.country, rec.creative_focus, rec.product_group, rec.spend, rec.distribution, rec.distribution_detail, rec.distribution_source, rec.notes, 'pending', clean(body.fileName).slice(0, 200), nowIso, nowIso);
             added++;
           }
         }
@@ -49404,7 +49426,7 @@ Submit your response via the campaign_intake_turn tool.`;
         if (!row) return sendJson(res, 404, { error: 'row not found' });
         if (row.status !== 'pending') return sendJson(res, 409, { error: 'Only a Pending row can be edited. An Approved row is now a campaign: change it there.' });
         const body = await readBody(req);
-        const map = { partnerCode: 'partner_code', partnerName: 'partner_name', campaignName: 'campaign_name', channel: 'channel', creativeDue: 'creative_due', startDate: 'start_date', endDate: 'end_date', partnerStatus: 'partner_status', country: 'country', creativeFocus: 'creative_focus', productGroup: 'product_group', spend: 'spend', distribution: 'distribution', distributionDetail: 'distribution_detail', distributionSource: 'distribution_source', notes: 'notes' };
+        const map = { budgetCategory: 'budget_category', partnerCode: 'partner_code', partnerName: 'partner_name', campaignName: 'campaign_name', channel: 'channel', creativeDue: 'creative_due', startDate: 'start_date', endDate: 'end_date', partnerStatus: 'partner_status', country: 'country', creativeFocus: 'creative_focus', productGroup: 'product_group', spend: 'spend', distribution: 'distribution', distributionDetail: 'distribution_detail', distributionSource: 'distribution_source', notes: 'notes' };
         const sets = [], vals = [];
         Object.keys(map).forEach(k => { if (body[k] === undefined) return; let v = body[k]; if (k === 'spend') v = numOrNull(v); else if (/Date|Due/.test(k)) v = dateOnly(v); else if (k === 'partnerCode') v = clean(v).toUpperCase(); else v = clean(v).slice(0, 500); sets.push(map[k] + ' = ?'); vals.push(v); });
         if (!sets.length) return sendJson(res, 400, { error: 'nothing to change' });
