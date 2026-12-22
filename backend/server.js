@@ -20889,7 +20889,6 @@ const FD_REGISTRY = [
   { key: 'gp-view', mount: 'gp-view', functions: ['Performance Marketing'], roles: ['Marketer', 'Executive'], title: 'Performance and lifecycle', tab: 'marketer', tabLabel: 'Growth & Performance', subjects: [], needs: [], words: ['lifecycle', 'performance and lifecycle'] },
   { key: 'cx-media', mount: 'cx-media', functions: ['Creative', 'Performance Marketing'], roles: ['Marketer'], title: 'Creative and media together', tab: 'marketer', tabLabel: 'Growth & Performance', subjects: [], needs: [], words: ['creative and media'] },
   { key: 'cx-rep', mount: 'cx-rep', functions: ['Creative', 'Strategy'], roles: ['Executive', 'Marketer'], title: 'Reputation and the brand space', tab: 'brand', tabLabel: 'Customer Experiences', subjects: [], needs: [], words: ['reputation', 'brand space', 'reviews'] },
-  { key: 'cx-trade', mount: 'cx-trade', functions: ['Creative', 'Strategy'], roles: ['Executive', 'Marketer'], title: 'Trade campaigns by status', tab: 'brand', tabLabel: 'Customer Experiences', subjects: [], needs: [], words: ['trade campaigns', 'trade status', 'trade holding', 'trade calendar'] },
   { key: 'ops', mount: 'ops', functions: ['Performance Marketing', 'Creative'], roles: ['Marketer'], title: 'Execution', tab: 'marketer', tabLabel: 'Growth & Performance', subjects: [], needs: [], words: ['execution'] }
 ];
 function fdRegistryMatches(card, text){
@@ -21046,7 +21045,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-window-76';
+const BUILD_STAMP = '2026-12-31-window-75';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
