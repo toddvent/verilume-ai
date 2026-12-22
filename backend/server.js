@@ -20933,7 +20933,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-window-65';
+const BUILD_STAMP = '2026-12-31-window-67';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -30340,7 +30340,8 @@ function metaConnectionView(accountId){
 const GOOGLE_ADS_API_VERSION = process.env.GOOGLE_ADS_API_VERSION || 'v21';
 const GOOGLE_PRODUCTS = {
   ga4: { scope: 'https://www.googleapis.com/auth/analytics.readonly', label: 'Google Analytics 4' },
-  ads: { scope: 'https://www.googleapis.com/auth/adwords', label: 'Google Ads' }
+  ads: { scope: 'https://www.googleapis.com/auth/adwords', label: 'Google Ads' },
+  gsc: { scope: 'https://www.googleapis.com/auth/webmasters.readonly', label: 'Google Search Console' }
 };
 createTableIfNeeded(`
   CREATE TABLE IF NOT EXISTS account_google_connections (
@@ -30458,6 +30459,7 @@ async function googleListAdsCustomers(token){
 }
 async function googleResources(conn){
   const token = await googleAccessToken(conn);
+  if (conn.product === 'gsc') return googleListGscSites(token);
   return conn.product === 'ga4' ? googleListGa4Properties(token) : googleListAdsCustomers(token);
 }
 // The GA4 pulls read with the client's own Google login when they used Connect with Google; otherwise the Verilume service account.
@@ -30544,11 +30546,127 @@ function startGoogleAdsDailySchedule(){
   setTimeout(tick, 5 * 60 * 1000 + Math.floor(Math.random() * 45000));
   gadsTimer = setInterval(tick, 60 * 60 * 1000);
 }
+
+// ---------------------------------------------------------------------
+// Search Console through Connect with Google (2026-12-22). The same sealed read-only login as GA4 and Google Ads (scope webmasters.readonly).
+// A daily pull writes into the same tables the file upload uses (gsc_rows, gsc_daily, gsc_uploads), so Search Everywhere reads one store.
+// Generative AI figures (AI Overviews and AI Mode: clicks, impressions, CTR by page, country, device, day) come from the Search Analytics
+// scope 'generativeAi'. Indexing counts are not in this API (URL Inspection is per page), so the indexing uploads stay as they are.
+// ---------------------------------------------------------------------
+createTableIfNeeded(`
+  CREATE TABLE IF NOT EXISTS gsc_pull_runs (
+    id TEXT PRIMARY KEY,
+    accountid TEXT NOT NULL,
+    startedat TEXT NOT NULL,
+    finishedat TEXT,
+    status TEXT NOT NULL,
+    fromday TEXT,
+    today TEXT,
+    rowsstored INTEGER DEFAULT 0,
+    message TEXT
+  );
+`);
+async function googleListGscSites(token){
+  const d = await googleCall('GET', 'https://www.googleapis.com/webmasters/v3/sites', token);
+  return (d.siteEntry || []).filter(x => x.siteUrl && x.permissionLevel !== 'siteUnverifiedUser')
+    .map(x => ({ id: x.siteUrl, name: String(x.siteUrl).replace(/^sc-domain:/, '') + (/^sc-domain:/.test(x.siteUrl) ? ' (whole domain)' : ''), currency: null, timeZone: null, loginId: null }));
+}
+async function gscQuery(token, siteUrl, body){
+  const url = 'https://www.googleapis.com/webmasters/v3/sites/' + encodeURIComponent(siteUrl) + '/searchAnalytics/query';
+  const rows = []; const limit = body.rowLimit || 1000; let start = 0;
+  for (let i = 0; i < 6; i++){
+    const d = await googleCall('POST', url, token, Object.assign({}, body, { rowLimit: limit, startRow: start }));
+    const got = d.rows || []; got.forEach(r => rows.push(r)); if (got.length < limit) break; start += limit;
+  }
+  return rows;
+}
+function gscApiDay(d){ return d.toISOString().slice(0, 10); }
+async function gscPull(accountId){
+  const conn = googleConn(accountId, 'gsc');
+  if (!conn || !conn.tokenenc || !conn.resourceid) return { ok: false, message: 'Search Console is not connected.' };
+  const running = db.prepare("SELECT 1 FROM gsc_pull_runs WHERE accountid = ? AND status = 'running' AND startedat > ?").get(accountId, new Date(Date.now() - 30 * 60 * 1000).toISOString());
+  if (running) return { ok: false, message: 'A pull is already running.' };
+  const id = generateId('GSP'); const started = new Date().toISOString();
+  const end = gscApiDay(new Date(Date.now() - 2 * 86400000)); const rowsFrom = gscApiDay(new Date(Date.now() - 92 * 86400000));
+  const lastDay = (db.prepare("SELECT MAX(day) AS d FROM gsc_daily WHERE accountId = ? AND series = 'web'").get(accountId) || {}).d;
+  const dailyFrom = lastDay ? gscApiDay(new Date(new Date(lastDay + 'T00:00:00Z').getTime() - 14 * 86400000)) : gscApiDay(new Date(Date.now() - 480 * 86400000));
+  db.prepare("INSERT INTO gsc_pull_runs (id, accountid, startedat, status, fromday, today) VALUES (?,?,?,'running',?,?)").run(id, accountId, started, dailyFrom, end);
+  let stored = 0; const notes = []; const nowIso = new Date().toISOString();
+  try {
+    const token = await googleAccessToken(conn); const site = conn.resourceid;
+    const num = v => (v == null ? null : Number(v));
+    const rowsOf = (kind, rs) => ({ kind, label: GSC_ALL_KINDS[kind], periodStart: rowsFrom, periodEnd: end, rowCount: rs.length, daily: [],
+      rows: rs.map(r => ({ dimKey: String((r.keys && r.keys[0]) || '').slice(0, 500), clicks: gscInt(r.clicks), impressions: gscInt(r.impressions), ctr: num(r.ctr), avgPosition: num(r.position) })).filter(r => r.dimKey) });
+    const dailyOf = (kind, rs) => { const daily = rs.map(r => ({ day: r.keys && r.keys[0], clicks: gscInt(r.clicks), impressions: gscInt(r.impressions), ctr: num(r.ctr), avgPosition: kind === 'web_daily' ? num(r.position) : null })).filter(r => /^\d{4}-\d{2}-\d{2}$/.test(r.day)).sort((a, b) => (a.day < b.day ? -1 : 1));
+      return { kind, label: GSC_ALL_KINDS[kind], rows: [], daily, periodStart: daily[0] && daily[0].day, periodEnd: daily.length ? daily[daily.length - 1].day : null, rowCount: daily.length }; };
+    const jobs = [
+      ['web_daily', { startDate: dailyFrom, endDate: end, dimensions: ['date'], type: 'web', dataState: 'final' }, 25000, true],
+      ['queries', { startDate: rowsFrom, endDate: end, dimensions: ['query'], type: 'web', dataState: 'final' }, 5000, false],
+      ['pages', { startDate: rowsFrom, endDate: end, dimensions: ['page'], type: 'web', dataState: 'final' }, 2000, false],
+      ['countries', { startDate: rowsFrom, endDate: end, dimensions: ['country'], type: 'web', dataState: 'final' }, 250, false],
+      ['devices', { startDate: rowsFrom, endDate: end, dimensions: ['device'], type: 'web', dataState: 'final' }, 10, false]
+    ];
+    const aiJobs = [
+      ['ai_daily', { startDate: dailyFrom, endDate: end, dimensions: ['date'], type: 'web', scope: 'generativeAi', dataState: 'final' }, 25000, true],
+      ['ai_pages', { startDate: rowsFrom, endDate: end, dimensions: ['page'], type: 'web', scope: 'generativeAi', dataState: 'final' }, 1000, false],
+      ['ai_countries', { startDate: rowsFrom, endDate: end, dimensions: ['country'], type: 'web', scope: 'generativeAi', dataState: 'final' }, 250, false],
+      ['ai_devices', { startDate: rowsFrom, endDate: end, dimensions: ['device'], type: 'web', scope: 'generativeAi', dataState: 'final' }, 10, false]
+    ];
+    let gotQueries = false;
+    for (const [kind, body, limit, isDaily] of jobs){
+      const rs = await gscQuery(token, site, Object.assign({ rowLimit: limit }, body));
+      const parsed = isDaily ? dailyOf(kind, rs) : rowsOf(kind, rs);
+      if (!(isDaily ? parsed.daily.length : parsed.rows.length)){ notes.push(GSC_ALL_KINDS[kind] + ': Google returned no rows'); continue; }
+      gscStoreParsed(accountId, parsed, 'Google Search Console (connected)', 'google-connection', nowIso); stored += parsed.rowCount;
+      if (kind === 'queries') gotQueries = true;
+    }
+    for (const [kind, body, limit, isDaily] of aiJobs){
+      try {
+        const rs = await gscQuery(token, site, Object.assign({ rowLimit: limit }, body));
+        const parsed = isDaily ? dailyOf(kind, rs) : rowsOf(kind, rs);
+        if (!(isDaily ? parsed.daily.length : parsed.rows.length)){ notes.push(GSC_ALL_KINDS[kind] + ': no AI rows in this period'); continue; }
+        gscStoreParsed(accountId, parsed, 'Google Search Console (connected)', 'google-connection', nowIso); stored += parsed.rowCount;
+      } catch (e){ notes.push('Google AI report not available: ' + String(e.message).slice(0, 120)); break; }
+    }
+    const account = db.prepare('SELECT * FROM accounts WHERE accountId = ?').get(accountId);
+    if (gotQueries && account){ try { gscSeedBrandTerms(account); gscProposeFromQueries(accountId); gscReclassify(accountId); } catch (e){ notes.push('brand check skipped: ' + String(e.message).slice(0, 80)); } }
+    try { gscSyncPriorities(accountId); } catch (e){}
+    db.prepare("UPDATE gsc_pull_runs SET status = 'ok', finishedat = ?, rowsstored = ?, message = ? WHERE id = ?").run(new Date().toISOString(), stored, notes.join('; ').slice(0, 500) || null, id);
+    db.prepare("UPDATE account_google_connections SET lasterror = NULL, backfilldoneat = COALESCE(backfilldoneat, ?), updatedat = ? WHERE accountid = ? AND product = 'gsc'").run(nowIso, nowIso, accountId);
+    return { ok: true, rowsStored: stored, notes };
+  } catch (e){
+    const msg = e.googleInvalid ? 'Google login expired. Press Connect with Google again.' : (e.googleHttp === 403 ? 'This Google login cannot read that Search Console property.' : String(e.message || e).slice(0, 200));
+    db.prepare("UPDATE gsc_pull_runs SET status = 'failed', finishedat = ?, rowsstored = ?, message = ? WHERE id = ?").run(new Date().toISOString(), stored, msg, id);
+    db.prepare("UPDATE account_google_connections SET lasterror = ?, updatedat = ? WHERE accountid = ? AND product = 'gsc'").run(msg, new Date().toISOString(), accountId);
+    return { ok: false, message: msg };
+  }
+}
+async function gscTick(){
+  const conns = db.prepare("SELECT accountid FROM account_google_connections WHERE product = 'gsc' AND status = 'connected' AND resourceid IS NOT NULL AND tokenenc IS NOT NULL").all();
+  for (const c of conns){
+    const last = db.prepare("SELECT startedat FROM gsc_pull_runs WHERE accountid = ? AND status = 'ok' ORDER BY startedat DESC LIMIT 1").get(c.accountid);
+    const failed = db.prepare("SELECT startedat FROM gsc_pull_runs WHERE accountid = ? AND status = 'failed' ORDER BY startedat DESC LIMIT 1").get(c.accountid);
+    if (last && Date.now() - Date.parse(last.startedat) < 22 * 3600 * 1000) continue;
+    if (failed && (!last || failed.startedat > last.startedat) && Date.now() - Date.parse(failed.startedat) < 3 * 3600 * 1000) continue;
+    try { await gscPull(c.accountid); } catch (e){ console.error('[gsc-pull]', c.accountid, e && e.message); }
+  }
+}
+let gscTimer = null;
+function startGscDailySchedule(){
+  if (gscTimer) return;
+  const tick = () => gscTick().catch(e => console.error('[gsc-pull] tick failed:', e && e.message));
+  setTimeout(tick, 6 * 60 * 1000 + Math.floor(Math.random() * 45000));
+  gscTimer = setInterval(tick, 60 * 60 * 1000);
+}
 function googleConnectionView(accountId, product){
   const c = googleConn(accountId, product);
   const view = { product, configured: googleProductReady(product), connected: !!(c && c.resourceid), choosing: !!(c && c.status === 'choose'), status: c ? c.status : null,
     resourceId: c ? c.resourceid : null, resourceName: c ? c.resourcename : null, email: c ? c.email : null, currency: c ? c.currency : null, timeZone: c ? c.timezonename : null,
     connectedAt: c ? c.connectedat : null, lastError: c ? c.lasterror : null };
+  if (product === 'gsc'){
+    view.lastRun = db.prepare('SELECT startedat, finishedat, status, fromday, today, rowsstored, message FROM gsc_pull_runs WHERE accountid = ? ORDER BY startedat DESC LIMIT 1').get(accountId) || null;
+    view.coverage = db.prepare("SELECT MIN(day) AS first, MAX(day) AS last, COUNT(DISTINCT day) AS days FROM gsc_daily WHERE accountId = ? AND series = 'web'").get(accountId);
+  }
   if (product === 'ads'){
     view.lastRun = db.prepare('SELECT startedat, finishedat, status, fromday, today, rowsstored, message FROM gads_pull_runs WHERE accountid = ? ORDER BY startedat DESC LIMIT 1').get(accountId) || null;
     view.coverage = db.prepare('SELECT MIN(day) AS first, MAX(day) AS last, COUNT(DISTINCT day) AS days, COUNT(*) AS rows FROM account_gads_daily WHERE accountid = ?').get(accountId);
@@ -46679,7 +46797,7 @@ Submit your response via the campaign_intake_turn tool.`;
 
     // Connect with Google (self-service), for product=ga4 (Google Analytics 4) or product=ads (Google Ads). Same shape as Connect with Meta:
     // start returns Google's sign-in URL; the callback seals a read-only refresh token; the client then picks one property / ad account.
-    if (parts.length === 4 && parts[0] === 'api' && parts[1] === 'accounts' && ['google-oauth-start', 'google-connection', 'google-resources', 'google-ads-daily'].includes(parts[3])){
+    if (parts.length === 4 && parts[0] === 'api' && parts[1] === 'accounts' && ['google-oauth-start', 'google-connection', 'google-resources', 'google-ads-daily', 'google-gsc-pull'].includes(parts[3])){
       const accountId = decodeURIComponent(parts[2]);
       if (!requireAccount(req, res, accountId)) return;
       const u = new URL(req.url, 'http://x');
@@ -46693,6 +46811,9 @@ Submit your response via the campaign_intake_turn tool.`;
           ? 'SELECT day, SUM(impressions) AS impressions, SUM(clicks) AS clicks, SUM(spend) AS spend, SUM(conversions) AS conversions, SUM(conversionvalue) AS conversionvalue, MAX(currency) AS currency FROM account_gads_daily WHERE accountid = ? AND day >= ? AND day <= ? GROUP BY day ORDER BY day LIMIT 5000'
           : 'SELECT campaignid, MAX(campaignname) AS campaignname, SUM(impressions) AS impressions, SUM(clicks) AS clicks, SUM(spend) AS spend, SUM(conversions) AS conversions, SUM(conversionvalue) AS conversionvalue, MAX(currency) AS currency FROM account_gads_daily WHERE accountid = ? AND day >= ? AND day <= ? GROUP BY campaignid ORDER BY spend DESC LIMIT 5000';
         return sendJson(res, 200, { by, from, to, view: googleConnectionView(accountId, 'ads'), rows: db.prepare(sql).all(accountId, from, to) });
+      }
+      if (parts[3] === 'google-gsc-pull' && req.method === 'POST'){
+        const r = await gscPull(accountId); return sendJson(res, r.ok ? 200 : 400, Object.assign({ view: googleConnectionView(accountId, 'gsc') }, r));
       }
       if (parts[3] === 'google-connection' && req.method === 'POST'){
         const body = await readBody(req).catch(() => ({})) || {};
@@ -46709,6 +46830,7 @@ Submit your response via the campaign_intake_turn tool.`;
           backfilldoneat = CASE WHEN resourceid = ? THEN backfilldoneat ELSE NULL END, updatedat = ? WHERE accountid = ? AND product = ?`)
           .run(pick.id, pick.name || null, pick.loginId || null, pick.currency || null, pick.timeZone || null, now, String(body.by || '').slice(0, 120), pick.id, now, accountId, prod);
         if (prod === 'ga4') db.prepare("UPDATE accounts SET analyticsGa4PropertyId = ?, analyticsGa4AccountId = ?, analyticsPathway = 'ga4', analyticsStatus = 'connected' WHERE accountId = ?").run(pick.id, pick.accountId || null, accountId);
+        else if (prod === 'gsc') gscPull(accountId).catch(e => console.error('[gsc-pull] start failed:', accountId, e && e.message));
         else googleAdsPull(accountId, false).catch(e => console.error('[gads-daily] start failed:', accountId, e && e.message));
         return sendJson(res, 200, googleConnectionView(accountId, prod));
       }
@@ -46764,6 +46886,7 @@ Submit your response via the campaign_intake_turn tool.`;
           db.prepare(`UPDATE account_google_connections SET resourceid = ?, resourcename = ?, loginid = ?, currency = ?, timezonename = ?, status = 'connected', backfilldoneat = NULL, updatedat = ? WHERE accountid = ? AND product = ?`)
             .run(one.id, one.name || null, one.loginId || null, one.currency || null, one.timeZone || null, now, st.accountId, st.product);
           if (st.product === 'ga4') db.prepare("UPDATE accounts SET analyticsGa4PropertyId = ?, analyticsGa4AccountId = ?, analyticsPathway = 'ga4', analyticsStatus = 'connected' WHERE accountId = ?").run(one.id, one.accountId || null, st.accountId);
+          else if (st.product === 'gsc') gscPull(st.accountId).catch(e => console.error('[gsc-pull] start failed:', st.accountId, e && e.message));
           else googleAdsPull(st.accountId, false).catch(e => console.error('[gads-daily] start failed:', st.accountId, e && e.message));
           return back('connected');
         }
@@ -46772,6 +46895,10 @@ Submit your response via the campaign_intake_turn tool.`;
         console.error('[google-oauth] callback failed:', e && e.message);
         return back('error');
       }
+    }
+    if (parts.length === 5 && parts[0] === 'api' && parts[1] === 'ops' && parts[2] === 'accounts' && parts[4] === 'gsc-pull' && req.method === 'POST'){
+      if (!adminTokenOk(req)) return sendJson(res, 401, { error: 'unauthorized' });
+      return sendJson(res, 200, await gscPull(decodeURIComponent(parts[3])));
     }
     if (parts.length === 5 && parts[0] === 'api' && parts[1] === 'ops' && parts[2] === 'accounts' && parts[4] === 'google-ads-pull' && req.method === 'POST'){
       if (!adminTokenOk(req)) return sendJson(res, 401, { error: 'unauthorized' });
@@ -56319,6 +56446,13 @@ Submit the rewritten copy with the submit_copy tool.`;
       if (req.method === 'GET' && sub === 'page' && parts.length === 5){
         try { return sendJson(res, 200, gscPayload(req, accountId, account)); } catch (e){ console.warn('[search-everywhere/page] failed:', e.message); return sendJson(res, 500, { error: 'Could not build the Search Everywhere page.' }); }
       }
+      if (sub === 'site-readiness' && parts.length === 5){
+        if (req.method === 'GET') return sendJson(res, 200, { result: getSiteReadiness(accountId) });
+        if (req.method === 'POST'){
+          try { return sendJson(res, 200, { result: await runSiteReadiness(accountId) }); }
+          catch (e){ return sendJson(res, 502, { error: String(e && e.message || 'The check could not run.').slice(0, 240) }); }
+        }
+      }
       if (sub === 'search-console'){
         if (req.method === 'GET' && parts.length === 5) return sendJson(res, 200, gscStatus(accountId));
         if (req.method === 'POST' && parts.length === 6 && parts[5] === 'upload'){
@@ -63852,7 +63986,7 @@ if (require.main === module) {
   server.listen(PORT, () => { console.log(`CXMedia.AI demo backend listening on http://localhost:${PORT}`); if (VL_ROLE !== 'worker'){ setTimeout(enforceRlsEverywhere, 20000); setInterval(enforceRlsEverywhere, 10 * 60 * 1000); } });
   if (VL_ROLE !== 'worker') setTimeout(enforceRlsOnPublicTables, 5000);
   if (VL_ROLE !== 'worker') try { startModelWatch(); } catch (e){ console.error('[model-watch] could not start:', e && e.message); }
-  if (VL_ROLE !== 'worker') try { startWebsiteMonitor(); try { startWarehouseSync(); } catch (e){ console.error('[warehouse-sync] could not start:', e && e.message); } startPriceQuarterly(); startCompetitorEventsWatch(); startAicWeekly(); startUploadChecks(); } catch (e){ console.error('[website-monitor] could not start:', e && e.message); }
+  if (VL_ROLE !== 'worker') try { startWebsiteMonitor(); try { startWarehouseSync(); } catch (e){ console.error('[warehouse-sync] could not start:', e && e.message); } startPriceQuarterly(); startCompetitorEventsWatch(); startAicWeekly(); startSiteReadinessWeekly(); startUploadChecks(); } catch (e){ console.error('[website-monitor] could not start:', e && e.message); }
   // One-time cleanup: earlier builds saved templated "Claude reasoning from
   // known category patterns" trends text and templated competitor notes into
   // account records. Those must never display, so blank them (idempotent).
@@ -63889,6 +64023,7 @@ if (require.main === module) {
   if (VL_ROLE !== 'worker') try { startCredentialReminders(); } catch (e){ console.error('[credentials] could not start:', e && e.message); }
   if (VL_ROLE !== 'worker') try { backfillClientStatus(); } catch (e){ console.error('[client-status] could not start:', e && e.message); }
   if (VL_ROLE !== 'api') try { startGoogleAdsDailySchedule(); } catch (e){ console.error('[gads-daily] could not start:', e && e.message); }
+  if (VL_ROLE !== 'api') try { startGscDailySchedule(); } catch (e){ console.error('[gsc-daily] could not start:', e && e.message); }
 }
 
 // 2026-08-23 fix — module load (and all ~230 top-level schema-setup
@@ -63985,6 +64120,130 @@ createTableIfNeeded(`
     untilms BIGINT NOT NULL
   );
 `);
+// ---- Site readiness for AI search (2026-12-22): robots.txt AI crawler rules, structured data, prices in plain text, booking-site gap ----
+db.exec(`CREATE TABLE IF NOT EXISTS site_readiness (
+  accountId TEXT PRIMARY KEY, ranAt TEXT, siteUrl TEXT, resultJson TEXT
+)`);
+const SR_BOTS = [
+  { id: 'Googlebot', label: 'Google Search' }, { id: 'Google-Extended', label: 'Google AI (Gemini) training and grounding' },
+  { id: 'GPTBot', label: 'OpenAI training' }, { id: 'OAI-SearchBot', label: 'ChatGPT search' }, { id: 'ChatGPT-User', label: 'ChatGPT live browsing' },
+  { id: 'ClaudeBot', label: 'Anthropic training' }, { id: 'Claude-SearchBot', label: 'Claude search' }, { id: 'PerplexityBot', label: 'Perplexity' },
+  { id: 'Applebot-Extended', label: 'Apple AI' }, { id: 'CCBot', label: 'Common Crawl' }
+];
+function srPrivateHost(h){
+  h = String(h || '').toLowerCase();
+  if (!h || h === 'localhost' || h.endsWith('.localhost') || h.endsWith('.internal') || h.endsWith('.local')) return true;
+  if (/^\[?[0-9a-f:]+\]?$/.test(h) && h.includes(':')) return true;
+  const m = h.match(/^(\d+)\.(\d+)\.(\d+)\.(\d+)$/);
+  if (m){ const a = +m[1], b = +m[2]; return a === 10 || a === 127 || a === 0 || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168); }
+  return false;
+}
+async function srFetch(url, maxBytes){
+  let u; try { u = new URL(url); } catch (e){ return { ok: false, status: 0, error: 'Not a valid address.' }; }
+  if (!/^https?:$/.test(u.protocol) || srPrivateHost(u.hostname)) return { ok: false, status: 0, error: 'Address not allowed.' };
+  const ctl = new AbortController(); const to = setTimeout(() => ctl.abort(), 9000);
+  try {
+    const r = await fetch(u.toString(), { signal: ctl.signal, redirect: 'follow', headers: { 'User-Agent': 'Mozilla/5.0 (compatible; VerilumeReadiness/1.0; +https://verilume.ai)' } });
+    let finalHost = ''; try { finalHost = new URL(r.url).hostname; } catch (e){}
+    if (finalHost && srPrivateHost(finalHost)) return { ok: false, status: 0, error: 'Address not allowed.' };
+    const reader = r.body.getReader(); const chunks = []; let n = 0;
+    while (true){ const { done, value } = await reader.read(); if (done) break; chunks.push(value); n += value.length; if (n >= (maxBytes || 400000)){ try { await reader.cancel(); } catch (e){} break; } }
+    return { ok: r.ok, status: r.status, text: Buffer.concat(chunks.map(c => Buffer.from(c))).toString('utf8'), finalUrl: r.url };
+  } catch (e){ return { ok: false, status: 0, error: e.name === 'AbortError' ? 'Timed out.' : String(e.message || e).slice(0, 120) }; }
+  finally { clearTimeout(to); }
+}
+// Reads a robots.txt body and says, per bot, whether the whole site is blocked, partly blocked, or open.
+function srParseRobots(txt){
+  const groups = []; let cur = null, lastWasAgent = false;
+  String(txt || '').split(/\r?\n/).forEach(raw => {
+    const line = raw.replace(/#.*$/, '').trim(); if (!line) return;
+    const i = line.indexOf(':'); if (i < 0) return;
+    const k = line.slice(0, i).trim().toLowerCase(), v = line.slice(i + 1).trim();
+    if (k === 'user-agent'){ if (!cur || !lastWasAgent){ cur = { agents: [], rules: [] }; groups.push(cur); } cur.agents.push(v.toLowerCase()); lastWasAgent = true; }
+    else if (k === 'disallow' || k === 'allow'){ if (cur) cur.rules.push({ k, v }); lastWasAgent = false; }
+    else lastWasAgent = false;
+  });
+  const sitemaps = (String(txt || '').match(/^\s*sitemap:\s*(\S+)/gim) || []).map(s => s.replace(/^\s*sitemap:\s*/i, '')).slice(0, 5);
+  const verdict = bot => {
+    const id = bot.toLowerCase();
+    let g = groups.find(x => x.agents.includes(id)); let viaStar = false;
+    if (!g){ g = groups.find(x => x.agents.includes('*')); viaStar = true; }
+    if (!g) return { state: 'open', via: 'no rule' };
+    const dis = g.rules.filter(r => r.k === 'disallow' && r.v), allow = g.rules.filter(r => r.k === 'allow' && r.v);
+    if (dis.some(r => r.v === '/') && !allow.some(r => r.v === '/')) return { state: 'blocked', via: viaStar ? 'all crawlers rule' : 'named rule' };
+    if (dis.length && !viaStar) return { state: 'partial', via: viaStar ? 'all crawlers rule' : 'named rule', paths: dis.slice(0, 5).map(r => r.v) };
+    return { state: 'open', via: viaStar ? 'all crawlers rule' : 'named rule' };
+  };
+  return { hasFile: groups.length > 0, sitemaps, bots: SR_BOTS.map(b => ({ id: b.id, label: b.label, ...verdict(b.id) })) };
+}
+function srJsonLdTypes(html){
+  const types = new Set(); let offers = 0, prices = 0;
+  const walk = o => { if (!o || typeof o !== 'object') return; if (Array.isArray(o)) return o.forEach(walk);
+    const t = o['@type']; (Array.isArray(t) ? t : t ? [t] : []).forEach(x => types.add(String(x)));
+    if (o.offers || String(t).includes('Offer')) offers++; if (o.price || o.lowPrice) prices++;
+    Object.keys(o).forEach(k => { if (o[k] && typeof o[k] === 'object') walk(o[k]); }); };
+  (String(html).match(/<script[^>]+application\/ld\+json[^>]*>([\s\S]*?)<\/script>/gi) || []).forEach(s => {
+    try { walk(JSON.parse(s.replace(/^<script[^>]*>/i, '').replace(/<\/script>$/i, ''))); } catch (e){}
+  });
+  return { types: [...types].slice(0, 20), offers, priced: prices };
+}
+async function runSiteReadiness(accountId){
+  const acct = db.prepare('SELECT websiteUrl FROM accounts WHERE accountId = ?').get(accountId);
+  let site = String(acct && aliasVal(acct, 'websiteUrl') || '').trim();
+  if (!site) throw new Error('No website address is on file for this account yet.');
+  if (!/^https?:\/\//i.test(site)) site = 'https://' + site;
+  const u = new URL(site); const origin = u.origin;
+  const home = await srFetch(origin + '/', 500000);
+  if (!home.ok) throw new Error(`Could not read ${origin} (${home.error || 'status ' + home.status}).`);
+  const rob = await srFetch(origin + '/robots.txt', 100000);
+  const robots = rob.ok ? srParseRobots(rob.text) : { hasFile: false, sitemaps: [], bots: SR_BOTS.map(b => ({ id: b.id, label: b.label, state: 'open', via: 'no robots.txt' })) };
+  const html = home.text || '';
+  const ld = srJsonLdTypes(html);
+  const text = html.replace(/<script[\s\S]*?<\/script>/gi, ' ').replace(/<style[\s\S]*?<\/style>/gi, ' ').replace(/<[^>]+>/g, ' ');
+  const priceHits = (text.match(/(?:from|starting at|starts at|per person|pp)?\s*(?:US)?\$\s?\d{1,3}(?:,\d{3})+|\$\s?\d{3,}/gi) || []).length;
+  // Booking links that leave the main site
+  const hosts = new Set(); (html.match(/href=["']https?:\/\/[^"'#?]+/gi) || []).forEach(h => { try { hosts.add(new URL(h.replace(/^href=["']/i, '')).hostname.replace(/^www\./, '')); } catch (e){} });
+  const base = u.hostname.replace(/^www\./, '');
+  const rootOf = h => h.split('.').slice(-2).join('.');
+  const bookingHosts = [...hosts].filter(h => /book|reserv|res\.|secure|checkout|cruise|tour|trip/i.test(h) && h !== base && (rootOf(h) === rootOf(base) || /book|reserv/i.test(h))).slice(0, 6);
+  const findings = [];
+  const blockedAi = robots.bots.filter(b => b.state === 'blocked' && b.id !== 'CCBot');
+  if (blockedAi.length) findings.push({ level: 'high', text: `robots.txt blocks ${blockedAi.map(b => b.id).join(', ')}. Those AI products cannot read the site, so they answer from other sources.`, fix: 'Allow the crawlers that power AI answers. Block only what you must.' });
+  const part = robots.bots.filter(b => b.state === 'partial');
+  if (part.length) findings.push({ level: 'medium', text: `robots.txt partly restricts ${part.map(b => b.id).join(', ')}.`, fix: 'Check that no price, itinerary or booking page sits behind a blocked path.' });
+  if (!robots.hasFile) findings.push({ level: 'low', text: 'No robots.txt file was found.', fix: 'Add one that lists your sitemap and allows search and AI crawlers.' });
+  else if (!robots.sitemaps.length) findings.push({ level: 'low', text: 'robots.txt does not list a sitemap.', fix: 'Add a Sitemap line so crawlers find every page.' });
+  const hasProduct = ld.types.some(t => /Product|Offer|TouristTrip|TouristAttraction|Event|Trip/i.test(t));
+  if (!ld.types.length) findings.push({ level: 'high', text: 'The home page has no structured data (JSON-LD).', fix: 'Add Organization schema on the home page and Product, Offer or TouristTrip schema on each trip page.' });
+  else if (!hasProduct) findings.push({ level: 'medium', text: `Structured data found (${ld.types.join(', ')}) but no Product, Offer or TouristTrip.`, fix: 'Add trip schema with price, currency and availability so AI answers can quote your price.' });
+  if (!priceHits) findings.push({ level: 'medium', text: 'No prices appear as plain text on the home page.', fix: 'Show "from" prices in page text, not only in images, PDFs or scripts, so AI engines can quote them.' });
+  if (bookingHosts.length) findings.push({ level: 'medium', text: `Booking runs on a separate address (${bookingHosts.join(', ')}). Prices and dates there are often invisible to AI engines.`, fix: 'Mirror price, dates and availability on main-site trip pages.' });
+  if (!findings.length) findings.push({ level: 'ok', text: 'No readiness gaps found on the home page and robots.txt.', fix: '' });
+  const result = { siteUrl: origin, ranAt: new Date().toISOString(), robots, jsonld: ld, pricesInText: priceHits, bookingHosts, findings, scope: 'Home page and robots.txt only. Trip pages are not crawled.' };
+  db.prepare('INSERT INTO site_readiness (accountId, ranAt, siteUrl, resultJson) VALUES (?,?,?,?) ON CONFLICT (accountId) DO UPDATE SET ranAt = excluded.ranAt, siteUrl = excluded.siteUrl, resultJson = excluded.resultJson').run(accountId, result.ranAt, origin, JSON.stringify(result));
+  return result;
+}
+function getSiteReadiness(accountId){
+  try { const r = db.prepare('SELECT resultJson FROM site_readiness WHERE accountId = ?').get(accountId); return r ? JSON.parse(aliasVal(r, 'resultJson')) : null; } catch (e){ return null; }
+}
+let siteReadinessTimer = null;
+function startSiteReadinessWeekly(){
+  if (siteReadinessTimer) return;
+  const tick = async () => {
+    try {
+      const accts = db.prepare("SELECT accountId, websiteUrl FROM accounts WHERE websiteUrl IS NOT NULL AND websiteUrl <> ''").all();
+      let ran = 0;
+      for (const a of accts){
+        if (ran >= 6) break;
+        const id = aliasVal(a, 'accountId'); const last = getSiteReadiness(id);
+        if (last && Date.now() - new Date(last.ranAt).getTime() < 7 * 86400000) continue;
+        ran++; try { await runSiteReadiness(id); } catch (e){ console.log('[site-readiness]', id, String(e && e.message).slice(0, 120)); }
+      }
+    } catch (e){ console.error('[site-readiness] tick failed:', e && e.message); }
+  };
+  setTimeout(tick, 8 * 60 * 1000);
+  siteReadinessTimer = setInterval(tick, 6 * 60 * 60 * 1000); if (siteReadinessTimer.unref) siteReadinessTimer.unref();
+}
 let vlBgStarted = false;
 const vlBgKey = () => 'bg-' + (VL_ROLE === 'worker' ? 'worker' : 'api');
 function vlBgLeaderLive(){ try { const r = db.prepare('SELECT holder, untilms FROM vl_leader WHERE id = ?').get(vlBgKey()); return !!(r && Number(r.untilms) > Date.now()); } catch (e){ return false; } }
@@ -63992,12 +64251,12 @@ function vlStartBackground(){
   const run = (name, fn) => { try { fn(); } catch (e){ console.error('[background] ' + name + ' could not start:', e && e.message); } };
   if (VL_ROLE !== 'worker'){
     run('model-watch', startModelWatch); run('website-monitor', startWebsiteMonitor); run('warehouse-sync', startWarehouseSync);
-    run('price-quarterly', startPriceQuarterly); run('competitor-events', startCompetitorEventsWatch); run('aic-weekly', startAicWeekly);
+    run('price-quarterly', startPriceQuarterly); run('competitor-events', startCompetitorEventsWatch); run('aic-weekly', startAicWeekly); run('site-readiness', startSiteReadinessWeekly);
     run('upload-checks', startUploadChecks); run('mmm-schedule', startMmmSchedule); run('benchmarks', startBenchSchedule);
     run('weekly-jobs', startWeeklyJobs); run('credential-reminders', startCredentialReminders);
   }
   if (VL_ROLE !== 'api'){
-    run('ga4', () => { startGa4Worker(); startGa4DailySchedule(); }); run('meta-daily', startMetaDailySchedule); run('gads-daily', startGoogleAdsDailySchedule);
+    run('ga4', () => { startGa4Worker(); startGa4DailySchedule(); }); run('meta-daily', startMetaDailySchedule); run('gads-daily', startGoogleAdsDailySchedule); run('gsc-daily', startGscDailySchedule);
   }
   console.log('[background] this worker (' + VL_WORKER_ID + ') runs the scheduled jobs for role ' + VL_ROLE);
 }
