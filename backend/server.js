@@ -12399,6 +12399,78 @@ createTableIfNeeded(`
     PRIMARY KEY (accountId, agency_code)
   );
 `);
+// 2026-12-22 - Consortia codes: the short code found in transaction files (Consortia field) and its descriptive name, per account.
+// snake_case columns on purpose (no schema-identifiers.json entry needed). A row with code '~seeded' only records that the starter list was added once.
+createTableIfNeeded(`
+  CREATE TABLE IF NOT EXISTS account_consortia (
+    account_id TEXT NOT NULL,
+    code TEXT NOT NULL,
+    name TEXT,
+    updated_at TEXT,
+    PRIMARY KEY (account_id, code)
+  );
+`);
+// 2026-12-22 - Trade holding table: partner calendar rows wait here, Pending, and touch no campaign or budget until every required detail is in and the row is Approved.
+createTableIfNeeded(`
+  CREATE TABLE IF NOT EXISTS account_trade_holding (
+    id TEXT PRIMARY KEY,
+    account_id TEXT NOT NULL,
+    partner_code TEXT,
+    partner_name TEXT,
+    campaign_name TEXT,
+    channel TEXT,
+    creative_due TEXT,
+    start_date TEXT,
+    end_date TEXT,
+    partner_status TEXT,
+    country TEXT,
+    creative_focus TEXT,
+    product_group TEXT,
+    spend REAL,
+    distribution TEXT,
+    distribution_detail TEXT,
+    distribution_source TEXT,
+    notes TEXT,
+    status TEXT DEFAULT 'pending',
+    campaign_id TEXT,
+    source_file TEXT,
+    approved_at TEXT,
+    approved_by TEXT,
+    cancelled_at TEXT,
+    created_at TEXT,
+    updated_at TEXT
+  );
+`);
+try { db.exec('CREATE INDEX IF NOT EXISTS idx_trade_holding_acct ON account_trade_holding (account_id, status)'); } catch (e){}
+const TRADE_REQUIRED = [['campaign_name', 'Campaign name'], ['start_date', 'Start date'], ['end_date', 'End date'], ['creative_focus', 'Creative focus group'], ['product_group', 'Product group'], ['spend', 'Spend']];
+function tradeMissing(r){
+  const out = [];
+  TRADE_REQUIRED.forEach(([k, label]) => { const v = r[k]; if (k === 'spend' ? !(Number(v) > 1) : !String(v == null ? '' : v).trim()) out.push(k === 'spend' && Number(v) === 1 ? 'Spend ($1 is a placeholder)' : label); }); // a spend of exactly 1 is the calendar's placeholder, not a cost
+  return out;
+}
+function tradeRowOut(r){
+  const o = { id: r.id, partnerCode: r.partner_code || '', partnerName: r.partner_name || '', campaignName: r.campaign_name || '', channel: r.channel || '', creativeDue: r.creative_due || '', startDate: r.start_date || '', endDate: r.end_date || '', partnerStatus: r.partner_status || '', country: r.country || '', creativeFocus: r.creative_focus || '', productGroup: r.product_group || '', spend: r.spend == null ? null : Number(r.spend), distribution: r.distribution || '', distributionDetail: r.distribution_detail || '', distributionSource: r.distribution_source || '', notes: r.notes || '', status: r.status || 'pending', campaignId: r.campaign_id || '', approvedAt: r.approved_at || '', approvedBy: r.approved_by || '', cancelledAt: r.cancelled_at || '', sourceFile: r.source_file || '' };
+  o.missing = o.status === 'pending' ? tradeMissing(r) : [];
+  return o;
+}
+const CONSORTIA_AOV_SEED = [['AAA', 'AAA/CAA'], ['ENS', 'Ensemble'], ['EXP', 'Expedia'], ['MAS', 'MAST'], ['REG', 'Regular Agencies'], ['SIG', 'Signature'], ['TLN', 'Travel Leaders Network'], ['TRS', 'Travelsavers'], ['VIR', 'Virtuoso'], ['WST', 'Westa']];
+const CONSORTIA_AOV_ACCOUNTS = ['CXM-NAT-2026-147628', 'CXM-NAT-2026-649923'];
+function consortiaSeedOnce(accountId){
+  try {
+    if (CONSORTIA_AOV_ACCOUNTS.indexOf(accountId) < 0) return;
+    if (db.prepare("SELECT 1 AS x FROM account_consortia WHERE account_id = ? AND code = '~seeded'").get(accountId)) return;
+    const ins = db.prepare('INSERT INTO account_consortia (account_id, code, name, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(account_id, code) DO NOTHING');
+    const now = new Date().toISOString();
+    CONSORTIA_AOV_SEED.forEach(r => ins.run(accountId, r[0], r[1], now));
+    ins.run(accountId, '~seeded', '', now);
+  } catch (e){ console.warn('consortia seed', e.message); }
+}
+function consortiaList(accountId){
+  consortiaSeedOnce(accountId);
+  let rows = [];
+  try { rows = db.prepare("SELECT code, name FROM account_consortia WHERE account_id = ? AND code <> '~seeded' ORDER BY code").all(accountId).map(r => ({ code: String(r.code), name: String(r.name || '') })); } catch (e){}
+  return rows;
+}
 createTableIfNeeded(`
   CREATE TABLE IF NOT EXISTS account_reseller_zips (
     accountId TEXT NOT NULL,
@@ -20933,7 +21005,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-window-69';
+const BUILD_STAMP = '2026-12-31-window-73';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -25896,6 +25968,8 @@ function buildTrainTheBrain(accountId){
     { key: 'numbers', title: 'Numbers', minutes: 8, gain: 'Turns on the forecast, the story and the weekly Brain Dump.', items: [
       { label: 'Marketing budget upload', done: budgetDone, gain: 'Gives the forecast a spend plan to test.', step: 'marketingBudgetUpload', stepArg: 'configuration' },
       { label: 'Transactions or booking file', done: txnDone, gain: 'Lets the forecast learn from what actually sold.', step: 'bulkUpload' },
+      { label: 'Trade holding table (partner calendars)', done: cnt("SELECT COUNT(*) AS n FROM account_trade_holding WHERE account_id = ?", accountId) > 0, rows: cnt("SELECT COUNT(*) AS n FROM account_trade_holding WHERE account_id = ?", accountId), gain: 'Partner calendar rows wait here as Pending. A row becomes a campaign, and counts in campaign budgets, only when its required details are in and it is Approved.', step: 'tradeHolding' },
+      { label: 'Consortia codes', done: cnt("SELECT COUNT(*) AS n FROM account_consortia WHERE account_id = ? AND code <> '~seeded' AND name <> ''", accountId) > 0, rows: cnt("SELECT COUNT(*) AS n FROM account_consortia WHERE account_id = ? AND code <> '~seeded' AND name <> ''", accountId), gain: 'Names the short consortium and reseller codes in your transaction files, so reviews, previews and trade campaigns show Virtuoso or Expedia instead of a code.', step: 'consortiaCodes' },
       { label: 'Website users by month', done: rowsOf('account_website_users_monthly') > 0, rows: rowsOf('account_website_users_monthly'), gain: 'Sets the reach and cost per website user the forecast starts from.', step: 'websiteUsers' },
       { label: 'Website engagement by channel group', done: rowsOf('account_website_engagement') > 0, rows: rowsOf('account_website_engagement'), gain: 'Shows which channels bring visitors who stay.', step: 'websiteEngagement' },
       { label: 'Leads by type, by month', done: rowsOf('account_lead_counts') > 0, rows: rowsOf('account_lead_counts'), gain: 'Follows leads through to bookings.', step: 'leadCounts' },
@@ -49207,6 +49281,122 @@ Submit your response via the campaign_intake_turn tool.`;
     }
 
     // POST /api/accounts/:id/campaigns — create a campaign under this account
+    // 2026-12-22 - Trade holding table. Nothing here touches a campaign or a budget until a row is approved.
+    if (parts[0] === 'api' && parts[1] === 'accounts' && parts[3] === 'trade-holding' && parts.length >= 4 && parts.length <= 6){
+      const accountId = decodeURIComponent(parts[2]);
+      if (!requireAccount(req, res, accountId)) return;
+      const nowIso = new Date().toISOString();
+      const clean = v => String(v == null ? '' : v).trim();
+      const dateOnly = v => { const t = clean(v); const m = t.match(/^(\d{4})-(\d{2})-(\d{2})/); return m ? m[1] + '-' + m[2] + '-' + m[3] : ''; };
+      const numOrNull = v => { if (v == null || v === '') return null; const n = Number(String(v).replace(/[$,\s]/g, '')); return Number.isFinite(n) ? n : null; };
+      const getRow = id => db.prepare('SELECT * FROM account_trade_holding WHERE id = ? AND account_id = ?').get(id, accountId);
+      // GET list + summary
+      if (req.method === 'GET' && parts.length === 4){
+        const rows = db.prepare('SELECT * FROM account_trade_holding WHERE account_id = ? ORDER BY start_date ASC, partner_name ASC, campaign_name ASC').all(accountId).map(tradeRowOut);
+        const sum = { pending: { n: 0, spend: 0 }, approved: { n: 0, spend: 0 }, cancelled: { n: 0, spend: 0 }, ready: 0 };
+        rows.forEach(r => { const k = sum[r.status] ? r.status : 'pending'; sum[k].n++; sum[k].spend += Number(r.spend) || 0; if (r.status === 'pending' && !r.missing.length) sum.ready++; });
+        const cons = consortiaList(accountId);
+        return sendJson(res, 200, { accountId, rows, summary: sum, partners: cons, required: TRADE_REQUIRED.map(x => x[1]) });
+      }
+      // POST import { rows: [...], fileName }
+      if (req.method === 'POST' && parts.length === 5 && parts[4] === 'import'){
+        const body = await readBody(req);
+        const list = Array.isArray(body.rows) ? body.rows : null;
+        if (!list) return sendJson(res, 400, { error: 'rows must be a list' });
+        const cons = consortiaList(accountId);
+        const nameOf = code => { const c = cons.find(x => x.code.toUpperCase() === String(code || '').toUpperCase()); return c ? c.name : ''; };
+        const codeOf = name => { const n = String(name || '').trim().toLowerCase(); const c = cons.find(x => x.name.toLowerCase() === n); return c ? c.code : ''; };
+        let added = 0, updated = 0, skipped = 0; const unmatched = new Set();
+        const find = db.prepare('SELECT * FROM account_trade_holding WHERE account_id = ? AND LOWER(COALESCE(partner_code, \'\')) = ? AND LOWER(COALESCE(campaign_name, \'\')) = ? AND COALESCE(start_date, \'\') = ? AND LOWER(COALESCE(channel, \'\')) = ? AND status <> \'cancelled\'');
+        for (const x of list){
+          let code = clean(x.partnerCode).toUpperCase(); let pname = clean(x.partnerName);
+          if (code && !pname) pname = nameOf(code);
+          if (!code && pname) code = codeOf(pname);
+          const rec = { partner_code: code, partner_name: pname || nameOf(code), campaign_name: clean(x.campaignName), channel: clean(x.channel), creative_due: dateOnly(x.creativeDue), start_date: dateOnly(x.startDate), end_date: dateOnly(x.endDate), partner_status: clean(x.partnerStatus), country: clean(x.country), creative_focus: clean(x.creativeFocus), product_group: clean(x.productGroup), spend: numOrNull(x.spend), distribution: clean(x.distribution), distribution_detail: clean(x.distributionDetail), distribution_source: clean(x.distributionSource), notes: clean(x.notes) };
+          if (!rec.campaign_name){ skipped++; continue; }
+          if (rec.partner_code && !nameOf(rec.partner_code)) unmatched.add(rec.partner_code);
+          const hit = find.get(accountId, rec.partner_code.toLowerCase(), rec.campaign_name.toLowerCase(), rec.start_date, rec.channel.toLowerCase());
+          if (hit){
+            // Calendar-sourced details refresh; anything a person typed (spend, creative focus, product group) is kept, and so is the status.
+            db.prepare('UPDATE account_trade_holding SET partner_name = ?, creative_due = ?, end_date = ?, partner_status = ?, country = ?, distribution = ?, distribution_detail = ?, distribution_source = ?, notes = ?, creative_focus = ?, product_group = ?, spend = ?, updated_at = ? WHERE id = ?')
+              .run(rec.partner_name || hit.partner_name, rec.creative_due || hit.creative_due, hit.status === 'approved' ? hit.end_date : (rec.end_date || hit.end_date), rec.partner_status || hit.partner_status, rec.country || hit.country, rec.distribution || hit.distribution, rec.distribution_detail || hit.distribution_detail, rec.distribution_source || hit.distribution_source, rec.notes || hit.notes, (hit.creative_focus || rec.creative_focus), (hit.product_group || rec.product_group), ((hit.spend != null && Number(hit.spend) !== 1) ? hit.spend : rec.spend), nowIso, hit.id);
+            updated++;
+          } else {
+            db.prepare('INSERT INTO account_trade_holding (id, account_id, partner_code, partner_name, campaign_name, channel, creative_due, start_date, end_date, partner_status, country, creative_focus, product_group, spend, distribution, distribution_detail, distribution_source, notes, status, source_file, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
+              .run(generateId('TRH'), accountId, rec.partner_code, rec.partner_name, rec.campaign_name, rec.channel, rec.creative_due, rec.start_date, rec.end_date, rec.partner_status, rec.country, rec.creative_focus, rec.product_group, rec.spend, rec.distribution, rec.distribution_detail, rec.distribution_source, rec.notes, 'pending', clean(body.fileName).slice(0, 200), nowIso, nowIso);
+            added++;
+          }
+        }
+        return sendJson(res, 200, { accountId, added, updated, skipped, unmatchedPartnerCodes: [...unmatched] });
+      }
+      // PATCH one row
+      if ((req.method === 'PATCH' || req.method === 'PUT') && parts.length === 5){
+        const row = getRow(decodeURIComponent(parts[4]));
+        if (!row) return sendJson(res, 404, { error: 'row not found' });
+        if (row.status !== 'pending') return sendJson(res, 409, { error: 'Only a Pending row can be edited. An Approved row is now a campaign: change it there.' });
+        const body = await readBody(req);
+        const map = { partnerCode: 'partner_code', partnerName: 'partner_name', campaignName: 'campaign_name', channel: 'channel', creativeDue: 'creative_due', startDate: 'start_date', endDate: 'end_date', partnerStatus: 'partner_status', country: 'country', creativeFocus: 'creative_focus', productGroup: 'product_group', spend: 'spend', distribution: 'distribution', distributionDetail: 'distribution_detail', notes: 'notes' };
+        const sets = [], vals = [];
+        Object.keys(map).forEach(k => { if (body[k] === undefined) return; let v = body[k]; if (k === 'spend') v = numOrNull(v); else if (/Date|Due/.test(k)) v = dateOnly(v); else if (k === 'partnerCode') v = clean(v).toUpperCase(); else v = clean(v).slice(0, 500); sets.push(map[k] + ' = ?'); vals.push(v); });
+        if (!sets.length) return sendJson(res, 400, { error: 'nothing to change' });
+        sets.push('updated_at = ?'); vals.push(nowIso, row.id);
+        db.prepare('UPDATE account_trade_holding SET ' + sets.join(', ') + ' WHERE id = ?').run(...vals);
+        return sendJson(res, 200, { row: tradeRowOut(getRow(row.id)) });
+      }
+      // DELETE a pending row
+      if (req.method === 'DELETE' && parts.length === 5){
+        const row = getRow(decodeURIComponent(parts[4]));
+        if (!row) return sendJson(res, 404, { error: 'row not found' });
+        if (row.status === 'approved') return sendJson(res, 409, { error: 'An Approved row is a campaign now. Cancel the campaign instead.' });
+        db.prepare('DELETE FROM account_trade_holding WHERE id = ?').run(row.id);
+        return sendJson(res, 200, { deleted: true });
+      }
+      // POST cancel / reopen
+      if (req.method === 'POST' && parts.length === 6 && (parts[5] === 'cancel' || parts[5] === 'reopen')){
+        const row = getRow(decodeURIComponent(parts[4]));
+        if (!row) return sendJson(res, 404, { error: 'row not found' });
+        if (row.status === 'approved') return sendJson(res, 409, { error: 'An Approved row is a campaign now. Cancel the campaign instead.' });
+        if (parts[5] === 'cancel') db.prepare("UPDATE account_trade_holding SET status = 'cancelled', cancelled_at = ?, updated_at = ? WHERE id = ?").run(nowIso, nowIso, row.id);
+        else db.prepare("UPDATE account_trade_holding SET status = 'pending', cancelled_at = NULL, updated_at = ? WHERE id = ?").run(nowIso, row.id);
+        return sendJson(res, 200, { row: tradeRowOut(getRow(row.id)) });
+      }
+      // POST approve: the only step that creates a campaign and its budget line
+      if (req.method === 'POST' && parts.length === 6 && parts[5] === 'approve'){
+        const row = getRow(decodeURIComponent(parts[4]));
+        if (!row) return sendJson(res, 404, { error: 'row not found' });
+        if (row.status === 'approved') return sendJson(res, 409, { error: 'Already approved.', campaignId: row.campaign_id });
+        if (row.status !== 'pending') return sendJson(res, 409, { error: 'Reopen this row before approving it.' });
+        const miss = tradeMissing(row);
+        if (miss.length) return sendJson(res, 400, { error: 'Still missing: ' + miss.join(', ') + '.', missing: miss });
+        if (row.end_date < row.start_date) return sendJson(res, 400, { error: 'The end date is before the start date.', missing: ['End date'] });
+        const body = await readBody(req);
+        const account = db.prepare('SELECT accountId, partnerCode FROM accounts WHERE accountId = ?').get(accountId);
+        if (!account) return sendJson(res, 404, { error: 'account not found' });
+        const campaignId = generateId('CMP');
+        const productCode = threeLetterCode(row.product_group);
+        const campaignCode = generateCampaignCode(accountId, account.partnerCode, productCode, row.start_date);
+        const spend = Number(row.spend);
+        const who = clean(body.approvedBy).slice(0, 120);
+        const kpi = 'Brand Recognition';
+        try {
+          db.prepare(`INSERT INTO campaigns (id, accountId, objective, segment, stage, keyMessage, createdAt, name, budget, startDate, endDate, isAdHoc, channels, fundingSource, primaryKpi, productGroups, creativeFocusGroups, productCode, campaignCode, campaignType, audienceTargets, businessInitiative, status)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
+            campaignId, accountId, 'Trade', '', 'Consideration', '', nowIso, row.campaign_name, spend, row.start_date, row.end_date, 0, row.channel || '', 'unplanned', kpi, row.product_group, row.creative_focus, productCode || null, campaignCode, 'trade', 'Trade', 'brand_recognition',
+            deriveCampaignStatusFromDates({ startDate: row.start_date, endDate: row.end_date }));
+          const det = { source: 'trade_holding', tradeHoldingId: row.id, partnerCode: row.partner_code || '', partnerStatus: row.partner_status || '', stageSource: 'rule', distribution: row.distribution || '', distributionDetail: row.distribution_detail || '', notes: row.notes || '' };
+          const ins = buildChannelPlanningInsert({ campaignId, channel: row.channel || 'Field / ABM', partner: row.partner_name || row.partner_code || '', audience: 'Trade', productGroup: row.product_group, creativeMarket: row.creative_focus, budget: spend, hitDate: row.start_date, dropDate: row.creative_due || row.start_date, endDate: row.end_date, stage: 'Consideration', status: 'approved', actorRole: 'client', actorName: who, detailsJson: det });
+          db.prepare(ins.sql).run(...ins.params);
+          // Trade is always Consideration, whatever the audience rules would pick.
+          db.prepare('UPDATE channel_planning_details SET stage = ?, detailsJson = ? WHERE id = ?').run('Consideration', JSON.stringify(Object.assign({}, det, { stageSource: 'manual', stageRuleWas: 'trade' })), ins.entryId);
+          db.prepare("UPDATE account_trade_holding SET status = 'approved', campaign_id = ?, approved_at = ?, approved_by = ?, updated_at = ? WHERE id = ?").run(campaignId, nowIso, who, nowIso, row.id);
+        } catch (e) {
+          try { db.prepare('DELETE FROM channel_planning_details WHERE campaignId = ?').run(campaignId); db.prepare('DELETE FROM campaigns WHERE id = ?').run(campaignId); } catch (e2){}
+          return sendJson(res, 500, { error: 'The campaign could not be created: ' + (e && e.message ? e.message : e) });
+        }
+        try { sotCache.clear(); } catch (e){}
+        return sendJson(res, 200, { row: tradeRowOut(getRow(row.id)), campaignId, campaignCode });
+      }
+    }
     if (req.method === 'POST' && parts.length === 4 && parts[0] === 'api' && parts[1] === 'accounts' && parts[3] === 'campaigns'){
       const accountId = decodeURIComponent(parts[2]);
       if (!requireAccount(req, res, accountId)) return;
@@ -60265,6 +60455,38 @@ Submit the rewritten copy with the submit_copy tool.`;
       const out = commitMonthlyUpload(accountId, 'lead_counts', body.fileName, stmts, fileMap, readBack, [{ key: 'count', label: 'Leads' }, { key: 'bookings', label: 'Bookings' }], clean.length - fileMap.size, now);
       if (out.error) return sendJson(res, 500, { error: out.error });
       return sendJson(res, 200, { accountId, saved: clean.length, updatedAt: now, receipt: body.fileName ? out.receipt : null });
+    }
+    // 2026-12-22 - Consortia codes. GET returns the named codes plus codes found in uploaded files that have no name yet. PUT { rows: [{ code, name }] } replaces the list.
+    if (req.method === 'GET' && parts.length === 4 && parts[0] === 'api' && parts[1] === 'accounts' && parts[3] === 'consortia'){
+      const accountId = decodeURIComponent(parts[2]);
+      if (!requireAccount(req, res, accountId)) return;
+      const rows = consortiaList(accountId);
+      const known = new Set(rows.map(r => r.code.toUpperCase()));
+      const found = new Map();
+      const addFound = (code, n) => { const c = String(code || '').trim(); if (!c) return; const k = c.toUpperCase(); if (known.has(k)) return; found.set(k, { code: c, rows: ((found.get(k) || {}).rows || 0) + (Number(n) || 0) }); };
+      try { db.prepare('SELECT "agency_consortia" AS "c", COUNT(*) AS "n" FROM account_guest_bookings WHERE accountId = ? AND "agency_consortia" IS NOT NULL AND "agency_consortia" <> \'\' GROUP BY "agency_consortia"').all(accountId).forEach(r => addFound(aliasVal(r, 'c'), aliasVal(r, 'n'))); } catch (e){}
+      try { db.prepare('SELECT consortia AS "c", COUNT(*) AS "n" FROM account_resellers WHERE accountId = ? AND consortia IS NOT NULL AND consortia <> \'\' GROUP BY consortia').all(accountId).forEach(r => addFound(aliasVal(r, 'c'), aliasVal(r, 'n'))); } catch (e){}
+      return sendJson(res, 200, { accountId, rows, unnamed: [...found.values()].sort((a, b) => b.rows - a.rows).slice(0, 200) });
+    }
+    if ((req.method === 'PUT' || req.method === 'POST') && parts.length === 4 && parts[0] === 'api' && parts[1] === 'accounts' && parts[3] === 'consortia'){
+      const accountId = decodeURIComponent(parts[2]);
+      if (!requireAccount(req, res, accountId)) return;
+      const body = await readBody(req);
+      if (!Array.isArray(body.rows)) return sendJson(res, 400, { error: 'rows must be a list of { code, name }' });
+      const seen = new Map();
+      for (const r of body.rows){
+        const code = String((r && r.code) || '').trim().toUpperCase().replace(/\s+/g, ' ').slice(0, 24);
+        const name = String((r && r.name) || '').trim().slice(0, 120);
+        if (!code || code === '~SEEDED') continue;
+        seen.set(code, name);
+      }
+      consortiaSeedOnce(accountId);
+      const now = new Date().toISOString();
+      db.prepare("DELETE FROM account_consortia WHERE account_id = ? AND code <> '~seeded'").run(accountId);
+      const ins = db.prepare('INSERT INTO account_consortia (account_id, code, name, updated_at) VALUES (?, ?, ?, ?)');
+      seen.forEach((name, code) => ins.run(accountId, code, name, now));
+      try { sotCache.clear(); } catch (e){}
+      return sendJson(res, 200, { accountId, saved: true, rows: consortiaList(accountId) });
     }
     // 2026-11-07 — call center call counts. POST { provider?, rows: [{ year, month, location, skill, callType?, calls, bookings }], replacePeriods?: [{year, month}], fileName? }
     // GET returns every row plus DTC totals (Inbound Consumer Reservation = direct sales call) and the measured call-to-booking rate.
