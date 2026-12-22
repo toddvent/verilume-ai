@@ -12493,14 +12493,26 @@ function customAudienceStage(accountId, audience){
   return null;
 }
 const TRADE_REQUIRED = [['campaign_name', 'Campaign name'], ['start_date', 'Start date'], ['end_date', 'End date'], ['creative_focus', 'Creative focus group'], ['product_group', 'Product group'], ['spend', 'Spend']];
-function tradeMissing(r){
+const TRADE_COUNTRIES = [['USA', 'United States'], ['CAN', 'Canada'], ['UK', 'United Kingdom'], ['AUNZ', 'Australia and New Zealand'], ['EUR', 'Europe'], ['SAM', 'South America'], ['CAM', 'Central America and Caribbean'], ['ASIA', 'Asia'], ['MEA', 'Middle East and Africa'], ['GLOBAL', 'Global']];
+const TRADE_COUNTRY_ALIAS = { US: 'USA', 'UNITED STATES': 'USA', 'UNITED STATES OF AMERICA': 'USA', CA: 'CAN', CANADA: 'CAN', GB: 'UK', 'UNITED KINGDOM': 'UK', 'GREAT BRITAIN': 'UK', AU: 'AUNZ', NZ: 'AUNZ', AUSTRALIA: 'AUNZ', 'NEW ZEALAND': 'AUNZ', 'AUSTRALIA AND NEW ZEALAND': 'AUNZ', EUROPE: 'EUR', 'SOUTH AMERICA': 'SAM', 'LATIN AMERICA': 'SAM', 'CENTRAL AMERICA': 'CAM', CARIBBEAN: 'CAM', 'CENTRAL AMERICA AND CARIBBEAN': 'CAM', 'CENTRAL AMERICA AND THE CARIBBEAN': 'CAM', 'CENTRAL AMERICA AND CARIBBEAN': 'CAM', ASIA: 'ASIA', 'MIDDLE EAST AND AFRICA': 'MEA', 'MIDDLE EAST': 'MEA', AFRICA: 'MEA', GLOBAL: 'GLOBAL', WORLDWIDE: 'GLOBAL', INTERNATIONAL: 'GLOBAL' };
+function tradeCountryTokens(v){ return String(v == null ? '' : v).split(/[,;\/]+/).map(x => x.trim()).filter(Boolean); }
+function tradeCountryNorm(v){
+  const seen = []; tradeCountryTokens(v).forEach(t => { const u = t.toUpperCase().replace(/\s+/g, ' '); const code = TRADE_COUNTRIES.some(c => c[0] === u) ? u : (TRADE_COUNTRY_ALIAS[u] || t); if (seen.indexOf(code) < 0) seen.push(code); });
+  return seen.join(', ');
+}
+function tradeCountryBad(v){ return tradeCountryTokens(v).filter(t => !TRADE_COUNTRIES.some(c => c[0] === t.toUpperCase())); }
+function tradeDistributionNum(v){ if (v == null || v === '') return null; const n = Number(String(v).replace(/[,\s]/g, '')); return Number.isFinite(n) && n > 0 ? Math.round(n) : null; }
+function tradeMissing(r, cons){
   const out = [];
   TRADE_REQUIRED.forEach(([k, label]) => { const v = r[k]; if (k === 'spend' ? !(Number(v) > 1) : !String(v == null ? '' : v).trim()) out.push(k === 'spend' && Number(v) === 1 ? 'Spend ($1 is a placeholder)' : label); }); // a spend of exactly 1 is the calendar's placeholder, not a cost
+  const code = String(r.partner_code || '').trim();
+  if (cons && code && !cons.some(c => c.code.toUpperCase() === code.toUpperCase())) out.push('Partner code (not on the Consortia codes list)');
+  const badC = tradeCountryBad(r.country); if (badC.length) out.push('Country (' + badC.join(', ') + ' is not supported)');
   return out;
 }
-function tradeRowOut(r){
-  const o = { id: r.id, budgetCategory: r.budget_category || '', partnerCode: r.partner_code || '', partnerName: r.partner_name || '', campaignName: r.campaign_name || '', channel: r.channel || '', creativeDue: r.creative_due || '', startDate: r.start_date || '', endDate: r.end_date || '', partnerStatus: r.partner_status || '', country: r.country || '', creativeFocus: r.creative_focus || '', productGroup: r.product_group || '', spend: r.spend == null ? null : Number(r.spend), distribution: r.distribution || '', distributionDetail: r.distribution_detail || '', distributionSource: r.distribution_source || '', notes: r.notes || '', status: r.status || 'pending', campaignId: r.campaign_id || '', approvedAt: r.approved_at || '', approvedBy: r.approved_by || '', cancelledAt: r.cancelled_at || '', sourceFile: r.source_file || '' };
-  o.missing = o.status === 'pending' ? tradeMissing(r) : [];
+function tradeRowOut(r, cons){
+  const o = { id: r.id, budgetCategory: 'TRADE', partnerCode: r.partner_code || '', partnerName: ((cons && r.partner_code && (cons.find(c => c.code.toUpperCase() === String(r.partner_code).toUpperCase()) || {}).name) || r.partner_name || ''), campaignName: r.campaign_name || '', channel: r.channel || '', creativeDue: r.creative_due || '', startDate: r.start_date || '', endDate: r.end_date || '', partnerStatus: r.partner_status || '', country: r.country || '', creativeFocus: r.creative_focus || '', productGroup: r.product_group || '', spend: r.spend == null ? null : Number(r.spend), distribution: r.distribution || '', distributionDetail: r.distribution_detail || '', distributionSource: r.distribution_source || '', notes: r.notes || '', status: r.status || 'pending', campaignId: r.campaign_id || '', approvedAt: r.approved_at || '', approvedBy: r.approved_by || '', cancelledAt: r.cancelled_at || '', sourceFile: r.source_file || '' };
+  o.missing = o.status === 'pending' ? tradeMissing(r, cons) : [];
   return o;
 }
 const CONSORTIA_AOV_SEED = [['AAA', 'AAA/CAA'], ['ENS', 'Ensemble'], ['EXP', 'Expedia'], ['MAS', 'MAST'], ['REG', 'Regular Agencies'], ['SIG', 'Signature'], ['TLN', 'Travel Leaders Network'], ['TRS', 'Travelsavers'], ['VIR', 'Virtuoso'], ['WST', 'Westa']];
@@ -20865,6 +20877,9 @@ const FD_REGISTRY = [
   { key: 'meta-performance', mount: 'meta-performance', functions: ['Performance Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], title: 'Meta performance by campaign, ad set and ad', tab: 'dataScientist', tabLabel: 'Meta', subjects: ['campaign','channel'], needs: ['list', 'compare', 'number'], words: ['meta performance','meta campaigns','facebook performance','instagram performance','meta ads report','cost per result','meta ad sets'] },
   { key: 'meta-trend', mount: 'meta-trend', functions: ['Performance Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], title: 'Meta trend and commentary', tab: 'dataScientist', tabLabel: 'Meta', subjects: ['channel'], needs: ['trend', 'compare', 'number'], words: ['meta trend','meta spend trend','facebook trend','paid social trend','meta commentary'] },
   { key: 'meta-creative', mount: 'meta-creative', functions: ['Creative','Performance Marketing'], roles: ['Analyst','Marketer'], title: 'Meta creative: hook and hold', tab: 'dataScientist', tabLabel: 'Meta', subjects: ['campaign'], needs: ['list', 'compare'], words: ['hook rate','hold rate','meta creative','video thruplay','creative fatigue','quality ranking'] },
+  { key: 'trade-exec', mount: 'trade-exec', functions: ['Strategy','Media Science'], roles: ['Executive'], title: 'Trade at a glance', tab: 'dataScientist', tabLabel: 'Trade', subjects: ['channel'], needs: ['number', 'compare'], words: ['trade revenue','consortia revenue','trade at a glance','consortia share','trade gross revenue','consortium'] },
+  { key: 'trade-scorecard', mount: 'trade-scorecard', functions: ['Strategy','Media Science'], roles: ['Executive','Marketer','Analyst'], title: 'Consortia scorecard', tab: 'dataScientist', tabLabel: 'Trade', subjects: ['channel'], needs: ['list', 'compare'], words: ['consortia scorecard','consortia ranking','revenue per passenger consortia','revenue per trip day','consortia compare','consortium comparison'] },
+  { key: 'trade-profile', mount: 'trade-profile', functions: ['Strategy','Media Science'], roles: ['Marketer','Analyst'], title: 'Consortia profile', tab: 'dataScientist', tabLabel: 'Trade', subjects: ['channel'], needs: ['list', 'compare'], words: ['consortia profile','consortia geo','consortia age','consortia booking window','consortia product group','consortium markets'] },
   { key: 'meta-geo', mount: 'meta-geo', functions: ['Performance Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], title: 'Meta by state and metro', tab: 'dataScientist', tabLabel: 'Meta', subjects: ['channel'], needs: ['list', 'compare'], words: ['meta geo','meta by state','meta by metro','meta dma','facebook by market','geo performance'] },
   { key: 'test-results', mount: 'test-results', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], title: 'Test results', tab: 'dataScientist', tabLabel: 'Tests', subjects: ['campaign'], needs: ['list', 'compare'], words: ['test results','ab test','a/b test','test lift','test winner','experiment','truth lab test'] },
   { key: 'test-learning-log', mount: 'test-learning-log', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], title: 'Test learning log', tab: 'dataScientist', tabLabel: 'Tests', subjects: ['campaign'], needs: ['list', 'compare'], words: ['learning log','test lessons','testing habits','what we learned','test process'] },
@@ -21056,7 +21071,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-window-80';
+const BUILD_STAMP = '2026-12-31-window-83';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -29846,6 +29861,160 @@ function metaBrainDumpTheme(rep){
 }
 function metaClip(s){ s = String(s || ''); return s.length > 70 ? s.slice(0, 67) + '...' : s; }
 function metaAdMap(accountId){ const m = {}; try { db.prepare('SELECT * FROM account_meta_ads WHERE accountid = ?').all(accountId).forEach(a => { m[a.adid] = a; }); } catch (e) {} return m; }
+// ===== Trade revenue reports (2026-12-22) =====
+// One engine behind three cards: Trade at a glance (executive), Consortia scorecard, Consortia profile.
+// Rules: backend revenue reporting logic doc. Row revenue is per guest and rolls up to the booking; bookings = distinct booking codes; passengers = rows.
+// Counted statuses are R and V (Todd, 2026-12-22); the account's other filters (type, promo, product group, creative focus) still apply.
+const TRADE_REV_STATUSES = ['R', 'V'];
+const TRADE_DIRECT = 'Direct / no consortia', TRADE_OTHER = 'Other (not on consortia list)';
+const TRADE_AGE_BANDS = [['Under 18', 0, 17], ['18-34', 18, 34], ['35-44', 35, 44], ['45-54', 45, 54], ['55-64', 55, 64], ['65-74', 65, 74], ['75 and over', 75, 200]];
+function tradeDayNum(s){ const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(s || '')); return m ? Date.UTC(+m[1], +m[2] - 1, +m[3]) / 864e5 : null; }
+function tradeBucketOf(raw, list){
+  const v = String(raw == null ? '' : raw).trim(); if (!v) return { code: '', name: TRADE_DIRECT };
+  const up = v.toUpperCase();
+  const hit = list.find(c => c.code.toUpperCase() === up) || list.find(c => c.name && c.name.toUpperCase() === up);
+  return hit ? { code: hit.code, name: hit.name || hit.code } : { code: '', name: TRADE_OTHER };
+}
+function tradeLoadRows(accountId, from, to){
+  const settings = Object.assign({}, getTransactionSettings(accountId), { validStatuses: TRADE_REV_STATUSES });
+  const raw = db.prepare('SELECT "bookingCode", "bookingDate", "sailDate", age, "guestState", "guestCountry", "grossRevenue", "productGroup", "creativeFocus", "tripDays", "bookingStatus", "bookingType", "promoType", agency_consortia FROM account_guest_bookings WHERE accountId = ? AND "bookingDate" >= ? AND "bookingDate" <= ?').all(accountId, from, to + '~');
+  return raw.filter(r => rowCounts(r, settings));
+}
+// Aggregate counted rows into one bucket set. key(row) -> bucket name.
+function tradeAgg(rows, list){
+  const mk = () => ({ gross: 0, guests: 0, books: new Map(), ageGuests: 0, ageGross: 0, bands: {}, geo: {}, pg: {}, cf: {}, winPG: {}, winCF: {} });
+  const all = mk(), by = {};
+  const geoOf = r => { const st = String(aliasVal(r, 'guestState') || '').trim().toUpperCase(), co = String(aliasVal(r, 'guestCountry') || '').trim().toUpperCase(); const us = !co || co === 'US' || co === 'USA' || co === 'UNITED STATES'; return us ? (st || 'Unknown') : (co || 'Unknown'); };
+  rows.forEach(r => {
+    const gross = Number(aliasVal(r, 'grossRevenue')) || 0, code = String(aliasVal(r, 'bookingCode') || '');
+    const b = tradeBucketOf(r.agency_consortia, list), key = b.name;
+    const tgt = by[key] = by[key] || Object.assign(mk(), { code: b.code, name: b.name });
+    const pg = String(aliasVal(r, 'productGroup') || '').trim() || 'Unassigned', cf = String(aliasVal(r, 'creativeFocus') || '').trim() || 'Unassigned';
+    const age = Number(aliasVal(r, 'age')) || 0, g = geoOf(r);
+    const days = Number(aliasVal(r, 'tripDays')) || 0;
+    const d0 = tradeDayNum(aliasVal(r, 'bookingDate')), d1 = tradeDayNum(aliasVal(r, 'sailDate'));
+    const win = d0 != null && d1 != null && d1 >= d0 ? d1 - d0 : null;
+    [all, tgt].forEach(t => {
+      t.gross += gross; t.guests += 1;
+      if (!t.books.has(code)) t.books.set(code, { days: 0, gross: 0, win, pg, cf });
+      const bk = t.books.get(code); bk.gross += gross; if (days > bk.days) bk.days = days;
+      if (age > 0){ t.ageGuests += 1; t.ageGross += gross; const band = TRADE_AGE_BANDS.find(x => age >= x[1] && age <= x[2]); if (band){ const o = t.bands[band[0]] = t.bands[band[0]] || { guests: 0, gross: 0 }; o.guests += 1; o.gross += gross; } }
+      const o = t.geo[g] = t.geo[g] || { gross: 0, guests: 0 }; o.gross += gross; o.guests += 1;
+      const p = t.pg[pg] = t.pg[pg] || { gross: 0, guests: 0 }; p.gross += gross; p.guests += 1;
+      const c = t.cf[cf] = t.cf[cf] || { gross: 0, guests: 0 }; c.gross += gross; c.guests += 1;
+    });
+  });
+  return { all, by };
+}
+// Booking-level figures: windows and trip days are per booking (one value per booking code).
+function tradeBookFigs(t){
+  let days = 0, wSum = 0, wN = 0; const wp = {}, wc = {};
+  t.books.forEach(bk => {
+    days += bk.days;
+    if (bk.win != null){ wSum += bk.win; wN += 1;
+      const a = wp[bk.pg] = wp[bk.pg] || { s: 0, n: 0 }; a.s += bk.win; a.n += 1;
+      const c = wc[bk.cf] = wc[bk.cf] || { s: 0, n: 0 }; c.s += bk.win; c.n += 1; }
+  });
+  const bookings = t.books.size;
+  return {
+    gross: t.gross, bookings, passengers: t.guests, tripDays: days,
+    perPassenger: t.guests ? t.gross / t.guests : null,
+    perBooking: bookings ? t.gross / bookings : null,
+    perTripDay: days ? t.gross / days : null,
+    avgWindow: wN ? wSum / wN : null,
+    winByPG: Object.keys(wp).map(k => ({ name: k, avgDays: wp[k].s / wp[k].n, bookings: wp[k].n })).sort((x, y) => y.bookings - x.bookings),
+    winByCF: Object.keys(wc).map(k => ({ name: k, avgDays: wc[k].s / wc[k].n, bookings: wc[k].n })).sort((x, y) => y.bookings - x.bookings)
+  };
+}
+function tradeMix(map, total, top){
+  const rows = Object.keys(map).map(k => ({ name: k, gross: map[k].gross, share: total > 0 ? map[k].gross / total : null, passengers: map[k].guests })).sort((a, b) => b.gross - a.gross);
+  return top && rows.length > top ? rows.slice(0, top) : rows;
+}
+function tradeBuild(accountId, u){
+  const R = metaReportRange(u);
+  const to = R.to, from = R.from;
+  const list = consortiaList(accountId);
+  const rows = tradeLoadRows(accountId, from, to);
+  const A = tradeAgg(rows, list);
+  const overall = tradeBookFigs(A.all);
+  // Annual base: the calendar year the window ends in, same counting rules.
+  const yr = to.slice(0, 4);
+  const yRows = (from.slice(0, 4) === yr && from.slice(5) === '01-01' && to.slice(5) >= '12-31') ? rows : tradeLoadRows(accountId, yr + '-01-01', yr + '-12-31');
+  const yAll = tradeAgg(yRows, list), yByName = yAll.by, yTotal = yAll.all.gross;
+  // Comparison window (same rules)
+  let prevBy = null, prevAll = null;
+  const cf = pdDay(u.searchParams.get('cmpFrom')), ct = pdDay(u.searchParams.get('cmpTo'));
+  if (cf && ct && u.searchParams.get('cmp') !== 'none'){ const pr = tradeAgg(tradeLoadRows(accountId, cf, ct), list); prevBy = pr.by; prevAll = pr.all.gross; }
+  const figs = {};
+  const members = Object.keys(A.by).map(k => {
+    const t = A.by[k]; const f = figs[k] = tradeBookFigs(t);
+    return Object.assign({ code: t.code, name: t.name, kind: t.name === TRADE_DIRECT ? 'direct' : t.name === TRADE_OTHER ? 'other' : 'consortia',
+      share: overall.gross > 0 ? f.gross / overall.gross : null,
+      annualGross: yByName[k] ? yByName[k].gross : 0, annualShare: yTotal > 0 && yByName[k] ? yByName[k].gross / yTotal : (yTotal > 0 ? 0 : null),
+      idxPassenger: f.perPassenger != null && overall.perPassenger ? f.perPassenger / overall.perPassenger : null,
+      idxTripDay: f.perTripDay != null && overall.perTripDay ? f.perTripDay / overall.perTripDay : null,
+      idxBooking: f.perBooking != null && overall.perBooking ? f.perBooking / overall.perBooking : null,
+      prevGross: prevBy && prevBy[k] ? prevBy[k].gross : (prevBy ? 0 : null),
+      small: f.bookings < 10 }, f);
+  }).sort((a, b) => b.gross - a.gross);
+  const trade = members.filter(m => m.kind !== 'direct');
+  const tradeGross = trade.reduce((s, m) => s + m.gross, 0);
+  const out = { basis: { statuses: TRADE_REV_STATUSES, revenue: 'gross', dateBasis: 'booking date', from, to, annualYear: yr, annualGross: yTotal, note: 'Counted: booking statuses R and V. Revenue is per guest and rolls up to the booking. Bookings are distinct booking codes; passengers are guest rows.' },
+    overall: Object.assign({}, overall, { winByPG: undefined, winByCF: undefined }), prevGross: prevAll,
+    tradeGross, tradeShare: overall.gross > 0 ? tradeGross / overall.gross : null,
+    members, consortiaOnList: list.length };
+  // Profile for one consortia
+  const pick = String(u.searchParams.get('consortia') || '').trim();
+  if (pick){
+    const m = members.find(x => x.name === pick || x.code === pick);
+    if (m){ const t = A.by[m.name], f = figs[m.name];
+      const geo = tradeMix(t.geo, t.gross, 12), allGeo = tradeMix(A.all.geo, A.all.gross);
+      const geoIdx = {}; allGeo.forEach(g => { geoIdx[g.name] = g.share; });
+      geo.forEach(g => { g.accountShare = geoIdx[g.name] != null ? geoIdx[g.name] : null; g.index = g.accountShare ? g.share / g.accountShare : null; });
+      const bandsOf = x => TRADE_AGE_BANDS.map(b => { const o = x.bands[b[0]] || { guests: 0, gross: 0 }; return { band: b[0], guestShare: x.ageGuests ? o.guests / x.ageGuests : null, grossShare: x.ageGross ? o.gross / x.ageGross : null }; });
+      const bands = bandsOf(t), bandsAll = bandsOf(A.all);
+      bands.forEach((b, i) => { b.accountGuestShare = bandsAll[i].guestShare; });
+      const pgMix = tradeMix(t.pg, t.gross), cfMix = tradeMix(t.cf, t.gross), pgAll = tradeMix(A.all.pg, A.all.gross), cfAll = tradeMix(A.all.cf, A.all.gross);
+      const sh = (arr, n) => { const x = arr.find(y => y.name === n); return x ? x.share : null; };
+      pgMix.forEach(x => { x.accountShare = sh(pgAll, x.name); }); cfMix.forEach(x => { x.accountShare = sh(cfAll, x.name); });
+      const winAll = tradeBookFigs(A.all);
+      const wOf = (arr, n) => { const x = arr.find(y => y.name === n); return x ? x.avgDays : null; };
+      f.winByPG.forEach(x => { x.accountDays = wOf(winAll.winByPG, x.name); }); f.winByCF.forEach(x => { x.accountDays = wOf(winAll.winByCF, x.name); });
+      const notes = [];
+      geo.filter(g => g.index != null && g.index >= 2 && g.share >= 0.03 && g.name !== 'Unknown').slice(0, 3).forEach(g => notes.push({ tone: 'up', text: m.name + ' is concentrated in ' + g.name + ': ' + (g.share * 100).toFixed(1) + '% of its revenue against ' + (g.accountShare * 100).toFixed(1) + '% for the account.' }));
+      const absent = allGeo.filter(g => g.share >= 0.03 && g.name !== 'Unknown' && !(t.geo[g.name] && t.gross > 0 && t.geo[g.name].gross / t.gross >= 0.01)).slice(0, 2);
+      absent.forEach(g => notes.push({ tone: 'note', text: m.name + ' has almost no revenue in ' + g.name + ', which is ' + (g.share * 100).toFixed(1) + '% of the account.' }));
+      const ageGap = bands.filter(b => b.guestShare != null && b.accountGuestShare != null && b.guestShare - b.accountGuestShare >= 0.08 && b.guestShare >= 0.15);
+      ageGap.forEach(b => notes.push({ tone: 'note', text: 'Guests aged ' + b.band + ' are ' + (b.guestShare * 100).toFixed(0) + '% of ' + m.name + ' against ' + (b.accountGuestShare * 100).toFixed(0) + '% for the account.' }));
+      pgMix.filter(x => x.accountShare != null && x.share >= 0.1 && x.share - x.accountShare >= 0.1).slice(0, 2).forEach(x => notes.push({ tone: 'up', text: x.name + ' is ' + (x.share * 100).toFixed(0) + '% of ' + m.name + ' revenue against ' + (x.accountShare * 100).toFixed(0) + '% for the account.' }));
+      if (f.avgWindow != null && winAll.avgWindow != null && Math.abs(f.avgWindow - winAll.avgWindow) >= 20) notes.push({ tone: 'note', text: m.name + ' books ' + Math.round(f.avgWindow) + ' days ahead on average, ' + (f.avgWindow > winAll.avgWindow ? 'longer' : 'shorter') + ' than the account average of ' + Math.round(winAll.avgWindow) + ' days.' });
+      if (!notes.length) notes.push({ tone: 'note', text: 'No market, age, product or booking-window difference stands out for ' + m.name + ' in this window.' });
+      if (m.small) notes.unshift({ tone: 'flag', text: 'Small sample: ' + m.name + ' has ' + m.bookings + ' bookings in this window, so read the mix with care.' });
+      out.profile = { name: m.name, code: m.code, figs: { gross: f.gross, bookings: f.bookings, passengers: f.passengers, perPassenger: f.perPassenger, perTripDay: f.perTripDay, perBooking: f.perBooking, avgWindow: f.avgWindow, accountAvgWindow: winAll.avgWindow, avgAge: null },
+        geo, bands, productGroups: pgMix, creativeFocus: cfMix, winByPG: f.winByPG, winByCF: f.winByCF, commentary: notes };
+    }
+  }
+  // Commentary for the executive page and scorecard
+  const c = [];
+  const pc = v => (v * 100).toFixed(1) + '%', money = v => '$' + Math.round(v).toLocaleString('en-US');
+  if (!members.length) c.push({ tone: 'note', text: 'No counted bookings (statuses R and V) in this window.' });
+  else {
+    c.push({ tone: 'headline', text: 'Consortia and other trade partners delivered ' + money(tradeGross) + ' of ' + money(overall.gross) + ' gross revenue (' + (overall.gross > 0 ? pc(tradeGross / overall.gross) : '0%') + ') in this window.' });
+    const top = trade.filter(m => m.kind === 'consortia')[0];
+    if (top) c.push({ tone: 'note', text: top.name + ' is the largest consortia at ' + money(top.gross) + ', ' + pc(top.share) + ' of window revenue' + (top.annualShare != null ? ' and ' + pc(top.annualShare) + ' of ' + yr + ' gross' : '') + '.' });
+    const hi = trade.filter(m => !m.small && m.kind === 'consortia' && m.idxPassenger != null).sort((a, b) => b.idxPassenger - a.idxPassenger)[0];
+    const lo = trade.filter(m => !m.small && m.kind === 'consortia' && m.idxPassenger != null).sort((a, b) => a.idxPassenger - b.idxPassenger)[0];
+    if (hi && lo && hi !== lo){ c.push({ tone: 'up', text: 'Highest revenue per passenger: ' + hi.name + ' at ' + money(hi.perPassenger) + ', ' + Math.round((hi.idxPassenger - 1) * 100) + '% ' + (hi.idxPassenger >= 1 ? 'above' : 'below') + ' the account average of ' + money(overall.perPassenger) + '.' });
+      c.push({ tone: 'down', text: 'Lowest: ' + lo.name + ' at ' + money(lo.perPassenger) + ', ' + Math.round(Math.abs(lo.idxPassenger - 1) * 100) + '% ' + (lo.idxPassenger >= 1 ? 'above' : 'below') + ' the account average.' }); }
+    const direct = members.find(m => m.kind === 'direct');
+    if (direct) c.push({ tone: 'note', text: 'Direct and no-consortia bookings are shown as their own line (' + money(direct.gross) + ', ' + pc(direct.share) + ') so the comparison to the account stays fair.' });
+    const oth = members.find(m => m.kind === 'other');
+    if (oth) c.push({ tone: 'flag', text: oth.bookings + (oth.bookings === 1 ? ' booking carries' : ' bookings carry') + ' a consortia value that is not on the Consortia codes list (' + money(oth.gross) + '). Add the codes in Train the Brain, Consortia codes.' });
+  }
+  out.commentary = c;
+  return out;
+}
+
 function metaReportRange(u){
   const to = pdDay(u.searchParams.get('to')) || pdAddDays(pdToday(), -1); const from = pdDay(u.searchParams.get('from')) || pdAddDays(to, -29);
   return { from, to, nDays: pdDaysBetween(from, to) + 1 };
@@ -47283,6 +47452,12 @@ Submit your response via the campaign_intake_turn tool.`;
       brainWrite(accountId, { dashboard: 'Meta', action: action === 'approve' ? 'Approved a Meta change' : action === 'dismiss' ? 'Dismissed a Meta change' : action === 'applied' ? 'Made a Meta change' : action === 'result' ? 'Recorded a Meta result (' + (META_VERDICT_TEXT[verdict] || '') + ')' : 'Reopened a Meta change', subject: item.title, refId: 'meta:' + key, scopeType: 'meta_action', reason: note, actor: actor.id || who });
       return sendJson(res, 200, { ok: true, status, testId, plan: metaOptimizePlan(accountId) });
     }
+    if (parts.length === 4 && parts[0] === 'api' && parts[1] === 'accounts' && parts[3] === 'trade-revenue' && req.method === 'GET'){
+      const accountId = decodeURIComponent(parts[2]);
+      if (!requireAccount(req, res, accountId)) return;
+      try { return sendJson(res, 200, tradeBuild(accountId, new URL(req.url, 'http://x'))); }
+      catch (e){ console.warn('[trade-revenue] failed:', e.message); return sendJson(res, 500, { error: 'could not read the trade revenue data' }); }
+    }
     if (parts.length === 4 && parts[0] === 'api' && parts[1] === 'accounts' && parts[3] === 'meta-geo' && req.method === 'GET'){
       const accountId = decodeURIComponent(parts[2]);
       if (!requireAccount(req, res, accountId)) return;
@@ -49372,13 +49547,13 @@ Submit your response via the campaign_intake_turn tool.`;
       const getRow = id => db.prepare('SELECT * FROM account_trade_holding WHERE id = ? AND account_id = ?').get(id, accountId);
       // GET list + summary
       if (req.method === 'GET' && parts.length === 4){
-        const rows = db.prepare('SELECT * FROM account_trade_holding WHERE account_id = ? ORDER BY start_date ASC, partner_name ASC, campaign_name ASC').all(accountId).map(tradeRowOut);
+        const cons = consortiaList(accountId);
+        const rows = db.prepare('SELECT * FROM account_trade_holding WHERE account_id = ? ORDER BY start_date ASC, partner_name ASC, campaign_name ASC').all(accountId).map(r => tradeRowOut(r, cons));
         const sum = { pending: { n: 0, spend: 0 }, approved: { n: 0, spend: 0 }, cancelled: { n: 0, spend: 0 }, ready: 0 };
         rows.forEach(r => { const k = sum[r.status] ? r.status : 'pending'; sum[k].n++; sum[k].spend += Number(r.spend) || 0; if (r.status === 'pending' && !r.missing.length) sum.ready++; });
-        const cons = consortiaList(accountId);
         const chRows = db.prepare('SELECT name FROM account_trade_channels WHERE account_id = ? ORDER BY name').all(accountId).map(r => String(r.name));
         rows.forEach(r => { if (r.channel && chRows.indexOf(r.channel) < 0) chRows.push(r.channel); });
-        return sendJson(res, 200, { accountId, rows, summary: sum, partners: cons, channels: chRows.sort(), required: TRADE_REQUIRED.map(x => x[1]) });
+        return sendJson(res, 200, { accountId, rows, summary: sum, partners: cons, countries: TRADE_COUNTRIES.map(c => ({ code: c[0], name: c[1] })), channels: chRows.sort(), required: TRADE_REQUIRED.map(x => x[1]) });
       }
       // POST channels { name } adds a trade channel to the managed list
       if (req.method === 'POST' && parts.length === 5 && parts[4] === 'channels'){
@@ -49400,9 +49575,9 @@ Submit your response via the campaign_intake_turn tool.`;
         const find = db.prepare('SELECT * FROM account_trade_holding WHERE account_id = ? AND LOWER(COALESCE(partner_code, \'\')) = ? AND LOWER(COALESCE(campaign_name, \'\')) = ? AND COALESCE(start_date, \'\') = ? AND LOWER(COALESCE(channel, \'\')) = ? AND status <> \'cancelled\'');
         for (const x of list){
           let code = clean(x.partnerCode).toUpperCase(); let pname = clean(x.partnerName);
-          if (code && !pname) pname = nameOf(code);
+          if (code && nameOf(code)) pname = nameOf(code);
           if (!code && pname) code = codeOf(pname);
-          const rec = { budget_category: clean(x.budgetCategory) || 'TRADE', partner_code: code, partner_name: pname || nameOf(code), campaign_name: clean(x.campaignName), channel: clean(x.channel), creative_due: dateOnly(x.creativeDue), start_date: dateOnly(x.startDate), end_date: dateOnly(x.endDate), partner_status: clean(x.partnerStatus), country: clean(x.country), creative_focus: clean(x.creativeFocus), product_group: clean(x.productGroup), spend: numOrNull(x.spend), distribution: clean(x.distribution), distribution_detail: clean(x.distributionDetail), distribution_source: clean(x.distributionSource), notes: clean(x.notes) };
+          const rec = { budget_category: 'TRADE', partner_code: code, partner_name: pname || nameOf(code), campaign_name: clean(x.campaignName), channel: clean(x.channel), creative_due: dateOnly(x.creativeDue), start_date: dateOnly(x.startDate), end_date: dateOnly(x.endDate), partner_status: clean(x.partnerStatus), country: tradeCountryNorm(clean(x.country)), creative_focus: clean(x.creativeFocus), product_group: clean(x.productGroup), spend: numOrNull(x.spend), distribution: (tradeDistributionNum(clean(x.distribution)) != null ? String(tradeDistributionNum(clean(x.distribution))) : clean(x.distribution)), distribution_detail: clean(x.distributionDetail), distribution_source: clean(x.distributionSource), notes: clean(x.notes) };
           if (!rec.campaign_name){ skipped++; continue; }
           if (rec.channel){ try { db.prepare('INSERT INTO account_trade_channels (account_id, name, created_at) VALUES (?, ?, ?) ON CONFLICT(account_id, name) DO NOTHING').run(accountId, rec.channel, nowIso); } catch (e){} }
           if (rec.partner_code && !nameOf(rec.partner_code)) unmatched.add(rec.partner_code);
@@ -49426,13 +49601,16 @@ Submit your response via the campaign_intake_turn tool.`;
         if (!row) return sendJson(res, 404, { error: 'row not found' });
         if (row.status !== 'pending') return sendJson(res, 409, { error: 'Only a Pending row can be edited. An Approved row is now a campaign: change it there.' });
         const body = await readBody(req);
-        const map = { budgetCategory: 'budget_category', partnerCode: 'partner_code', partnerName: 'partner_name', campaignName: 'campaign_name', channel: 'channel', creativeDue: 'creative_due', startDate: 'start_date', endDate: 'end_date', partnerStatus: 'partner_status', country: 'country', creativeFocus: 'creative_focus', productGroup: 'product_group', spend: 'spend', distribution: 'distribution', distributionDetail: 'distribution_detail', distributionSource: 'distribution_source', notes: 'notes' };
+        const map = { partnerCode: 'partner_code', campaignName: 'campaign_name', channel: 'channel', creativeDue: 'creative_due', startDate: 'start_date', endDate: 'end_date', partnerStatus: 'partner_status', country: 'country', creativeFocus: 'creative_focus', productGroup: 'product_group', spend: 'spend', distribution: 'distribution', distributionDetail: 'distribution_detail', distributionSource: 'distribution_source', notes: 'notes' };
         const sets = [], vals = [];
-        Object.keys(map).forEach(k => { if (body[k] === undefined) return; let v = body[k]; if (k === 'spend') v = numOrNull(v); else if (/Date|Due/.test(k)) v = dateOnly(v); else if (k === 'partnerCode') v = clean(v).toUpperCase(); else v = clean(v).slice(0, 500); sets.push(map[k] + ' = ?'); vals.push(v); });
+        const consP = consortiaList(accountId);
+        let codeErr = '';
+        Object.keys(map).forEach(k => { if (body[k] === undefined) return; let v = body[k]; if (k === 'spend') v = numOrNull(v); else if (/Date|Due/.test(k)) v = dateOnly(v); else if (k === 'partnerCode'){ v = clean(v).toUpperCase(); const hit = v ? consP.find(c => c.code.toUpperCase() === v) : null; if (v && !hit){ codeErr = 'That code is not on the Consortia codes list. Add it under Consortia codes in Train the Brain first.'; return; } sets.push('partner_name = ?'); vals.push(hit ? hit.name : ''); v = hit ? hit.code : ''; } else if (k === 'country'){ v = tradeCountryNorm(clean(v)); const bad = tradeCountryBad(v); if (bad.length){ codeErr = bad.join(', ') + ' is not a supported country or region.'; return; } } else if (k === 'distribution'){ const t = clean(v); v = tradeDistributionNum(t) != null ? String(tradeDistributionNum(t)) : t.slice(0, 500); } else v = clean(v).slice(0, 500); sets.push(map[k] + ' = ?'); vals.push(v); });
+        if (codeErr) return sendJson(res, 400, { error: codeErr });
         if (!sets.length) return sendJson(res, 400, { error: 'nothing to change' });
         sets.push('updated_at = ?'); vals.push(nowIso, row.id);
         db.prepare('UPDATE account_trade_holding SET ' + sets.join(', ') + ' WHERE id = ?').run(...vals);
-        return sendJson(res, 200, { row: tradeRowOut(getRow(row.id)) });
+        return sendJson(res, 200, { row: tradeRowOut(getRow(row.id), consP) });
       }
       // DELETE a pending row
       if (req.method === 'DELETE' && parts.length === 5){
@@ -49449,44 +49627,56 @@ Submit your response via the campaign_intake_turn tool.`;
         if (row.status === 'approved') return sendJson(res, 409, { error: 'An Approved row is a campaign now. Cancel the campaign instead.' });
         if (parts[5] === 'cancel') db.prepare("UPDATE account_trade_holding SET status = 'cancelled', cancelled_at = ?, updated_at = ? WHERE id = ?").run(nowIso, nowIso, row.id);
         else db.prepare("UPDATE account_trade_holding SET status = 'pending', cancelled_at = NULL, updated_at = ? WHERE id = ?").run(nowIso, row.id);
-        return sendJson(res, 200, { row: tradeRowOut(getRow(row.id)) });
+        return sendJson(res, 200, { row: tradeRowOut(getRow(row.id), consortiaList(accountId)) });
       }
-      // POST approve: the only step that creates a campaign and its budget line
+      // POST validate: fresh server-side check before the campaign screen opens
+      if (req.method === 'POST' && parts.length === 6 && parts[5] === 'validate'){
+        const row = getRow(decodeURIComponent(parts[4]));
+        if (!row) return sendJson(res, 404, { error: 'row not found' });
+        if (row.status === 'approved') return sendJson(res, 409, { error: 'Already approved.', campaignId: row.campaign_id });
+        if (row.status !== 'pending') return sendJson(res, 409, { error: 'Reopen this row before approving it.' });
+        const miss = tradeMissing(row, consortiaList(accountId));
+        if (row.start_date && row.end_date && row.end_date < row.start_date) miss.push('End date (before the start date)');
+        const out = tradeRowOut(row, consortiaList(accountId));
+        return sendJson(res, 200, { ok: miss.length === 0, missing: miss, row: out, distributionNumber: tradeDistributionNum(row.distribution) });
+      }
+      // POST approve: links the pending row to the campaign the person just created on the campaign screen
+      // and writes the partner placement (with Distribution as impressions / reach) into the media plan
       if (req.method === 'POST' && parts.length === 6 && parts[5] === 'approve'){
         const row = getRow(decodeURIComponent(parts[4]));
         if (!row) return sendJson(res, 404, { error: 'row not found' });
         if (row.status === 'approved') return sendJson(res, 409, { error: 'Already approved.', campaignId: row.campaign_id });
         if (row.status !== 'pending') return sendJson(res, 409, { error: 'Reopen this row before approving it.' });
-        const miss = tradeMissing(row);
+        const body = await readBody(req);
+        const campaignId = clean(body.campaignId);
+        if (!campaignId) return sendJson(res, 400, { error: 'Approve opens the campaign screen. Review it and select Create Campaign.', needsCampaignScreen: true });
+        const miss = tradeMissing(row, consortiaList(accountId));
         if (miss.length) return sendJson(res, 400, { error: 'Still missing: ' + miss.join(', ') + '.', missing: miss });
         if (row.end_date < row.start_date) return sendJson(res, 400, { error: 'The end date is before the start date.', missing: ['End date'] });
-        const body = await readBody(req);
-        const account = db.prepare('SELECT accountId, partnerCode FROM accounts WHERE accountId = ?').get(accountId);
-        if (!account) return sendJson(res, 404, { error: 'account not found' });
-        const campaignId = generateId('CMP');
-        const productCode = threeLetterCode(row.product_group);
-        const campaignCode = generateCampaignCode(accountId, account.partnerCode, productCode, row.start_date);
+        const camp = db.prepare('SELECT id, campaignCode, budget FROM campaigns WHERE id = ? AND accountId = ?').get(campaignId, accountId);
+        if (!camp) return sendJson(res, 404, { error: 'That campaign was not found on this account.' });
+        if (db.prepare("SELECT 1 AS x FROM account_trade_holding WHERE campaign_id = ? AND account_id = ? AND id <> ?").get(campaignId, accountId, row.id)) return sendJson(res, 409, { error: 'That campaign is already linked to another trade row.' });
         const spend = Number(row.spend);
         const who = clean(body.approvedBy).slice(0, 120);
-        const kpi = 'Brand Recognition';
+        const imps = tradeDistributionNum(row.distribution);
         try { if (!customAudiences(accountId).some(a => a.name.toLowerCase() === 'trade clients')){ db.prepare('INSERT INTO account_audiences (account_id, name, stage, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(account_id, name) DO NOTHING').run(accountId, 'Trade Clients', 'Consideration', nowIso); audCache.delete(accountId); } } catch (e){}
+        let lineId = null;
         try {
-          db.prepare(`INSERT INTO campaigns (id, accountId, objective, segment, stage, keyMessage, createdAt, name, budget, startDate, endDate, isAdHoc, channels, fundingSource, primaryKpi, productGroups, creativeFocusGroups, productCode, campaignCode, campaignType, audienceTargets, businessInitiative, status)
-            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
-            campaignId, accountId, 'Trade', '', 'Consideration', '', nowIso, row.campaign_name, spend, row.start_date, row.end_date, 0, row.channel || '', 'unplanned', kpi, row.product_group, row.creative_focus, productCode || null, campaignCode, 'trade', 'Trade Clients', 'brand_recognition',
-            deriveCampaignStatusFromDates({ startDate: row.start_date, endDate: row.end_date }));
-          const det = { source: 'trade_holding', tradeHoldingId: row.id, partnerCode: row.partner_code || '', partnerStatus: row.partner_status || '', country: row.country || '', distributionSource: row.distribution_source || '', creativeDue: row.creative_due || '', stageSource: 'rule', distribution: row.distribution || '', distributionDetail: row.distribution_detail || '', notes: row.notes || '' };
-          const ins = buildChannelPlanningInsert({ campaignId, channel: row.channel || 'Field / ABM', partner: row.partner_name || row.partner_code || '', audience: 'Trade Clients', productGroup: row.product_group, creativeMarket: row.creative_focus, budget: spend, hitDate: row.start_date, dropDate: row.creative_due || row.start_date, endDate: row.end_date, stage: 'Consideration', status: 'approved', actorRole: 'client', actorName: who, detailsJson: det });
+          // The campaign was made on the campaign screen. Trade rules are enforced here so they hold even if a field was changed there.
+          db.prepare("UPDATE campaigns SET campaignType = 'trade', stage = 'Consideration', businessInitiative = CASE WHEN COALESCE(businessInitiative, '') = '' THEN 'brand_recognition' ELSE businessInitiative END, audienceTargets = CASE WHEN COALESCE(audienceTargets, '') = '' THEN 'Trade Clients' ELSE audienceTargets END WHERE id = ?").run(campaignId);
+          const det = { source: 'trade_holding', tradeHoldingId: row.id, partnerCode: row.partner_code || '', partnerStatus: row.partner_status || '', country: row.country || '', distributionSource: row.distribution_source || '', creativeDue: row.creative_due || '', stageSource: 'rule', distribution: row.distribution || '', distributionDetail: row.distribution_detail || '', notes: row.notes || '', budgetCategory: 'TRADE' };
+          const ins = buildChannelPlanningInsert({ campaignId, channel: row.channel || 'Field / ABM', partner: row.partner_name || row.partner_code || '', audience: 'Trade Clients', productGroup: row.product_group, creativeMarket: row.creative_focus, budget: spend, impressions: imps, hitDate: row.start_date, dropDate: row.creative_due || row.start_date, endDate: row.end_date, stage: 'Consideration', status: 'approved', actorRole: 'client', actorName: who, detailsJson: det });
           db.prepare(ins.sql).run(...ins.params);
+          lineId = ins.entryId;
           // Trade is always Consideration, whatever the audience rules would pick.
-          db.prepare('UPDATE channel_planning_details SET stage = ?, detailsJson = ? WHERE id = ?').run('Consideration', JSON.stringify(Object.assign({}, det, { stageSource: 'manual', stageRuleWas: 'trade' })), ins.entryId);
+          db.prepare('UPDATE channel_planning_details SET stage = ?, detailsJson = ? WHERE id = ?').run('Consideration', JSON.stringify(Object.assign({}, det, { stageSource: 'manual', stageRuleWas: 'trade' })), lineId);
           db.prepare("UPDATE account_trade_holding SET status = 'approved', campaign_id = ?, approved_at = ?, approved_by = ?, updated_at = ? WHERE id = ?").run(campaignId, nowIso, who, nowIso, row.id);
         } catch (e) {
-          try { db.prepare('DELETE FROM channel_planning_details WHERE campaignId = ?').run(campaignId); db.prepare('DELETE FROM campaigns WHERE id = ?').run(campaignId); } catch (e2){}
-          return sendJson(res, 500, { error: 'The campaign could not be created: ' + (e && e.message ? e.message : e) });
+          try { if (lineId) db.prepare('DELETE FROM channel_planning_details WHERE id = ?').run(lineId); } catch (e2){}
+          return sendJson(res, 500, { error: 'The trade row could not be linked to the campaign: ' + (e && e.message ? e.message : e) });
         }
         try { sotCache.clear(); } catch (e){}
-        return sendJson(res, 200, { row: tradeRowOut(getRow(row.id)), campaignId, campaignCode });
+        return sendJson(res, 200, { row: tradeRowOut(getRow(row.id), consortiaList(accountId)), campaignId, campaignCode: camp.campaignCode || '', impressions: imps });
       }
     }
     if (req.method === 'POST' && parts.length === 4 && parts[0] === 'api' && parts[1] === 'accounts' && parts[3] === 'campaigns'){
