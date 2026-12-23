@@ -1,6 +1,7 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
+<script async src="/vl-analytics.js"></script>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Enterprise Inquiry — Verilume</title>
@@ -18,15 +19,15 @@
 <meta name="twitter:image" content="https://www.verilume.ai/og-assessment.png">
 <meta name="robots" content="index, follow">
 <link rel="preconnect" href="https://fonts.googleapis.com">
-<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,600&family=DM+Mono:wght@400;500&family=Instrument+Sans:wght@400;500;600&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Poppins:wght@400;500;600;700&display=swap" rel="stylesheet">
 <style>
 :root{
-  --night:#07090D; --dusk:#18212C; --navy:#14213D;
-  --day:#FBFAF6; --day-2:#F2F0E9; --lamp:#F4B63F; --gold:#E8C27A;
-  --ink:#10141B; --line:#D9D4C6; --muted:#625E52; --cx:#0B6F62; --err:#B4472B;
-  --vl-display:'Bricolage Grotesque','Avenir Next','Segoe UI',system-ui,sans-serif;
-  --vl-body:'Instrument Sans','Avenir Next','Segoe UI',system-ui,sans-serif;
-  --vl-mono:'DM Mono',ui-monospace,SFMono-Regular,Menlo,monospace;
+  --night:#101A32; --dusk:#1B2A4A; --navy:#14213D;
+  --day:#FFFFFF; --day-2:#F6F4EE; --lamp:#C9932E; --gold:#E8C27A;
+  --ink:#14213D; --line:#E4E0D3; --muted:#595647; --cx:#1F685C; --err:#B8512F;
+  --vl-display:'Poppins','Avenir Next','Segoe UI',system-ui,sans-serif;
+  --vl-body:'Poppins','Avenir Next','Segoe UI',system-ui,sans-serif;
+  --vl-mono:'Poppins','Avenir Next','Segoe UI',system-ui,sans-serif;
 }
 *{box-sizing:border-box}
 [hidden]{display:none!important}
@@ -44,7 +45,7 @@ h1,h2,h3{font-family:var(--vl-display);letter-spacing:-0.02em;font-weight:600;ma
 .inc li::before{content:"";position:absolute;left:0;top:.55em;width:12px;height:2px;background:var(--cx)}
 .fine{font-size:.875rem;color:var(--muted)}
 .fine a{color:var(--cx);font-weight:600}
-form.card{background:#fff;border:1px solid var(--line);border-radius:18px;padding:32px;box-shadow:0 6px 20px rgba(16,20,27,.08)}
+form.card{background:#fff;border:1px solid var(--line);border-radius:18px;padding:32px;box-shadow:0 6px 20px rgba(20,33,61,.08)}
 .row{display:grid;grid-template-columns:1fr 1fr;gap:16px}
 .field{display:flex;flex-direction:column;gap:6px;margin-bottom:18px}
 label,.lab{font-size:.8125rem;font-weight:600}

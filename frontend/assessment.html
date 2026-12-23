@@ -162,9 +162,9 @@
     /* Aligned 2026-07-22 (round 4) to the same white-paper design system
        index.html/onboarding.html/account.html already use — see the
        build-status log for the full explanation. */
-    --ink:#1D1D1F; --paper:#FFFFFF; --paper-dim:#F5F5F7;
-    --media:#2563EB; --cx:#0891B2; --advocacy:#4F46E5;
-    --line:#D2D2D7; --white:#FFFFFF; --muted:#6E6E73; 
+    --ink:#14213D; --paper:#FFFFFF; --paper-dim:#F5F5F7;
+    --media:#2563EB; --cx:#1F685C; --advocacy:#14213D;
+    --line:#E4E0D3; --white:#FFFFFF; --muted:#595647; 
     --line-hairline:#E8E8ED; --line-strong:#B9B9BE;
     --radius-sm:12px; --radius-md:18px; --radius-lg:28px; --radius-pill:980px;
     --shadow-sm:0 1px 2px rgba(0,0,0,0.04); --shadow-md:0 4px 16px rgba(0,0,0,0.06); --shadow-lg:0 16px 48px rgba(0,0,0,0.12);
@@ -246,7 +246,7 @@
   header#siteHeader .logo{font-family:-apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;font-weight:500;font-size:22px;letter-spacing:0.01em;text-decoration:none;color:var(--ink);}
   header#siteHeader .logo b{color:var(--media);}
   .navlinks{display:flex;align-items:center;gap:20px;font-family:-apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;font-weight:500;font-size:13.5px;letter-spacing:0.01em;}
-  .navlinks a{text-decoration:none;color:var(--muted,#6E6E73);transition:color 0.2s ease;}
+  .navlinks a{text-decoration:none;color:var(--muted,#595647);transition:color 0.2s ease;}
   .navlinks a:hover{color:var(--ink);}
   .navlinks a.active{color:var(--ink);border-bottom:2px solid var(--media);padding-bottom:2px;}
   .nav-cta{background:var(--ink);color:#fff!important;padding:11px 20px;border-radius:var(--radius-pill);text-transform:uppercase;letter-spacing:0.06em;font-size:11px;font-weight:600;transition:transform var(--dur-fast) var(--ease), box-shadow var(--dur-fast) var(--ease);}
@@ -288,7 +288,7 @@
   p.lede{font-size:0.9688rem;line-height:1.65;color:#3A3428;max-width:620px;margin:0 0 32px;}
 
   .btn-primary{background:var(--ink);color:var(--white);font-family:'Inter';font-weight:600;font-size:0.9062rem;padding:14px 26px;border-radius:999px;text-decoration:none;display:inline-block;border:none;cursor:pointer;}
-  .btn-primary:hover{background:#1c2d54;}
+  .btn-primary:hover{background:#14213D;}
   .btn-primary:disabled{opacity:0.4;cursor:not-allowed;}
   .btn-ghost{background:none;border:1px solid var(--line);color:var(--ink);font-family:'Inter';font-weight:600;font-size:0.9062rem;padding:13px 24px;border-radius:999px;cursor:pointer;}
   .btn-ghost:hover{border-color:var(--ink);}
@@ -404,9 +404,9 @@
   .step[data-step="loop"]{width:1240px;max-width:92vw;position:relative;left:50%;transform:translateX(-50%);}
   .loop-wide .lede{max-width:62em;}
   .lp-head,.lp-row{display:grid;grid-template-columns:minmax(190px,1.1fr) minmax(0,1.5fr) minmax(0,1.5fr) 175px;gap:18px;align-items:center;}
-  .lp-head{padding:0 18px 8px;font-family:'Instrument Sans',-apple-system,BlinkMacSystemFont,'Inter','Segoe UI',Roboto,sans-serif;font-size:0.75rem;letter-spacing:.08em;text-transform:uppercase;color:var(--muted);}
+  .lp-head{padding:0 18px 8px;font-family:'Poppins',-apple-system,BlinkMacSystemFont,'Inter','Segoe UI',Roboto,sans-serif;font-size:0.75rem;letter-spacing:.08em;text-transform:uppercase;color:var(--muted);}
   .lp-head b{display:block;font-size:0.9375rem;letter-spacing:0;text-transform:none;color:var(--ink);font-weight:600;margin-bottom:2px;}
-  .lp-head .lp-media b{color:#9A5F00;} .lp-head .lp-cx b{color:#0B6F62;}
+  .lp-head .lp-media b{color:#9A5F00;} .lp-head .lp-cx b{color:#1F685C;}
   .lp-row{background:var(--white);border:1px solid var(--line);border-radius:14px;padding:16px 18px;margin-bottom:10px;}
   .lp-row .stage-name{font-size:1.0625rem;font-weight:600;}
   .lp-row .stage-sub{font-size:0.7188rem;color:var(--muted);text-transform:uppercase;letter-spacing:0.05em;margin-top:2px;}
@@ -415,11 +415,11 @@
   .lp-cell .lv-name.muted{color:var(--muted);}
   .lp-gap{text-align:right;font-size:0.8125rem;color:var(--muted);}
   .lp-gap .gap-chip{display:inline-block;padding:4px 10px;border-radius:999px;font-weight:600;font-size:0.75rem;background:#EFE8D3;color:#6B6350;}
-  .lp-gap .gap-chip.aligned{background:#DDF0EA;color:#0B6F62;}
+  .lp-gap .gap-chip.aligned{background:#DDF0EA;color:#1F685C;}
   .lp-gap .gap-chip.media-ahead{background:#FFE9B5;color:#7A5200;}
   .lp-gap .gap-chip.cx-ahead{background:#E3E9F6;color:#2C3E5C;}
   .lp-mobile-tag{display:none;font-size:0.6875rem;text-transform:uppercase;letter-spacing:.08em;color:var(--muted);margin-bottom:6px;}
-  .loop-live{display:flex;flex-wrap:wrap;gap:12px;margin:16px 0 8px;padding:16px 18px;border-radius:14px;background:linear-gradient(120deg,#0B1017 0%,#1A1710 60%,#3A2D12 100%);color:#EDEAE0;}
+  .loop-live{display:flex;flex-wrap:wrap;gap:12px;margin:16px 0 8px;padding:16px 18px;border-radius:14px;background:linear-gradient(120deg,#101A32 0%,#1A1710 60%,#3A2D12 100%);color:#F6F4EE;}
   .loop-live .ll-item{flex:1;min-width:150px;}
   .loop-live .ll-lbl{font-size:0.6875rem;letter-spacing:.08em;text-transform:uppercase;color:rgba(237,234,224,.62);}
   .loop-live .ll-val{font-size:1.5rem;font-weight:600;margin-top:2px;color:#FFD98A;}
@@ -436,9 +436,9 @@
   .align-row{display:grid;grid-template-columns:150px 1fr 170px;gap:14px;align-items:center;font-size:0.875rem;}
   .align-track{position:relative;height:22px;}
   .align-track::before{content:"";position:absolute;left:0;right:0;top:10px;height:2px;background:#EFE8D3;}
-  .align-bar{position:absolute;top:8px;height:6px;border-radius:3px;background:linear-gradient(90deg,#0B6F62,#F4B63F);opacity:.85;}
+  .align-bar{position:absolute;top:8px;height:6px;border-radius:3px;background:linear-gradient(90deg,#1F685C,#C9932E);opacity:.85;}
   .align-dot{position:absolute;top:3px;width:16px;height:16px;border-radius:50%;border:2px solid #fff;box-shadow:0 0 0 1px rgba(15,23,42,.35);transform:translateX(-50%);}
-  .align-dot.m{background:#F4B63F;} .align-dot.c{background:#0B6F62;}
+  .align-dot.m{background:#C9932E;} .align-dot.c{background:#1F685C;}
   .align-key{display:flex;gap:16px;font-size:0.75rem;color:var(--muted);margin-top:2px;}
   .align-key i{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:5px;vertical-align:-1px;}
   @media (max-width:700px){.align-row{grid-template-columns:90px 1fr;}.align-row .al-note{display:none;}}
@@ -804,8 +804,8 @@
   @media (max-width:900px){.score-pair{grid-template-columns:1fr 1fr;row-gap:16px;}.score-pair .score-pill{grid-template-rows:auto auto;grid-row:auto;}}
   @media (max-width:520px){.score-pair{grid-template-columns:1fr;}}
   .score-pill{background:var(--white);border:1px solid var(--line);border-radius:12px;padding:16px 20px;flex:1;}
-  .score-pill.total{background:#FFF8E1;border-color:#F4B63F;}
-  .quad-visual #quadMarker{width:22px;height:22px;background:#F4B63F;box-shadow:0 0 0 1px var(--ink),0 0 18px 6px rgba(244,182,63,.55);z-index:3;}
+  .score-pill.total{background:#FFF8E1;border-color:#C9932E;}
+  .quad-visual #quadMarker{width:22px;height:22px;background:#C9932E;box-shadow:0 0 0 1px var(--ink),0 0 18px 6px rgba(201,147,46,.55);z-index:3;}
   .score-pill .lbl{font-family:-apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;font-size:0.7188rem;text-transform:uppercase;letter-spacing:0.06em;color:#6B6350;}
   .score-pill .val{font-family:-apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;font-style:normal;font-size:1.75rem;margin-top:4px;}
   /* Round 133 — the Verilume Media CX Index headline stat, deliberately
@@ -853,7 +853,7 @@
   .enh-head{width:100%;display:flex;align-items:center;gap:14px;padding:16px 20px;background:var(--paper-dim);border:none;cursor:pointer;text-align:left;font-family:inherit;}
   .enh-title{font-family:-apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;font-weight:600;font-size:1.0625rem;flex:1;color:var(--ink);}
   .enh-status{font-family:-apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;font-size:0.6875rem;text-transform:uppercase;letter-spacing:0.05em;color:#8a8067;padding:3px 10px;border-radius:20px;background:#EFEAD8;white-space:nowrap;}
-  .enh-status.done{color:#0891B2;background:#CFFAFE;}
+  .enh-status.done{color:#1F685C;background:#CFFAFE;}
   .enh-chevron{font-family:-apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;color:#6B6350;transition:transform 0.2s ease;}
   .enh-item.open .enh-chevron{transform:rotate(90deg);}
   .enh-body{max-height:0;overflow:hidden;transition:max-height 0.3s ease;padding:0 20px;}
@@ -864,7 +864,7 @@
      placement round) — the report's main title, and the numbered-section
      heading convention (glance grid / quadrant / role-gap) used throughout
      the rest of the step below. */
-  .report-sub{font-family:'DM Mono',ui-monospace,monospace;font-size:11px;letter-spacing:.14em;text-transform:uppercase;color:#6b6759;margin:-8px 0 18px;}
+  .report-sub{font-family:'Poppins',ui-monospace,monospace;font-size:11px;letter-spacing:.14em;text-transform:uppercase;color:#595647;margin:-8px 0 18px;}
   .print-only{display:none;}
   .report-main-title{font-family:-apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;font-style:normal;font-weight:600;font-size:1.75rem;color:var(--ink);margin:0 0 18px;}
   .report-section-head{display:flex;align-items:baseline;gap:10px;margin:36px 0 4px;}
@@ -981,10 +981,10 @@
     body{ background:#fff; -webkit-print-color-adjust:exact; print-color-adjust:exact; }
     .report-sub{ display:none !important; }
     .print-only{ display:block !important; }
-    .print-head{ display:flex !important; align-items:center; justify-content:space-between; border-bottom:2px solid #F4B63F; padding:0 0 10px; margin:0 0 18px; }
-    .print-head b{ font-family:'Bricolage Grotesque',-apple-system,'Inter',sans-serif; font-size:20px; letter-spacing:-.01em; color:#0B1017; }
-    .print-head span{ font-family:'DM Mono',ui-monospace,monospace; font-size:10px; letter-spacing:.14em; text-transform:uppercase; color:#6b6759; }
-    .print-foot{ margin-top:28px; padding-top:10px; border-top:1px solid #D9D4C6; font-family:'DM Mono',ui-monospace,monospace; font-size:10px; letter-spacing:.08em; color:#6b6759; display:flex !important; justify-content:space-between; }
+    .print-head{ display:flex !important; align-items:center; justify-content:space-between; border-bottom:2px solid #C9932E; padding:0 0 10px; margin:0 0 18px; }
+    .print-head b{ font-family:'Poppins',-apple-system,'Inter',sans-serif; font-size:20px; letter-spacing:-.01em; color:#101A32; }
+    .print-head span{ font-family:'Poppins',ui-monospace,monospace; font-size:10px; letter-spacing:.14em; text-transform:uppercase; color:#595647; }
+    .print-foot{ margin-top:28px; padding-top:10px; border-top:1px solid #E4E0D3; font-family:'Poppins',ui-monospace,monospace; font-size:10px; letter-spacing:.08em; color:#595647; display:flex !important; justify-content:space-between; }
 
     /* 2026-09-01, per direct instruction ("we're breaking core content
        across pages") — window.print()'s default pagination splits mid-block
@@ -1059,7 +1059,7 @@
   .paid-interstitial{background:var(--paper-dim);border:1px solid var(--line);border-radius:14px;padding:28px 26px 26px;margin:0 0 32px;}
   .paid-interstitial .tag{font-family:-apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;font-size:0.7188rem;letter-spacing:0.08em;text-transform:uppercase;color:var(--advocacy);display:block;margin-bottom:10px;}
   .paid-headline{font-family:-apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;font-style:normal;font-weight:600;font-size:clamp(24px,3.4vw,32px);margin:0 0 6px;color:var(--ink);}
-  .paid-subhead{font-family:-apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;font-weight:500;font-size:1rem;color:#6E6E73;margin:0 0 22px;}
+  .paid-subhead{font-family:-apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;font-weight:500;font-size:1rem;color:#595647;margin:0 0 22px;}
   .paid-inclusions-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:16px;margin-bottom:22px;}
   .paid-inclusion-card{background:var(--white);border:1px solid var(--line);border-radius:12px;padding:16px 18px;}
   .paid-inclusion-card .pi-num{font-family:-apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;font-size:0.7188rem;letter-spacing:0.06em;color:var(--advocacy);margin-bottom:6px;}
@@ -1093,10 +1093,10 @@
   .value-stat-card.cost{border-top-color:var(--cx-tint);}
   .value-stat-card.relevance{border-top-color:var(--media-tint);}
   .value-stat-card.speed{border-top-color:var(--advocacy-tint);}
-  .value-stat-card .vs-tag{font-family:-apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;font-size:0.6875rem;letter-spacing:0.06em;text-transform:uppercase;color:#6E6E73;display:block;margin-bottom:6px;}
+  .value-stat-card .vs-tag{font-family:-apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;font-size:0.6875rem;letter-spacing:0.06em;text-transform:uppercase;color:#595647;display:block;margin-bottom:6px;}
   .value-stat-card .vs-num{font-family:-apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;font-weight:600;font-size:1.75rem;color:var(--ink);line-height:1;margin-bottom:8px;}
   .value-stat-card p{font-size:0.85rem;line-height:1.5;color:#3A3428;margin:0 0 8px;}
-  .value-stat-card .vs-caveat{font-size:0.7188rem;font-style:italic;color:#6E6E73;opacity:0.85;margin:0;}
+  .value-stat-card .vs-caveat{font-size:0.7188rem;font-style:italic;color:#595647;opacity:0.85;margin:0;}
 
   @media (max-width:680px){
     .select-tile-grid,.select-tile-grid.tri,.select-tile-grid.duo{grid-template-columns:1fr;}
@@ -1122,15 +1122,15 @@
 
   /* 2026-10-07 — lightness levers: five lamps, dim to radiant. Same 1-5 values underneath. */
   .loop-rank{gap:8px;}
-  .loop-rank button.lv{width:38px;height:38px;border-radius:50%;background:#10141B;border:1px solid #10141B;display:grid;place-items:center;padding:0;cursor:pointer;transition:transform .2s,box-shadow .25s;}
+  .loop-rank button.lv{width:38px;height:38px;border-radius:50%;background:#14213D;border:1px solid #14213D;display:grid;place-items:center;padding:0;cursor:pointer;transition:transform .2s,box-shadow .25s;}
   .loop-rank button.lv i{display:block;border-radius:50%;transition:.25s;}
   .loop-rank button.lv1 i{width:6px;height:6px;background:#5b6472;}
   .loop-rank button.lv2 i{width:9px;height:9px;background:#9b8f6a;}
   .loop-rank button.lv3 i{width:13px;height:13px;background:#d9a93c;box-shadow:0 0 5px rgba(217,169,60,.7);}
-  .loop-rank button.lv4 i{width:17px;height:17px;background:#F4B63F;box-shadow:0 0 10px rgba(244,182,63,.9);}
+  .loop-rank button.lv4 i{width:17px;height:17px;background:#C9932E;box-shadow:0 0 10px rgba(201,147,46,.9);}
   .loop-rank button.lv5 i{width:22px;height:22px;background:#FFD98A;box-shadow:0 0 16px 4px rgba(255,205,110,.95);}
   .loop-rank button.lv:hover{transform:translateY(-2px);}
-  .loop-rank button.lv.active{box-shadow:0 0 0 3px #FBFAF6,0 0 0 5px #10141B;background:#10141B;}
+  .loop-rank button.lv.active{box-shadow:0 0 0 3px #FFFFFF,0 0 0 5px #14213D;background:#14213D;}
   .lv-name{margin-top:8px;font-size:.8125rem;color:var(--ink);min-height:1.2em;}
   .lv-name b{font-weight:600;}
   .lv-name.muted{color:var(--muted);}
@@ -1138,7 +1138,7 @@
   .pv{border-radius:14px;overflow:hidden;background:#FFFFFF;border:1.5px solid #DDE5F3;box-shadow:0 6px 18px rgba(20,33,61,.06);margin:0 0 14px;}
   .pv svg{display:block;width:100%;height:auto;}
   .pv-cap{padding:10px 14px 12px;color:#14213D;font-size:.78rem;line-height:1.4;background:#FFFFFF;}
-  .pv-cap b{display:block;font-size:.72rem;letter-spacing:.12em;text-transform:uppercase;color:#0A58CC;margin-bottom:3px;font-weight:600;}
+  .pv-cap b{display:block;font-size:.72rem;letter-spacing:.12em;text-transform:uppercase;color:#14213D;margin-bottom:3px;font-weight:600;}
   .mod-visual-frame.pvframe{height:auto;display:block;}
   .pv-strip{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:6px;}
   .pv-strip .pv{margin:0;}
@@ -1215,7 +1215,7 @@
   .product-cta-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:14px;margin:20px 0 0;}
   .product-cta-card{background:var(--white);border:1px solid var(--line);border-radius:12px;padding:16px 18px;}
   .product-cta-card h3{font-size:0.9375rem;margin:0 0 6px;}
-  .product-cta-card p{font-size:0.8125rem;color:#6E6E73;margin:0 0 12px;line-height:1.5;}
+  .product-cta-card p{font-size:0.8125rem;color:#595647;margin:0 0 12px;line-height:1.5;}
   .product-cta-card a,.product-cta-card button{font-family:'Inter';font-weight:600;font-size:0.8125rem;color:var(--cx);background:none;border:none;padding:0;cursor:pointer;text-decoration:underline;}
 
   /* 2026-08-21 — sitewide utility nav, per direct instruction ("we really
@@ -1250,8 +1250,8 @@
   /* Sunrise loader, same as the Portal's ("We're powering up"). */
   .plc-cover{position:fixed;inset:0;z-index:99999;background:#14213D;display:flex;align-items:center;justify-content:center;flex-direction:column;gap:14px;font-family:'Poppins',-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;text-align:center;overflow:hidden;transition:opacity 0.25s ease;}
   .plc-cover.fading{opacity:0;pointer-events:none;}
-  .plc-sky{position:absolute;inset:0;background:linear-gradient(180deg,#FBFAF6 0%,#F6E3B8 55%,#F4B63F 100%);opacity:0;transition:opacity 1.6s ease-in-out;}
-  .plc-sun{position:absolute;left:50%;bottom:0;width:min(300px,70vw);aspect-ratio:1;margin-left:calc(min(300px,70vw) / -2);border-radius:50%;background:radial-gradient(circle,#fff8e0 0%,#FBD36E 38%,#F4B63F 58%,rgba(244,182,63,0) 72%);transform:translateY(40vh) scale(.5);opacity:.35;transition:transform 1.6s ease-in-out,opacity 1.6s ease-in-out;}
+  .plc-sky{position:absolute;inset:0;background:linear-gradient(180deg,#FFFFFF 0%,#F6E3B8 55%,#C9932E 100%);opacity:0;transition:opacity 1.6s ease-in-out;}
+  .plc-sun{position:absolute;left:50%;bottom:0;width:min(300px,70vw);aspect-ratio:1;margin-left:calc(min(300px,70vw) / -2);border-radius:50%;background:radial-gradient(circle,#fff8e0 0%,#FBD36E 38%,#C9932E 58%,rgba(201,147,46,0) 72%);transform:translateY(40vh) scale(.5);opacity:.35;transition:transform 1.6s ease-in-out,opacity 1.6s ease-in-out;}
   .plc-rays{position:absolute;left:50%;bottom:-24vh;width:min(720px,150vw);aspect-ratio:1;margin-left:calc(min(720px,150vw) / -2);border-radius:50%;background:repeating-conic-gradient(from 0deg,rgba(255,236,170,0) 0 8deg,rgba(255,236,170,.35) 8deg 12deg);-webkit-mask:radial-gradient(circle,#000 0%,transparent 66%);mask:radial-gradient(circle,#000 0%,transparent 66%);opacity:0;transition:opacity 1.6s ease-in-out;animation:plcSpin 40s linear infinite;}
   @keyframes plcSpin{to{transform:rotate(360deg);}}
   .plc-mark,.plc-head,.plc-note,.plc-levels,.plc-logo{position:relative;}
@@ -1259,8 +1259,8 @@
   .plc-logo-light{display:none;}
   .plc-cover.l3 .plc-logo-dark,.plc-cover.l4 .plc-logo-dark{display:none;}
   .plc-cover.l3 .plc-logo-light,.plc-cover.l4 .plc-logo-light{display:block;}
-  .plc-mark{font-family:'Instrument Sans',-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;font-size:1.75rem;font-weight:600;color:#fff;letter-spacing:-0.01em;transition:color 1s;}
-  .plc-mark b{color:#F4B63F;font-weight:600;transition:color 1s;}
+  .plc-mark{font-family:'Poppins',-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;font-size:1.75rem;font-weight:600;color:#fff;letter-spacing:-0.01em;transition:color 1s;}
+  .plc-mark b{color:#C9932E;font-weight:600;transition:color 1s;}
   .plc-head{font-family:'Poppins',-apple-system,sans-serif;font-size:1.35rem;font-weight:600;letter-spacing:-.01em;color:#F4F3EF;transition:color 1s;}
   .plc-note{font-family:'Poppins',ui-monospace,monospace;font-size:0.75rem;letter-spacing:.1em;text-transform:uppercase;color:#9aa6b6;min-height:1.4em;transition:color 1s;}
   .plc-levels{display:flex;gap:8px;flex-wrap:wrap;justify-content:center;margin-top:4px;}
@@ -1270,13 +1270,13 @@
   .plc-cover.l2 .plc-sky{opacity:.38}.plc-cover.l2 .plc-sun{transform:translateY(9vh) scale(.9);opacity:.8}
   .plc-cover.l3 .plc-sky{opacity:.72}.plc-cover.l3 .plc-sun{transform:translateY(-6vh) scale(1.15);opacity:1}.plc-cover.l3 .plc-rays{opacity:.5}
   .plc-cover.l4 .plc-sky{opacity:1}.plc-cover.l4 .plc-sun{transform:translateY(-12vh) scale(1.5);opacity:1}.plc-cover.l4 .plc-rays{opacity:1}
-  .plc-cover.l3 .plc-mark,.plc-cover.l4 .plc-mark,.plc-cover.l3 .plc-head,.plc-cover.l4 .plc-head{color:#10141B;}
-  .plc-cover.l3 .plc-mark b,.plc-cover.l4 .plc-mark b{color:#A8680A;}
-  .plc-cover.l3 .plc-note,.plc-cover.l4 .plc-note{color:#625E52;}
-  .plc-cover.l3 .plc-lv:not(.on),.plc-cover.l4 .plc-lv:not(.on){border-color:rgba(16,20,27,.25);color:#625E52;}
+  .plc-cover.l3 .plc-mark,.plc-cover.l4 .plc-mark,.plc-cover.l3 .plc-head,.plc-cover.l4 .plc-head{color:#14213D;}
+  .plc-cover.l3 .plc-mark b,.plc-cover.l4 .plc-mark b{color:#C9932E;}
+  .plc-cover.l3 .plc-note,.plc-cover.l4 .plc-note{color:#595647;}
+  .plc-cover.l3 .plc-lv:not(.on),.plc-cover.l4 .plc-lv:not(.on){border-color:rgba(20,33,61,.25);color:#595647;}
   @media (prefers-reduced-motion: reduce){ .plc-sky,.plc-sun,.plc-rays,.plc-mark,.plc-head,.plc-note,.plc-lv{transition:none;animation:none;} }
 </style>
-<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,600&family=DM+Mono:wght@400;500&family=Instrument+Sans:wght@400;500;600&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Poppins:wght@400;500;600;700&display=swap" rel="stylesheet">
 <style id="vl-site-inline">
 /* Verilume public site layer — "from the dark to the brightest light".
    Loaded LAST on every public page (index, platform, journey, solution pages…).
@@ -1285,24 +1285,24 @@
    Light is the only motion: nothing here spins, bounces or glows without a reason. */
 
 :root{
-  --night:#07090D; --night-2:#0E141B; --dusk:#18212C; --dusk-2:#223041;
-  --day:#FBFAF6; --day-2:#F2F0E9; --day-3:#E7E3D8;
-  --lamp:#F4B63F;         /* Lume: warm light */
-  --lamp-deep:#A8680A;    /* lamp for text on light grounds */
-  --truth:#4DD6C0;        /* Veri: cool signal */
-  --truth-deep:#0B6F62;   /* truth for text on light grounds */
-  --ember:#C8512D;
-  --vl-display:'Bricolage Grotesque','Avenir Next','Segoe UI',system-ui,sans-serif;
-  --vl-body:'Instrument Sans','Avenir Next','Segoe UI',system-ui,sans-serif;
-  --vl-mono:'DM Mono',ui-monospace,SFMono-Regular,Menlo,monospace;
+  --night:#101A32; --night-2:#14213D; --dusk:#1B2A4A; --dusk-2:#243659;
+  --day:#FFFFFF; --day-2:#F6F4EE; --day-3:#E4E0D3;
+  --lamp:#C9932E;         /* Lume: warm light */
+  --lamp-deep:#C9932E;    /* lamp for text on light grounds */
+  --truth:#C9932E;        /* Veri: cool signal */
+  --truth-deep:#1F685C;   /* truth for text on light grounds */
+  --ember:#B8512F;
+  --vl-display:'Poppins','Avenir Next','Segoe UI',system-ui,sans-serif;
+  --vl-body:'Poppins','Avenir Next','Segoe UI',system-ui,sans-serif;
+  --vl-mono:'Poppins','Avenir Next','Segoe UI',system-ui,sans-serif;
 
   /* old tokens, re-pointed so every existing page re-inks without edits */
-  --ink:#10141B; --paper:#FBFAF6; --paper-dim:#F2F0E9; --white:#FFFFFF;
-  --media:#B8760B; --cx:#0B6F62; --advocacy:#B4472B;
-  --line:#D9D4C6; --line-hairline:#E7E3D8; --line-strong:#BDB6A3; --muted:#625E52;
-  --media-tint:#FBEBC8; --cx-tint:#D3F1EB; --advocacy-tint:#F5DDD2;
+  --ink:#14213D; --paper:#FFFFFF; --paper-dim:#F6F4EE; --white:#FFFFFF;
+  --media:#C9932E; --cx:#1F685C; --advocacy:#B8512F;
+  --line:#E4E0D3; --line-hairline:#E4E0D3; --line-strong:#E4E0D3; --muted:#595647;
+  --media-tint:#F6EBD8; --cx-tint:#E3EEEC; --advocacy-tint:#F3E1DA;
   --radius-sm:8px; --radius-md:12px; --radius-lg:18px;
-  --shadow-sm:0 1px 2px rgba(16,20,27,.06); --shadow-md:0 6px 20px rgba(16,20,27,.08); --shadow-lg:0 22px 56px rgba(16,20,27,.16);
+  --shadow-sm:0 1px 2px rgba(20,33,61,.06); --shadow-md:0 6px 20px rgba(20,33,61,.08); --shadow-lg:0 22px 56px rgba(20,33,61,.16);
 }
 
 /* ---- type ---- */
@@ -1312,18 +1312,18 @@ html body h1 *, html body h2 *, html body .stat-num, html body .big-num{font-fam
 html body h1, html body h2{letter-spacing:-0.02em;}
 html body .vl-mono, html body .eyebrow, html body .hero-eyebrow, html body .band-label, html body .teaser-label{font-family:var(--vl-mono)!important;letter-spacing:.08em;}
 body{background:var(--day);color:var(--ink);}
-::selection{background:var(--lamp);color:#10141B;}
+::selection{background:var(--lamp);color:#14213D;}
 
 /* ---- nav: night bookend ---- */
 .utility-nav{background:#000!important;}
 .utility-nav-inner a{border-color:rgba(255,255,255,.28)!important;font-family:var(--vl-mono)!important;font-size:11px!important;letter-spacing:.06em;text-transform:uppercase;}
-header, header#siteHeader{background:rgba(7,9,13,.88)!important;backdrop-filter:blur(14px) saturate(140%);-webkit-backdrop-filter:blur(14px) saturate(140%);border-bottom:1px solid rgba(255,255,255,.08)!important;}
+header, header#siteHeader{background:rgba(16,26,50,.88)!important;backdrop-filter:blur(14px) saturate(140%);-webkit-backdrop-filter:blur(14px) saturate(140%);border-bottom:1px solid rgba(255,255,255,.08)!important;}
 header .logo, .logo{text-decoration:none!important;color:#fff!important;font-weight:600!important;font-size:24px!important;letter-spacing:-.01em!important;}
 header .logo b, .logo b{color:var(--lamp)!important;font-weight:600!important;}
 .navlinks a{color:rgba(255,255,255,.66)!important;}
 .navlinks a:hover{color:#fff!important;}
-.navlinks .nav-cta, .nav-cta{background:var(--lamp)!important;color:#10141B!important;font-family:var(--vl-mono)!important;letter-spacing:.06em!important;border-radius:999px!important;}
-.nav-cta:hover{box-shadow:0 0 0 6px rgba(244,182,63,.22)!important;transform:none!important;}
+.navlinks .nav-cta, .nav-cta{background:var(--lamp)!important;color:#14213D!important;font-family:var(--vl-mono)!important;letter-spacing:.06em!important;border-radius:999px!important;}
+.nav-cta:hover{box-shadow:0 0 0 6px rgba(201,147,46,.22)!important;transform:none!important;}
 .nav-toggle{color:#fff!important;}
 .nav-login{color:#fff!important;border-color:rgba(255,255,255,.3)!important;}
 @media (max-width:1180px){
@@ -1331,13 +1331,13 @@ header .logo b, .logo b{color:var(--lamp)!important;font-weight:600!important;}
 }
 
 /* ---- buttons ---- */
-.btn-primary, button.btn-primary{background:var(--lamp)!important;color:#10141B!important;border:0!important;border-radius:999px!important;font-weight:600!important;box-shadow:none!important;}
-.btn-primary:hover{box-shadow:0 0 0 6px rgba(244,182,63,.25)!important;transform:none!important;}
+.btn-primary, button.btn-primary{background:var(--lamp)!important;color:#14213D!important;border:0!important;border-radius:999px!important;font-weight:600!important;box-shadow:none!important;}
+.btn-primary:hover{box-shadow:0 0 0 6px rgba(201,147,46,.25)!important;transform:none!important;}
 .btn-ghost{border-color:var(--ink)!important;color:var(--ink)!important;border-radius:999px!important;background:transparent!important;}
 .btn-ghost:hover{background:var(--ink)!important;color:var(--day)!important;}
 
 /* ---- hero blocks on inner pages: they open dark, like the story does ---- */
-.hero{background:radial-gradient(120% 90% at 78% -10%, #1b2a3a 0%, #0b1118 46%, #07090D 100%)!important;color:#EDEAE0!important;border-bottom:0!important;}
+.hero{background:radial-gradient(120% 90% at 78% -10%, #1B2A4A 0%, #101A32 46%, #101A32 100%)!important;color:#F6F4EE!important;border-bottom:0!important;}
 .hero h1, .hero .accent{color:#fff!important;}
 .hero .accent{color:var(--lamp)!important;}
 .hero .h1-sub{color:rgba(255,255,255,.72)!important;}
@@ -1345,7 +1345,7 @@ header .logo b, .logo b{color:var(--lamp)!important;font-weight:600!important;}
 .hero .hero-eyebrow, .hero .eyebrow{color:var(--truth)!important;}
 .hero .hero-eyebrow .dot{background:var(--truth)!important;}
 .hero .btn-ghost{border-color:rgba(255,255,255,.5)!important;color:#fff!important;}
-.hero .btn-ghost:hover{background:#fff!important;color:#10141B!important;}
+.hero .btn-ghost:hover{background:#fff!important;color:#14213D!important;}
 
 /* ---- the lightness scale used by cards, bands and pills on inner pages ---- */
 .band{background:var(--day);}
@@ -1387,6 +1387,10 @@ footer:not(:has(.footer-inner)) > span{color:rgba(237,234,224,.55)!important;}
 .btn-ghost{border:1.5px solid currentColor!important;padding:15px 26px!important;border-radius:999px!important;display:inline-block;}
 .hero .btn-ghost{border-color:rgba(255,255,255,.5)!important;}
 
+
+/* Brand Manual 2026: Poppins Bold for headlines, Medium for small labels */
+html body h1, html body h2, html body h1 *, html body h2 *{font-weight:700!important;}
+html body .vl-mono, html body .eyebrow, html body .hero-eyebrow, html body .band-label, html body .teaser-label{font-weight:500!important;}
 </style>
 <style>
 /* assessment, in the public-site light system: night bar on top, night footer, light-ramp result bands */
@@ -1394,35 +1398,35 @@ footer:not(:has(.footer-inner)) > span{color:rgba(237,234,224,.55)!important;}
 .back-nav .wordmark{color:#fff!important;font-weight:600!important;font-size:1.4rem!important;text-decoration:none!important;}
 .back-nav .wordmark b{color:var(--lamp)!important;font-weight:600!important;}
 .back-nav .restart{background:transparent!important;color:#fff!important;border-color:rgba(255,255,255,.35)!important;}
-.back-nav .restart:hover{background:#fff!important;color:#10141B!important;}
+.back-nav .restart:hover{background:#fff!important;color:#14213D!important;}
 .progress-fill{background:var(--lamp)!important;}
 .progress-track{background:var(--night-2)!important;}
-.result-band.q1{background:radial-gradient(120% 140% at 85% 0%,#FFE7A6 0%,#F4B63F 45%,#C98A14 100%)!important;color:#10141B!important;}
-.result-band.q2{background:linear-gradient(135deg,#0B6F62 0%,#18212C 100%)!important;}
-.result-band.q4{background:linear-gradient(135deg,#C98A14 0%,#18212C 100%)!important;}
-.result-band.q3{background:linear-gradient(135deg,#223041 0%,#07090D 100%)!important;}
-.result-band.q1 *{color:#10141B!important;}
+.result-band.q1{background:radial-gradient(120% 140% at 85% 0%,#F6EBD8 0%,#C9932E 45%,#C98A14 100%)!important;color:#14213D!important;}
+.result-band.q2{background:linear-gradient(135deg,#1F685C 0%,#1B2A4A 100%)!important;}
+.result-band.q4{background:linear-gradient(135deg,#C98A14 0%,#1B2A4A 100%)!important;}
+.result-band.q3{background:linear-gradient(135deg,#243659 0%,#101A32 100%)!important;}
+.result-band.q1 *{color:#14213D!important;}
 .step[data-step="report"] > .eyebrow{color:var(--truth-deep)!important;}
 .step[data-step="report"] h2{font-size:clamp(2rem,4vw,3rem);}
 .step[data-step="report"] .intake-card,.step[data-step="report"] .stat-tile,.step[data-step="report"] .score-pill,.step[data-step="report"] .value-stat-card{border-radius:14px;border-color:var(--line);background:#fff;}
-.step[data-step="report"] .paid-interstitial{background:var(--night)!important;color:#EDEAE0;border-color:transparent!important;}
+.step[data-step="report"] .paid-interstitial{background:var(--night)!important;color:#F6F4EE;border-color:transparent!important;}
 .step[data-step="report"] .paid-interstitial .tag{color:var(--lamp)!important;}
 .step[data-step="report"] .glance-card .glance-label,.step[data-step="report"] .role-gap-table .rg-stage{color:var(--lamp-deep)!important;}
 .step[data-step="report"] .paid-interstitial h2,.step[data-step="report"] .paid-interstitial h3,.step[data-step="report"] .paid-interstitial h4{color:#fff!important;}
 .step[data-step="report"] .paid-interstitial p{color:rgba(237,234,224,.78);}
-.step[data-step="report"] .paid-interstitial .human-ai-note p,.step[data-step="report"] .paid-interstitial .human-ai-note{color:#10141B!important;}
+.step[data-step="report"] .paid-interstitial .human-ai-note p,.step[data-step="report"] .paid-interstitial .human-ai-note{color:#14213D!important;}
 .step[data-step="report"] .paid-interstitial h4,.step[data-step="report"] .paid-interstitial a{}
-.step[data-step="report"] .paid-interstitial [class*="card"],.step[data-step="report"] .paid-interstitial [class*="card"] h4{color:#10141B!important;}
-.step[data-step="report"] .product-cta-card h3{color:#10141B!important;}
+.step[data-step="report"] .paid-interstitial [class*="card"],.step[data-step="report"] .paid-interstitial [class*="card"] h4{color:#14213D!important;}
+.step[data-step="report"] .product-cta-card h3{color:#14213D!important;}
 .step[data-step="report"] .product-cta-card p{color:#4a4638!important;}
 .step[data-step="report"] .paid-cta-copy{border-radius:18px;}
 footer:not(:has(.footer-inner)){justify-content:center!important;}
 /* header-parity-2026-10-08: identical header metrics to the public pages (index.html) */
-header#siteHeader{padding:16px 0!important;background:#07090D!important;backdrop-filter:none!important;-webkit-backdrop-filter:none!important;}
+header#siteHeader{padding:16px 0!important;background:#101A32!important;backdrop-filter:none!important;-webkit-backdrop-filter:none!important;}
 header#siteHeader .nav{padding:0 28px!important;}
 .nav-group{gap:20px;}
-header#siteHeader .logo,.navlinks,.navlinks a{font-family:var(--vl-body,'Instrument Sans','Avenir Next',system-ui,sans-serif)!important;}
-.nav-cta{font-family:var(--vl-mono,'DM Mono',monospace)!important;white-space:nowrap;}
+header#siteHeader .logo,.navlinks,.navlinks a{font-family:var(--vl-body,'Poppins','Avenir Next',system-ui,sans-serif)!important;}
+.nav-cta{font-family:var(--vl-mono,'Poppins',monospace)!important;white-space:nowrap;}
 .navlinks{gap:22px;}
 .nav-cta{padding:10px 18px!important;font-size:11px;font-weight:600;}
 @media (min-width:821px){
@@ -1441,20 +1445,20 @@ footer.as-foot{background:#fff!important;color:#14213D!important;border-top:1px 
 .as-foot-brand{font-size:1.15rem;font-weight:600;color:#14213D!important;text-decoration:none}
 .as-foot-links{display:flex;gap:6px 24px;flex-wrap:wrap}
 footer.as-foot .as-foot-links a{color:#14213D!important;text-decoration:none;font-weight:500}
-footer.as-foot .as-foot-links a:hover{color:#0A58CC!important;text-decoration:underline}
+footer.as-foot .as-foot-links a:hover{color:#14213D!important;text-decoration:underline}
 .as-foot-copy{color:#5B6784!important;margin-left:auto}
 @media(max-width:640px){.as-foot-copy{margin-left:0;flex-basis:100%}}
 </style>
 <style id="as-light-panels">
 /* 2026-11-16 — the dark report panels now use the portal's chart look: white card, soft border, navy text, blue accent. */
 .step[data-step="report"] .paid-interstitial,.step[data-step="report"] .paid-cta-band{background:#FFFFFF!important;color:#14213D!important;border:1.5px solid #DDE5F3!important;box-shadow:0 6px 18px rgba(20,33,61,.06)!important}
-.step[data-step="report"] .paid-interstitial .tag,.step[data-step="report"] .paid-cta-copy .tag{color:#0A58CC!important}
+.step[data-step="report"] .paid-interstitial .tag,.step[data-step="report"] .paid-cta-copy .tag{color:#14213D!important}
 .step[data-step="report"] .paid-interstitial h2,.step[data-step="report"] .paid-interstitial h3,.step[data-step="report"] .paid-interstitial h4,.step[data-step="report"] .paid-cta-copy h3,.step[data-step="report"] .paid-headline{color:#14213D!important}
-.step[data-step="report"] .paid-interstitial p,.step[data-step="report"] .paid-subhead,.step[data-step="report"] .paid-cta-copy p{color:#4a4f58!important}
-.step[data-step="report"] .paid-cta-copy #chosenPackageLine{color:#0A58CC!important}
+.step[data-step="report"] .paid-interstitial p,.step[data-step="report"] .paid-subhead,.step[data-step="report"] .paid-cta-copy p{color:#595647!important}
+.step[data-step="report"] .paid-cta-copy #chosenPackageLine{color:#14213D!important}
 .step[data-step="report"] .product-cta-card{background:#F4F7FD!important;border:1.5px solid #DDE5F3!important;box-shadow:none!important}
-.step[data-step="report"] .product-cta-card h3{color:#14213D!important}.step[data-step="report"] .product-cta-card p{color:#4a4f58!important}
-.step[data-step="report"] .product-cta-card a,.step[data-step="report"] .product-cta-card button{color:#0A58CC!important}
+.step[data-step="report"] .product-cta-card h3{color:#14213D!important}.step[data-step="report"] .product-cta-card p{color:#595647!important}
+.step[data-step="report"] .product-cta-card a,.step[data-step="report"] .product-cta-card button{color:#14213D!important}
 
 /* ---- 2026-12-07: quadrant tiles — separate outlined tiles, matching the sample-card model (Lit Within green, Radiant gold with arcs, Dim Room warm gray, Glare navy; ringed marker). Applies to the landing/sample card and the report quadrant. ---- */
 .quad-visual{background:transparent!important;border:0!important;border-radius:0!important;}
@@ -1465,7 +1469,7 @@ footer.as-foot .as-foot-links a:hover{color:#0A58CC!important;text-decoration:un
 .quad-visual .qcell.q4{border-color:#14213D;color:#14213D;}
 .quad-visual .qcell.q1::after{content:"";position:absolute;top:0;right:0;width:46%;height:58%;background:repeating-radial-gradient(circle at 100% 0,transparent 0 7px,rgba(201,147,46,.38) 7px 8px);pointer-events:none;}
 .quad-visual .quad-marker{background:var(--advocacy);border:3px solid #fff;box-shadow:0 0 0 2px #14213D;}
-.quad-visual #quadMarker{box-shadow:0 0 0 2px #14213D,0 0 14px 4px rgba(244,182,63,.45);}
+.quad-visual #quadMarker{box-shadow:0 0 0 2px #14213D,0 0 14px 4px rgba(201,147,46,.45);}
 .quad-visual .quad-marker-label{position:absolute;transform:translate(14px,50%);width:64px;font:600 0.625rem/1.15 -apple-system,BlinkMacSystemFont,'Inter','Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#14213D;pointer-events:none;}
 .sample-thumb-frame .sf-row{text-align:center;align-items:center;}
 .sample-thumb-frame .stat-tile{text-align:center;}
@@ -1504,7 +1508,7 @@ footer.as-foot .as-foot-links a:hover{color:#0A58CC!important;text-decoration:un
   <div style="background:var(--paper);border-radius:10px;max-width:440px;width:100%;padding:28px;font-family:-apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;">
     <div id="saveModalFormView">
       <h3 style="margin:0 0 6px;font-size:1.15rem;">Save this assessment</h3>
-      <p style="margin:0 0 18px;font-size:0.875rem;color:#6E6E73;line-height:1.5;">Creates your Verilume account with a temporary password (you'll set your own on first login), so your results are saved. You can book a walkthrough with our team any time from your report.</p>
+      <p style="margin:0 0 18px;font-size:0.875rem;color:#595647;line-height:1.5;">Creates your Verilume account with a temporary password (you'll set your own on first login), so your results are saved. You can book a walkthrough with our team any time from your report.</p>
       <div style="margin-bottom:12px;">
         <label style="display:block;font-size:0.8rem;font-weight:600;margin-bottom:5px;">Your name</label>
         <input type="text" id="saveModalName" style="width:100%;padding:10px 12px;border:1px solid var(--line);border-radius:4px;font-family:inherit;font-size:0.95rem;box-sizing:border-box;">
@@ -1528,7 +1532,7 @@ footer.as-foot .as-foot-links a:hover{color:#0A58CC!important;text-decoration:un
            step's #inPhoneCode/#inPhone (see the .phone-row styling
            there) for a consistent feel. -->
       <div style="margin-bottom:14px;">
-        <label style="display:block;font-size:0.8rem;font-weight:600;margin-bottom:5px;">Phone number <span style="font-weight:400;color:#6E6E73;">(for account recovery)</span></label>
+        <label style="display:block;font-size:0.8rem;font-weight:600;margin-bottom:5px;">Phone number <span style="font-weight:400;color:#595647;">(for account recovery)</span></label>
         <div class="phone-row">
           <select id="saveModalPhoneCode" style="padding:10px 12px;border:1px solid var(--line);border-radius:4px;font-family:inherit;font-size:0.95rem;background:var(--white);color:var(--ink);box-sizing:border-box;">
             <option value="+1" selected>+1 · US/Canada</option>
@@ -1554,7 +1558,7 @@ footer.as-foot .as-foot-links a:hover{color:#0A58CC!important;text-decoration:un
           </select>
           <input type="tel" id="saveModalPhone" placeholder="(555) 123-4567" style="padding:10px 12px;border:1px solid var(--line);border-radius:4px;font-family:inherit;font-size:0.95rem;box-sizing:border-box;">
         </div>
-        <div style="font-size:0.75rem;color:#6E6E73;margin-top:4px;">Used only if you ever need to reset your password — we'll text a verification code here, never call or message you otherwise.</div>
+        <div style="font-size:0.75rem;color:#595647;margin-top:4px;">Used only if you ever need to reset your password — we'll text a verification code here, never call or message you otherwise.</div>
       </div>
       <!-- 2026-08-19 (login redesign, round 2), per direct instruction: "We
            only need the password when saving the free assessment" —
@@ -1570,7 +1574,7 @@ footer.as-foot .as-foot-links a:hover{color:#0A58CC!important;text-decoration:un
       <div style="margin-bottom:14px;">
         <label style="display:block;font-size:0.8rem;font-weight:600;margin-bottom:5px;">Password</label>
         <input type="password" id="saveModalPassword" autocomplete="new-password" style="width:100%;padding:10px 12px;border:1px solid var(--line);border-radius:4px;font-family:inherit;font-size:0.95rem;box-sizing:border-box;">
-        <div style="font-size:0.75rem;color:#6E6E73;margin-top:4px;">At least 8 characters.</div>
+        <div style="font-size:0.75rem;color:#595647;margin-top:4px;">At least 8 characters.</div>
       </div>
       <div style="margin-bottom:14px;">
         <label style="display:block;font-size:0.8rem;font-weight:600;margin-bottom:5px;">Confirm password</label>
@@ -1596,13 +1600,13 @@ footer.as-foot .as-foot-links a:hover{color:#0A58CC!important;text-decoration:un
          what submitSaveAccountModal() used to do on its own. -->
     <div id="saveModalVerifyView" style="display:none;">
       <h3 style="margin:0 0 6px;font-size:1.15rem;">Verify it's you</h3>
-      <p style="margin:0 0 18px;font-size:0.875rem;color:#6E6E73;line-height:1.5;" id="saveModalVerifyIntro"></p>
+      <p style="margin:0 0 18px;font-size:0.875rem;color:#595647;line-height:1.5;" id="saveModalVerifyIntro"></p>
       <div id="saveModalInterimCodeNote" style="display:none;font-size:0.8rem;background:#FFF8E1;border:1px solid #E8DCA8;border-radius:4px;padding:10px 12px;margin-bottom:14px;color:#6B5D1E;"></div>
       <div style="margin-bottom:14px;">
         <label style="display:block;font-size:0.8rem;font-weight:600;margin-bottom:5px;">6-digit code</label>
         <input type="text" id="saveModalVerifyCode" inputmode="numeric" maxlength="6" placeholder="123456" style="width:100%;padding:10px 12px;border:1px solid var(--line);border-radius:4px;font-family:inherit;font-size:1.1rem;letter-spacing:0.15em;box-sizing:border-box;">
       </div>
-      <div style="font-size:0.8rem;color:#6E6E73;margin-bottom:18px;display:flex;gap:14px;flex-wrap:wrap;">
+      <div style="font-size:0.8rem;color:#595647;margin-bottom:18px;display:flex;gap:14px;flex-wrap:wrap;">
         <a href="#" onclick="resendSignupVerification();return false;">Resend code</a>
         <a href="#" id="saveModalSwitchChannelLink" onclick="switchSignupVerificationChannel();return false;">Verify by email instead</a>
         <a href="#" onclick="backToSaveAccountForm();return false;">Change phone/email</a>
@@ -1636,7 +1640,7 @@ footer.as-foot .as-foot-links a:hover{color:#0A58CC!important;text-decoration:un
          save into it yet. -->
     <div id="saveModalAlreadyView" style="display:none;">
       <h3 style="margin:0 0 10px;font-size:1.15rem;">You're already signed in</h3>
-      <p style="font-size:0.875rem;line-height:1.6;margin:0 0 14px;color:#6E6E73;" id="saveModalAlreadyNote"></p>
+      <p style="font-size:0.875rem;line-height:1.6;margin:0 0 14px;color:#595647;" id="saveModalAlreadyNote"></p>
       <div style="display:flex;gap:10px;justify-content:flex-end;">
         <button type="button" class="btn-ghost" onclick="closeSaveAccountModal()">Keep going with the assessment</button>
         <a class="btn-primary" id="saveModalAlreadyTrialLink" href="trial-start.html">Start your free week: pick a demo →</a>
@@ -1813,7 +1817,7 @@ footer.as-foot .as-foot-links a:hover{color:#0A58CC!important;text-decoration:un
                already-confirmed address instead of asking again (see
                startRecapStep()). -->
           <div class="field" id="step1AddressBlock" style="display:none;">
-            <label>Primary business address <span style="font-weight:400;color:#6E6E73;">— grounds your local market numbers in a real county</span></label>
+            <label>Primary business address <span style="font-weight:400;color:#595647;">— grounds your local market numbers in a real county</span></label>
             <div class="field-row">
               <div class="field">
                 <label for="step1AddrStreet">Street address</label>
@@ -2204,7 +2208,7 @@ footer.as-foot .as-foot-links a:hover{color:#0A58CC!important;text-decoration:un
         </div>
       </a>
       <div class="sample-thumb-cta">View sample assessment →</div>
-      <p style="font-size:0.75rem;color:#6E6E73;margin:10px 0 0;">a demo account's report, not a mockup — see exactly what you'll get before you register.</p>
+      <p style="font-size:0.75rem;color:#595647;margin:10px 0 0;">a demo account's report, not a mockup — see exactly what you'll get before you register.</p>
     </aside>
     </div>
     <div class="btn-row">
@@ -2422,7 +2426,7 @@ footer.as-foot .as-foot-links a:hover{color:#0A58CC!important;text-decoration:un
           <p class="vs-caveat">Verilume's own working estimate, not yet tested against a live account.</p>
         </div>
       </div>
-      <p style="font-size:0.75rem;color:#6E6E73;font-style:italic;margin:0 0 22px;">Cost and relevance figures are published third-party industry benchmarks for AI-augmented marketing generally, not measured results from a Verilume account. Speed-to-market is Verilume's own working estimate — both cited for context, not as a guarantee.</p>
+      <p style="font-size:0.75rem;color:#595647;font-style:italic;margin:0 0 22px;">Cost and relevance figures are published third-party industry benchmarks for AI-augmented marketing generally, not measured results from a Verilume account. Speed-to-market is Verilume's own working estimate — both cited for context, not as a guarantee.</p>
     </div>
 
     <!-- 2026-12-07, per direct instruction: the bottom section of the report (Illumination Packages interstitial, Talk to a person / See it in action / Go straight to onboarding cards, and the Continue to onboarding band with its NDA note) is removed. The report now ends with Download Report and Start Your Free Week. -->
@@ -4511,23 +4515,23 @@ const STEP_RAIL_BULLETS = {
 
 
 // 2026-10-07 — product vignettes for the sidebar and aside panels. Drawn in SVG (no screenshots, no demo data), each reflecting a real portal product.
-const PV_COLORS = { night:'#0B1017', line:'#2a3544', lamp:'#F4B63F', truth:'#4DD6C0', txt:'#9aa6b6' };
+const PV_COLORS = { night:'#101A32', line:'#2a3544', lamp:'#C9932E', truth:'#C9932E', txt:'#9aa6b6' };
 const PRODUCT_VISUALS = {
   brief: { title:'The Brief', cap:'One objective, written once. Every stage reads from it.', svg:
-    `<svg viewBox="0 0 280 150"><rect width="280" height="150" fill="#0B1017"/>${[0,1,2,3].map(i=>`<g transform="translate(18 ${16+i*31})"><rect width="244" height="24" rx="6" fill="#141c27" stroke="#2a3544"/><circle cx="13" cy="12" r="4" fill="${i===0?'#F4B63F':'#2a3544'}"/><rect x="26" y="8" width="${[120,96,140,84][i]}" height="3.5" rx="2" fill="${i===0?'#EDEAE0':'#5b6878'}"/><rect x="26" y="15" width="${[70,110,60,98][i]}" height="3" rx="2" fill="#2f3b4b"/></g>`).join('')}</svg>` },
+    `<svg viewBox="0 0 280 150"><rect width="280" height="150" fill="#101A32"/>${[0,1,2,3].map(i=>`<g transform="translate(18 ${16+i*31})"><rect width="244" height="24" rx="6" fill="#141c27" stroke="#2a3544"/><circle cx="13" cy="12" r="4" fill="${i===0?'#C9932E':'#2a3544'}"/><rect x="26" y="8" width="${[120,96,140,84][i]}" height="3.5" rx="2" fill="${i===0?'#F6F4EE':'#5b6878'}"/><rect x="26" y="15" width="${[70,110,60,98][i]}" height="3" rx="2" fill="#2f3b4b"/></g>`).join('')}</svg>` },
   search: { title:'Search Everywhere', cap:'Findable in search, in AI answers and out loud.', svg:
-    `<svg viewBox="0 0 280 150"><rect width="280" height="150" fill="#0B1017"/><circle cx="82" cy="70" r="34" fill="none" stroke="#F4B63F" stroke-width="5"/><line x1="107" y1="95" x2="132" y2="120" stroke="#F4B63F" stroke-width="7" stroke-linecap="round"/><g font-family="monospace" font-size="9" fill="#9aa6b6"><rect x="158" y="34" width="104" height="22" rx="6" fill="#141c27" stroke="#2a3544"/><circle cx="170" cy="45" r="4" fill="#4DD6C0"/><text x="180" y="48">search</text><rect x="158" y="64" width="104" height="22" rx="6" fill="#141c27" stroke="#2a3544"/><circle cx="170" cy="75" r="4" fill="#4DD6C0"/><text x="180" y="78">AI answers</text><rect x="158" y="94" width="104" height="22" rx="6" fill="#141c27" stroke="#2a3544"/><circle cx="170" cy="105" r="4" fill="#F4B63F"/><text x="180" y="108">voice, local</text></g></svg>` },
+    `<svg viewBox="0 0 280 150"><rect width="280" height="150" fill="#101A32"/><circle cx="82" cy="70" r="34" fill="none" stroke="#C9932E" stroke-width="5"/><line x1="107" y1="95" x2="132" y2="120" stroke="#C9932E" stroke-width="7" stroke-linecap="round"/><g font-family="monospace" font-size="9" fill="#9aa6b6"><rect x="158" y="34" width="104" height="22" rx="6" fill="#141c27" stroke="#2a3544"/><circle cx="170" cy="45" r="4" fill="#C9932E"/><text x="180" y="48">search</text><rect x="158" y="64" width="104" height="22" rx="6" fill="#141c27" stroke="#2a3544"/><circle cx="170" cy="75" r="4" fill="#C9932E"/><text x="180" y="78">AI answers</text><rect x="158" y="94" width="104" height="22" rx="6" fill="#141c27" stroke="#2a3544"/><circle cx="170" cy="105" r="4" fill="#C9932E"/><text x="180" y="108">voice, local</text></g></svg>` },
   contest: { title:'Contest', cap:'Three blind entries. A person picks. Truth and light scored.', svg:
-    `<svg viewBox="0 0 280 150"><rect width="280" height="150" fill="#0B1017"/>${[0,1,2].map(i=>`<g transform="translate(${16+i*88} 14)"><rect width="76" height="70" rx="8" fill="#141c27" stroke="${i===1?'#F4B63F':'#2a3544'}" stroke-width="${i===1?2.5:1}"/><rect x="9" y="12" width="${[52,58,44][i]}" height="4" rx="2" fill="#5b6878"/><rect x="9" y="22" width="${[40,48,56][i]}" height="4" rx="2" fill="#3a4757"/><rect x="9" y="32" width="${[56,34,48][i]}" height="4" rx="2" fill="#3a4757"/></g>`).join('')}<g font-family="monospace" font-size="8" fill="#9aa6b6"><text x="16" y="108">TRUTH</text><rect x="62" y="101" width="200" height="8" rx="4" fill="#1b2430"/><rect x="62" y="101" width="162" height="8" rx="4" fill="#4DD6C0"/><text x="16" y="130">LIGHT</text><rect x="62" y="123" width="200" height="8" rx="4" fill="#1b2430"/><rect x="62" y="123" width="176" height="8" rx="4" fill="#F4B63F"/></g></svg>` },
+    `<svg viewBox="0 0 280 150"><rect width="280" height="150" fill="#101A32"/>${[0,1,2].map(i=>`<g transform="translate(${16+i*88} 14)"><rect width="76" height="70" rx="8" fill="#141c27" stroke="${i===1?'#C9932E':'#2a3544'}" stroke-width="${i===1?2.5:1}"/><rect x="9" y="12" width="${[52,58,44][i]}" height="4" rx="2" fill="#5b6878"/><rect x="9" y="22" width="${[40,48,56][i]}" height="4" rx="2" fill="#3a4757"/><rect x="9" y="32" width="${[56,34,48][i]}" height="4" rx="2" fill="#3a4757"/></g>`).join('')}<g font-family="monospace" font-size="8" fill="#9aa6b6"><text x="16" y="108">TRUTH</text><rect x="62" y="101" width="200" height="8" rx="4" fill="#1b2430"/><rect x="62" y="101" width="162" height="8" rx="4" fill="#C9932E"/><text x="16" y="130">LIGHT</text><rect x="62" y="123" width="200" height="8" rx="4" fill="#1b2430"/><rect x="62" y="123" width="176" height="8" rx="4" fill="#C9932E"/></g></svg>` },
   brain: { title:'Train the Brain', cap:'Twenty minutes of setup. Every correction stays with the company.', svg:
-    `<svg viewBox="0 0 280 150"><rect width="280" height="150" fill="#0B1017"/>${[[50,32],[230,32],[34,92],[246,92],[90,128],[190,128]].map((p,i)=>`<line x1="140" y1="76" x2="${p[0]}" y2="${p[1]}" stroke="${i<4?'#F4B63F':'#2a3544'}" stroke-width="1.5"/><circle cx="${p[0]}" cy="${p[1]}" r="${i<4?9:7}" fill="${i<4?'#F4B63F':'#141c27'}" stroke="${i<4?'#F4B63F':'#3a4757'}"/>`).join('')}<circle cx="140" cy="76" r="22" fill="#141c27" stroke="#4DD6C0" stroke-width="2"/><text x="140" y="80" text-anchor="middle" font-family="sans-serif" font-size="9.5" font-weight="600" fill="#14213D">AI Brain</text></svg>` },
+    `<svg viewBox="0 0 280 150"><rect width="280" height="150" fill="#101A32"/>${[[50,32],[230,32],[34,92],[246,92],[90,128],[190,128]].map((p,i)=>`<line x1="140" y1="76" x2="${p[0]}" y2="${p[1]}" stroke="${i<4?'#C9932E':'#2a3544'}" stroke-width="1.5"/><circle cx="${p[0]}" cy="${p[1]}" r="${i<4?9:7}" fill="${i<4?'#C9932E':'#141c27'}" stroke="${i<4?'#C9932E':'#3a4757'}"/>`).join('')}<circle cx="140" cy="76" r="22" fill="#141c27" stroke="#C9932E" stroke-width="2"/><text x="140" y="80" text-anchor="middle" font-family="sans-serif" font-size="9.5" font-weight="600" fill="#14213D">AI Brain</text></svg>` },
   match: { title:'Match Market Testing', cap:'Test in one market. Read it against a matched twin.', svg:
-    `<svg viewBox="0 0 280 150"><rect width="280" height="150" fill="#0B1017"/><rect x="170" y="14" width="96" height="104" fill="#F4B63F" opacity=".14"/><g stroke="#1f2a37"><line x1="16" x2="266" y1="38" y2="38"/><line x1="16" x2="266" y1="72" y2="72"/><line x1="16" x2="266" y1="106" y2="106"/></g><path d="M16 84 C50 60 70 100 100 78 S150 74 170 70 S215 44 266 34" fill="none" stroke="#F4B63F" stroke-width="3"/><path d="M16 86 C50 62 70 102 100 80 S150 76 170 74 S215 70 266 66" fill="none" stroke="#4DD6C0" stroke-width="3"/><text x="176" y="28" font-family="monospace" font-size="8" fill="#9aa6b6">TEST WINDOW</text><text x="16" y="136" font-family="monospace" font-size="8" fill="#9aa6b6">TEST MARKET  vs  MATCHED CONTROL</text></svg>` },
+    `<svg viewBox="0 0 280 150"><rect width="280" height="150" fill="#101A32"/><rect x="170" y="14" width="96" height="104" fill="#C9932E" opacity=".14"/><g stroke="#1f2a37"><line x1="16" x2="266" y1="38" y2="38"/><line x1="16" x2="266" y1="72" y2="72"/><line x1="16" x2="266" y1="106" y2="106"/></g><path d="M16 84 C50 60 70 100 100 78 S150 74 170 70 S215 44 266 34" fill="none" stroke="#C9932E" stroke-width="3"/><path d="M16 86 C50 62 70 102 100 80 S150 76 170 74 S215 70 266 66" fill="none" stroke="#C9932E" stroke-width="3"/><text x="176" y="28" font-family="monospace" font-size="8" fill="#9aa6b6">TEST WINDOW</text><text x="16" y="136" font-family="monospace" font-size="8" fill="#9aa6b6">TEST MARKET  vs  MATCHED CONTROL</text></svg>` },
   coach: { title:'AI Brain Coach', cap:'Every team member is an A player, with a proposed next step.', svg:
-    `<svg viewBox="0 0 280 150"><rect width="280" height="150" fill="#0B1017"/>${(()=>{let o='';for(let r=0;r<7;r++)for(let c=0;c<16;c++){const k=r*16+c;const person=[19,38,53,70,89].indexOf(k)>=0;const lit=((k*37+11)%10)<8;o+=`<rect x="${16+c*15.5}" y="${12+r*17.5}" width="11" height="13" rx="1.5" fill="${person?'#FFF6DC':(lit?'#F4B63F':'#18222e')}"${person?' stroke="#fff"':''}/>`;}return o;})()}</svg>` }
+    `<svg viewBox="0 0 280 150"><rect width="280" height="150" fill="#101A32"/>${(()=>{let o='';for(let r=0;r<7;r++)for(let c=0;c<16;c++){const k=r*16+c;const person=[19,38,53,70,89].indexOf(k)>=0;const lit=((k*37+11)%10)<8;o+=`<rect x="${16+c*15.5}" y="${12+r*17.5}" width="11" height="13" rx="1.5" fill="${person?'#FFF6DC':(lit?'#C9932E':'#18222e')}"${person?' stroke="#fff"':''}/>`;}return o;})()}</svg>` }
 };
 // 2026-11-16 — the vignettes were drawn on black. They now use the portal's chart palette (white card, navy ink, blue accent, pale-blue tiles).
-const PV_LIGHT = [['#0B1017','#FFFFFF'],['#141c27','#E8F0FD'],['#1f2a37','#E1E8F4'],['#2a3544','#C9D8F0'],['#1b2430','#DDE5F3'],['#F4B63F','#0A58CC'],['#4DD6C0','#14213D'],['#9aa6b6','#5B6784'],['#EDEAE0','#14213D'],['#3a4757','#C9D8F0'],['#5b6878','#8CA0C4'],['#2f3b4b','#C9D8F0']];
+const PV_LIGHT = [['#101A32','#FFFFFF'],['#141c27','#F6F4EE'],['#1f2a37','#E1E8F4'],['#2a3544','#C9D8F0'],['#1b2430','#DDE5F3'],['#C9932E','#14213D'],['#C9932E','#14213D'],['#9aa6b6','#5B6784'],['#F6F4EE','#14213D'],['#3a4757','#C9D8F0'],['#5b6878','#8CA0C4'],['#2f3b4b','#C9D8F0']];
 function pvLight(svg){ return PV_LIGHT.reduce((o, p) => o.split(p[0]).join(p[1]).split(p[0].toLowerCase()).join(p[1]), svg); }
 function pvHtml(key, withCap){
   const v = PRODUCT_VISUALS[key]; if (!v) return '';
@@ -5029,7 +5033,7 @@ function maybeRevealIndustryGuess(){
 
 /* ---------- Round 104, module (b) — Org Style + org-chart picker ---------- */
 // 2026-11-16 — the Team step's picture is now a fixed group of people; it no longer redraws when a style or shape is picked.
-const ORG_PEOPLE_SVG = '<svg viewBox="0 0 260 150" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="A marketing team"><circle cx="62" cy="52" r="9.0" fill="#C9D8F0"/><path d="M46.4 89.7 v-6.6 a15.6 13.9 0 0 1 31.2 0 v6.6 z" fill="#C9D8F0"/><circle cx="130" cy="46" r="9.0" fill="#C9D8F0"/><path d="M114.4 83.7 v-6.6 a15.6 13.9 0 0 1 31.2 0 v6.6 z" fill="#C9D8F0"/><circle cx="198" cy="52" r="9.0" fill="#C9D8F0"/><path d="M182.4 89.7 v-6.6 a15.6 13.9 0 0 1 31.2 0 v6.6 z" fill="#C9D8F0"/><circle cx="30" cy="92" r="11.0" fill="#14213D"/><path d="M11.0 138.0 v-8.0 a19.0 17.0 0 0 1 38.0 0 v8.0 z" fill="#14213D"/><circle cx="96" cy="98" r="11.0" fill="#0A58CC"/><path d="M77.0 144.0 v-8.0 a19.0 17.0 0 0 1 38.0 0 v8.0 z" fill="#0A58CC"/><circle cx="164" cy="98" r="11.0" fill="#14213D"/><path d="M145.0 144.0 v-8.0 a19.0 17.0 0 0 1 38.0 0 v8.0 z" fill="#14213D"/><circle cx="230" cy="92" r="11.0" fill="#0A58CC"/><path d="M211.0 138.0 v-8.0 a19.0 17.0 0 0 1 38.0 0 v8.0 z" fill="#0A58CC"/></svg>';
+const ORG_PEOPLE_SVG = '<svg viewBox="0 0 260 150" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="A marketing team"><circle cx="62" cy="52" r="9.0" fill="#C9D8F0"/><path d="M46.4 89.7 v-6.6 a15.6 13.9 0 0 1 31.2 0 v6.6 z" fill="#C9D8F0"/><circle cx="130" cy="46" r="9.0" fill="#C9D8F0"/><path d="M114.4 83.7 v-6.6 a15.6 13.9 0 0 1 31.2 0 v6.6 z" fill="#C9D8F0"/><circle cx="198" cy="52" r="9.0" fill="#C9D8F0"/><path d="M182.4 89.7 v-6.6 a15.6 13.9 0 0 1 31.2 0 v6.6 z" fill="#C9D8F0"/><circle cx="30" cy="92" r="11.0" fill="#14213D"/><path d="M11.0 138.0 v-8.0 a19.0 17.0 0 0 1 38.0 0 v8.0 z" fill="#14213D"/><circle cx="96" cy="98" r="11.0" fill="#14213D"/><path d="M77.0 144.0 v-8.0 a19.0 17.0 0 0 1 38.0 0 v8.0 z" fill="#14213D"/><circle cx="164" cy="98" r="11.0" fill="#14213D"/><path d="M145.0 144.0 v-8.0 a19.0 17.0 0 0 1 38.0 0 v8.0 z" fill="#14213D"/><circle cx="230" cy="92" r="11.0" fill="#14213D"/><path d="M211.0 138.0 v-8.0 a19.0 17.0 0 0 1 38.0 0 v8.0 z" fill="#14213D"/></svg>';
 document.addEventListener('DOMContentLoaded', function(){ var el = document.getElementById('orgChartPreview'); if (el) el.innerHTML = ORG_PEOPLE_SVG; });
 const ORG_STYLES = {
   solo: { label: 'On My Own' },
@@ -5078,14 +5082,14 @@ function orgChartSvg(topLabel, children, color){
   let boxes = `<rect x="${topX}" y="${topY}" width="${topW}" height="${topH}" rx="4" fill="${color}"/><text x="${w/2}" y="${topY + topH/2 + 4}" text-anchor="middle" font-size="10" fill="#fff" font-family="Inter, sans-serif">${topLabel}</text>`;
   children.forEach((c, i) => {
     const cx = gap + i * (childW + gap) + childW / 2;
-    lines += `<line x1="${w/2}" y1="${topY + topH}" x2="${cx}" y2="${childY}" stroke="#D2D2D7" stroke-width="1.5"/>`;
+    lines += `<line x1="${w/2}" y1="${topY + topH}" x2="${cx}" y2="${childY}" stroke="#E4E0D3" stroke-width="1.5"/>`;
     const label = c.length > maxChars ? c.slice(0, maxChars - 2) + '…' : c;
     boxes += `<rect x="${cx - childW/2}" y="${childY}" width="${childW}" height="${childH}" rx="4" fill="#fff" stroke="${color}" stroke-width="1.5"/><text x="${cx}" y="${childY + childH/2 + 4}" text-anchor="middle" font-size="${fontSize}" fill="#2A2618" font-family="Inter, sans-serif">${label}</text>`;
   });
   return `<svg viewBox="0 0 ${w} ${h}" xmlns="http://www.w3.org/2000/svg">${lines}${boxes}</svg>`;
 }
 
-const ORG_STYLE_COLOR = { solo: '#4F46E5', inhouse: '#0891B2', 'inhouse-agency': '#2563EB' };
+const ORG_STYLE_COLOR = { solo: '#14213D', inhouse: '#1F685C', 'inhouse-agency': '#2563EB' };
 // Round 126 — human-readable labels for state.orgStyle's raw keys, used by
 // syncLeadToBackend() so the value that reaches HubSpot reads the same
 // copy the visitor actually saw ("On My Own"), not the internal key
@@ -5104,7 +5108,7 @@ function pickOrgStyle(style){
 
 function renderOrgChartOptions(style){
   const opts = ORG_CHARTS[style] || [];
-  const color = ORG_STYLE_COLOR[style] || '#1D1D1F';
+  const color = ORG_STYLE_COLOR[style] || '#14213D';
   document.getElementById('orgChartGrid').innerHTML = opts.map(o => `
     <button type="button" class="select-tile radio" data-chart="${o.id}" onclick="pickOrgChart('${o.id}')">
       <span class="indicator">✓</span>
@@ -5126,7 +5130,7 @@ function pickOrgChart(chartId){
   const opts = ORG_CHARTS[state.orgStyle] || [];
   const picked = opts.find(o => o.id === chartId);
   if (picked){
-    const color = ORG_STYLE_COLOR[state.orgStyle] || '#1D1D1F';
+    const color = ORG_STYLE_COLOR[state.orgStyle] || '#14213D';
     // preview stays the static team picture (no redraw on pick)
   }
 }
@@ -5168,7 +5172,7 @@ function loopDiagramSvg(stageNames){
   const n = stageNames.length, w = 560, h = 96;
   const boxW = 92, boxH = 34, gap = (w - n * boxW) / (n + 1);
   const y = 14;
-  const colors = ['#2563EB', '#0891B2', '#4F46E5', '#1D1D1F', '#6E6E73'];
+  const colors = ['#2563EB', '#1F685C', '#14213D', '#14213D', '#595647'];
   let boxes = '', lines = '';
   stageNames.forEach((s, i) => {
     const x = gap + i * (boxW + gap);
@@ -5276,14 +5280,14 @@ function functionCircleSvg(groups){
   // brand tokens (media/cx/advocacy/ink/muted) and the 6th is a lighter
   // tint of --cx rather than an off-system hue, so nothing here falls
   // outside the site's actual palette.
-  const colors = ['#2563EB', '#0891B2', '#4F46E5', '#1D1D1F', '#6E6E73', '#4F9C87'];
-  let out = `<circle cx="${cx}" cy="${cy}" r="38" fill="#1D1D1F"/><text x="${cx}" y="${cy+4}" text-anchor="middle" font-size="10" fill="#fff" font-family="Inter, sans-serif">Marketing</text>`;
+  const colors = ['#2563EB', '#1F685C', '#14213D', '#14213D', '#595647', '#4F9C87'];
+  let out = `<circle cx="${cx}" cy="${cy}" r="38" fill="#14213D"/><text x="${cx}" y="${cy+4}" text-anchor="middle" font-size="10" fill="#fff" font-family="Inter, sans-serif">Marketing</text>`;
   const n = groups.length;
   groups.forEach((g, i) => {
     const angle = (i / n) * 2 * Math.PI - Math.PI / 2;
     const nx = cx + R * Math.cos(angle);
     const ny = cy + R * Math.sin(angle);
-    out += `<line x1="${cx}" y1="${cy}" x2="${nx}" y2="${ny}" stroke="#D2D2D7" stroke-width="1.5"/>`;
+    out += `<line x1="${cx}" y1="${cy}" x2="${nx}" y2="${ny}" stroke="#E4E0D3" stroke-width="1.5"/>`;
     out += `<circle cx="${nx}" cy="${ny}" r="${nodeR}" fill="#fff" stroke="${colors[i % colors.length]}" stroke-width="2"/>`;
     out += `<text x="${nx}" y="${ny+3}" text-anchor="middle" font-size="7.4" fill="#2A2618" font-family="Inter, sans-serif">${g.short}</text>`;
   });
@@ -7452,7 +7456,7 @@ function renderAlignStrip(q){
     const note = g.gap === 0 ? 'In step' : (g.gap > 0 ? `Media ahead by ${g.gap}` : `Experience ahead by ${-g.gap}`);
     return `<div class="align-row"><div>${i + 1}. ${r.stage}</div><div class="align-track"><div class="align-bar" style="left:${lo}%;width:${Math.max(0.5, hi - lo)}%;"></div><div class="align-dot m" style="left:${pos(g.media)}%;" title="Media ${g.media}/5"></div><div class="align-dot c" style="left:${pos(g.cx)}%;" title="Customer experience ${g.cx}/5"></div></div><div class="al-note">${note}</div></div>`;
   }).join('');
-  el.innerHTML = `<div class="section-eyebrow" style="font-size:0.75rem;letter-spacing:.08em;text-transform:uppercase;color:var(--muted);">Where media and experience pull apart</div>${rows}<div class="align-key"><span><i style="background:#F4B63F"></i>Media</span><span><i style="background:#0B6F62"></i>Customer experience</span></div><p class="hint" style="margin:6px 0 0;">Your total is the average of Media and Customer experience, reduced by up to half as the two drift apart.</p>`;
+  el.innerHTML = `<div class="section-eyebrow" style="font-size:0.75rem;letter-spacing:.08em;text-transform:uppercase;color:var(--muted);">Where media and experience pull apart</div>${rows}<div class="align-key"><span><i style="background:#C9932E"></i>Media</span><span><i style="background:#1F685C"></i>Customer experience</span></div><p class="hint" style="margin:6px 0 0;">Your total is the average of Media and Customer experience, reduced by up to half as the two drift apart.</p>`;
 }
 
 // Opportunity size reuses the exact numbers already computed and shown at
@@ -7630,21 +7634,21 @@ function renderAgenticRoleMapping(){
 
 <style>
 .vl-lm-overlay{position:fixed;inset:0;z-index:999;background:rgba(29,29,31,0.55);display:flex;align-items:center;justify-content:center;padding:24px;}
-.vl-lm-card{position:relative;background:var(--paper,#fff);border:1px solid var(--line,#D2D2D7);border-radius:12px;padding:36px 32px;max-width:400px;width:100%;box-shadow:0 20px 60px rgba(0,0,0,0.30);font-family:-apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;box-sizing:border-box;}
+.vl-lm-card{position:relative;background:var(--paper,#fff);border:1px solid var(--line,#E4E0D3);border-radius:12px;padding:36px 32px;max-width:400px;width:100%;box-shadow:0 20px 60px rgba(0,0,0,0.30);font-family:-apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;box-sizing:border-box;}
 .vl-lm-card *{box-sizing:border-box;}
-.vl-lm-close{position:absolute;top:12px;right:14px;background:none;border:none;font-size:22px;line-height:1;color:var(--muted,#6E6E73);cursor:pointer;padding:6px;}
-.vl-lm-card h2{margin:0 0 6px;font-size:1.375rem;font-weight:600;color:var(--ink,#1D1D1F);}
-.vl-lm-lede{margin:0 0 20px;font-size:0.8125rem;line-height:1.5;color:var(--muted,#6E6E73);}
+.vl-lm-close{position:absolute;top:12px;right:14px;background:none;border:none;font-size:22px;line-height:1;color:var(--muted,#595647);cursor:pointer;padding:6px;}
+.vl-lm-card h2{margin:0 0 6px;font-size:1.375rem;font-weight:600;color:var(--ink,#14213D);}
+.vl-lm-lede{margin:0 0 20px;font-size:0.8125rem;line-height:1.5;color:var(--muted,#595647);}
 .vl-lm-field{margin-bottom:14px;}
-.vl-lm-field label{display:block;font-weight:700;font-size:0.6875rem;text-transform:uppercase;letter-spacing:0.06em;color:var(--muted,#6E6E73);margin-bottom:5px;}
-.vl-lm-field input{width:100%;padding:10px 12px;border:1px solid var(--line,#D2D2D7);border-radius:9px;font-family:inherit;font-size:0.9rem;background:var(--paper,#fff);color:var(--ink,#1D1D1F);}
-.vl-lm-field input:focus{outline:none;border-color:var(--cx,#0891B2);box-shadow:0 0 0 3px rgba(8,145,178,0.14);}
-.vl-lm-btn{background:var(--ink,#1D1D1F);color:#fff;font-weight:600;font-size:0.875rem;padding:11px 18px;border-radius:999px;border:none;cursor:pointer;width:100%;}
-.vl-lm-btn:hover{background:#1c2d54;}
+.vl-lm-field label{display:block;font-weight:700;font-size:0.6875rem;text-transform:uppercase;letter-spacing:0.06em;color:var(--muted,#595647);margin-bottom:5px;}
+.vl-lm-field input{width:100%;padding:10px 12px;border:1px solid var(--line,#E4E0D3);border-radius:9px;font-family:inherit;font-size:0.9rem;background:var(--paper,#fff);color:var(--ink,#14213D);}
+.vl-lm-field input:focus{outline:none;border-color:var(--cx,#1F685C);box-shadow:0 0 0 3px rgba(8,145,178,0.14);}
+.vl-lm-btn{background:var(--ink,#14213D);color:#fff;font-weight:600;font-size:0.875rem;padding:11px 18px;border-radius:999px;border:none;cursor:pointer;width:100%;}
+.vl-lm-btn:hover{background:#14213D;}
 .vl-lm-btn:disabled{opacity:0.5;cursor:not-allowed;}
-.vl-lm-error{color:var(--advocacy,#4F46E5);font-size:0.75rem;margin-top:10px;min-height:1em;}
+.vl-lm-error{color:var(--advocacy,#14213D);font-size:0.75rem;margin-top:10px;min-height:1em;}
 .vl-lm-links{display:flex;justify-content:space-between;align-items:center;margin-top:18px;flex-wrap:wrap;gap:8px 14px;}
-.vl-lm-links a{font-size:0.75rem;color:var(--cx,#0891B2);text-decoration:none;font-weight:600;}
+.vl-lm-links a{font-size:0.75rem;color:var(--cx,#1F685C);text-decoration:none;font-weight:600;}
 .vl-lm-links a:hover{text-decoration:underline;}
 </style>
 
