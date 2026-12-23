@@ -725,6 +725,7 @@ ensureColumn('campaigns', 'creativeComplete', 'INTEGER DEFAULT 0');
 ensureColumn('campaigns', 'copy_skipped', 'INTEGER DEFAULT 0');
 ensureColumn('campaigns', 'copy_skipped_at', 'TEXT');
 ensureColumn('campaigns', 'copy_skipped_by', 'TEXT');
+ensureColumn('campaigns', 'library_asset_id', 'TEXT'); // Ad Library asset applied to this campaign's copy (2026-12-23)
 // Round 132av — real landing page audit (content/imagery relevance + CTA
 // path performance), cached so the QA panel doesn't need to re-fetch the
 // live page on every render; only refreshed when the "Run landing page
@@ -21324,7 +21325,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-window-102';
+const BUILD_STAMP = '2026-12-31-window-103';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -50156,6 +50157,7 @@ Submit your response via the campaign_intake_turn tool.`;
         // Round 132av — Creative handoff grid's Active/Complete checkboxes.
         creativeActive: body.creativeActive !== undefined ? (body.creativeActive ? 1 : 0) : existing.creativeActive,
         creativeComplete: body.creativeComplete !== undefined ? (body.creativeComplete ? 1 : 0) : existing.creativeComplete,
+        library_asset_id: body.library_asset_id !== undefined ? (body.library_asset_id || null) : existing.library_asset_id,
         copy_skipped: body.copy_skipped !== undefined ? (body.copy_skipped ? 1 : 0) : existing.copy_skipped,
         copy_skipped_at: body.copy_skipped !== undefined ? (body.copy_skipped ? new Date().toISOString() : null) : existing.copy_skipped_at,
         copy_skipped_by: body.copy_skipped !== undefined ? (body.copy_skipped ? (() => { try { const ss = authenticate(req); return ss && (ss.name || ss.email) || null; } catch (e) { return null; } })() : null) : existing.copy_skipped_by,
@@ -50395,6 +50397,7 @@ Submit your response via the campaign_intake_turn tool.`;
       addCol('approvedAssetSummary', body.approvedAssetSummary !== undefined, merged.approvedAssetSummary);
       addCol('creativeActive', body.creativeActive !== undefined, merged.creativeActive);
       addCol('creativeComplete', body.creativeComplete !== undefined, merged.creativeComplete);
+      addCol('library_asset_id', body.library_asset_id !== undefined, merged.library_asset_id);
       addCol('copy_skipped', body.copy_skipped !== undefined, merged.copy_skipped);
       addCol('copy_skipped_at', body.copy_skipped !== undefined, merged.copy_skipped_at);
       addCol('copy_skipped_by', body.copy_skipped !== undefined, merged.copy_skipped_by);
