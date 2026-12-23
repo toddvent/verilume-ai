@@ -21150,6 +21150,9 @@ const FD_REGISTRY = [
   { key: 'ga4-city', mount: 'ga4-city', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], title: 'Website traffic by city and DMA', tab: 'dataScientist', tabLabel: 'Google Analytics (GA4)', subjects: ['channel'], needs: ['list', 'compare', 'number'], words: ['city', 'dma', 'market', 'sessions by city', 'sessions by dma'] },
   { key: 'creative-pipeline', mount: 'creative-pipeline', functions: ['Marketing','Creative'], roles: ['Marketer','Creative','Executive'], title: 'Creative pipeline', tab: 'brand', tabLabel: 'Brand Dashboard', subjects: ['campaign'], needs: ['list', 'number'], words: ['creative pipeline', 'assets due', 'assets past due', 'creative in qa', 'creative gate', 'creative due'] },
   { key: 'web-engagement', mount: 'web-engagement', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], title: 'Website engagement by channel group', tab: 'dataScientist', tabLabel: 'Media Science', subjects: ['channel'], needs: ['list', 'compare', 'number'], words: ['website engagement', 'engagement rate', 'sessions by channel', 'channel group', 'engaged sessions'] },
+  { key: 'dp-search', mount: 'dp-search', functions: ['Performance Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], title: 'Search by publisher and Brand vs Non-Brand', tab: 'dataScientist', tabLabel: 'Media Science', subjects: ['channel'], needs: ['list', 'compare', 'number'], words: ['search by publisher','brand search','non-brand search','google bing','search cost per lead','brand vs non-brand','sem'] },
+  { key: 'dp-creative', mount: 'dp-creative', functions: ['Performance Marketing','Media Science','Creative'], roles: ['Analyst','Marketer','Executive'], title: 'Social and display by tactic and creative offer', tab: 'dataScientist', tabLabel: 'Media Science', subjects: ['channel','creative'], needs: ['list', 'compare', 'number'], words: ['creative offer','social by offer','display by tactic','prospecting retargeting','ad name performance','social creative'] },
+  { key: 'dp-region', mount: 'dp-region', functions: ['Performance Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], title: 'Search by region', tab: 'dataScientist', tabLabel: 'Media Science', subjects: ['channel','geography'], needs: ['list', 'compare', 'number'], words: ['search by region','regional search','search region performance','antarctica arctic europe search'] },
   { key: 'meta-performance', mount: 'meta-performance', functions: ['Performance Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], title: 'Meta performance by campaign, ad set and ad', tab: 'dataScientist', tabLabel: 'Meta', subjects: ['campaign','channel'], needs: ['list', 'compare', 'number'], words: ['meta performance','meta campaigns','facebook performance','instagram performance','meta ads report','cost per result','meta ad sets'] },
   { key: 'meta-trend', mount: 'meta-trend', functions: ['Performance Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], title: 'Meta trend and commentary', tab: 'dataScientist', tabLabel: 'Meta', subjects: ['channel'], needs: ['trend', 'compare', 'number'], words: ['meta trend','meta spend trend','facebook trend','paid social trend','meta commentary'] },
   { key: 'meta-creative', mount: 'meta-creative', functions: ['Creative','Performance Marketing'], roles: ['Analyst','Marketer'], title: 'Meta creative: hook and hold', tab: 'dataScientist', tabLabel: 'Meta', subjects: ['campaign'], needs: ['list', 'compare'], words: ['hook rate','hold rate','meta creative','video thruplay','creative fatigue','quality ranking'] },
@@ -21344,7 +21347,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-window-104';
+const BUILD_STAMP = '2026-12-31-window-105';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -60703,6 +60706,74 @@ Submit the rewritten copy with the submit_copy tool.`;
       const by = {}; rows.forEach(r => { const we = aliasVal(r, 'weekEnding'); const k = we + '|' + r.channel; const o = by[k] || (by[k] = { weekEnding: we, channel: r.channel, impressions: 0, clicks: 0, spend: 0, leads: 0, calls: 0 });
         ['impressions', 'clicks', 'spend', 'leads', 'calls'].forEach(f => { o[f] += Number(r[f]) || 0; }); });
       return sendJson(res, 200, { accountId, weeks: Object.values(by), rowCount: rows.length });
+    }
+    // GET /api/accounts/:id/digital-detail?view=search|creative|region&from=&to=&channel= (2026-12-23). Reads the digital performance upload
+    // (account_digital_performance) at its detail grains for three Data Visualizer cards: search by publisher and Brand vs Non-Brand, social and
+    // display by tactic and creative offer, search by region. Months are included when they overlap the date window.
+    if (req.method === 'GET' && parts.length === 4 && parts[0] === 'api' && parts[1] === 'accounts' && parts[3] === 'digital-detail'){
+      const accountId = decodeURIComponent(parts[2]);
+      if (!requireAccount(req, res, accountId)) return;
+      const qs = new URL(req.url, 'http://localhost').searchParams;
+      const view = ['search', 'creative', 'region'].includes(qs.get('view')) ? qs.get('view') : 'search';
+      const isoOk = v => /^\d{4}-\d{2}-\d{2}$/.test(String(v || ''));
+      const fromD = isoOk(qs.get('from')) ? qs.get('from') : null, toD = isoOk(qs.get('to')) ? qs.get('to') : null;
+      const inWin = r => { const y = Number(r.year), m = Number(r.month); if (!y || !m) return false; const st = y + '-' + String(m).padStart(2, '0') + '-01'; const en = new Date(Date.UTC(y, m, 0)).toISOString().slice(0, 10); return (!fromD || en >= fromD) && (!toD || st <= toD); };
+      const all = db.prepare('SELECT * FROM account_digital_performance WHERE accountId = ?').all(accountId).filter(inWin).map(r => ({ year: Number(r.year), month: Number(r.month), grain: aliasVal(r, 'grain'), channel: aliasVal(r, 'channel') || '', publisher: aliasVal(r, 'publisher') || '', tactic: aliasVal(r, 'tactic') || '', keywordType: aliasVal(r, 'keywordType') || '', region: aliasVal(r, 'region') || '', creativeOffer: aliasVal(r, 'creativeOffer') || '', impressions: Number(r.impressions) || 0, clicks: Number(r.clicks) || 0, spend: Number(r.spend) || 0, leads: Number(r.leads) || 0, calls: Number(r.calls) || 0 }));
+      const group = (rows, fieldsOf) => { const m = new Map(); rows.forEach(r => { const f = fieldsOf(r); const k = JSON.stringify(f); const o = m.get(k) || Object.assign({}, f, { spend: 0, impressions: 0, clicks: 0, leads: 0, calls: 0 }); o.spend += r.spend; o.impressions += r.impressions; o.clicks += r.clicks; o.leads += r.leads; o.calls += r.calls; m.set(k, o); }); return Array.from(m.values()); };
+      const fin = (o, totalSpend) => Object.assign(o, { spend: Math.round(o.spend * 100) / 100, leads: Math.round(o.leads * 10) / 10, calls: Math.round(o.calls * 10) / 10, ctr: o.impressions ? o.clicks / o.impressions * 100 : null, cpc: o.clicks ? o.spend / o.clicks : null, cpl: o.leads > 0 ? o.spend / o.leads : null, share: totalSpend ? o.spend / totalSpend : null });
+      let rows = [], note = '', labelOf = r => '', title = '', channels = null, used = [];
+      if (view === 'search'){
+        const split = all.filter(r => r.grain === 'split' && (r.channel === 'Brand Search' || r.channel === 'Non-Brand Search'));
+        if (split.length){ used = split; rows = group(split, r => ({ publisher: r.publisher || 'Not named in the file', keywordType: r.channel === 'Brand Search' ? 'Brand' : 'Non-Brand' })); title = 'Search spend by publisher and keyword type'; }
+        else {
+          used = all.filter(r => r.grain === 'overview' && r.channel === 'Paid Search (total)');
+          rows = group(used, r => ({ publisher: r.publisher || 'Not named in the file', keywordType: 'All search' }));
+          title = 'Search spend by publisher'; note = 'This account has no Brand vs Non-Brand search split on file for these dates, so search shows by publisher only. Upload the Brand and Non-Brand sheet to split it.';
+        }
+        labelOf = r => r.publisher + (r.keywordType && r.keywordType !== 'All search' ? ' ' + r.keywordType : '');
+      } else if (view === 'creative'){
+        const chs = ['Paid Social', 'Programmatic Display', 'Remarketing'];
+        const det = all.filter(r => r.grain === 'detail' && chs.includes(r.channel));
+        channels = chs.map(c => ({ channel: c, spend: Math.round(det.filter(r => r.channel === c).reduce((a, r) => a + r.spend, 0)), rows: det.filter(r => r.channel === c).length }));
+        const ch = chs.includes(qs.get('channel')) ? qs.get('channel') : ((channels.find(c => c.rows) || channels[0]).channel);
+        used = det.filter(r => r.channel === ch);
+        rows = group(used, r => ({ publisher: r.publisher || '', tactic: r.tactic || '', creativeOffer: r.creativeOffer || '(not named)' }));
+        title = ch + ' by ' + (ch === 'Paid Social' ? 'creative offer' : 'tactic and ad'); note = ch;
+        labelOf = r => r.creativeOffer + (r.tactic ? ' (' + r.tactic + ')' : '');
+      } else {
+        used = all.filter(r => r.grain === 'detail' && r.channel === 'Paid Search (total)' && r.region);
+        rows = group(used, r => ({ region: r.region }));
+        title = 'Search spend by region'; labelOf = r => r.region;
+        note = 'Region is the Region column from the agency search detail sheet, exactly as the agency labels it. It can be a destination or market rather than a geography. Social and display files carry no region, so this card covers search.';
+      }
+      const totalSpend = rows.reduce((a, r) => a + r.spend, 0);
+      rows.forEach(r => fin(r, totalSpend));
+      rows.sort((a, b) => b.spend - a.spend);
+      const T = rows.reduce((a, r) => { a.spend += r.spend; a.impressions += r.impressions; a.clicks += r.clicks; a.leads += r.leads; a.calls += r.calls; return a; }, { spend: 0, impressions: 0, clicks: 0, leads: 0, calls: 0 });
+      const totals = fin(Object.assign({}, T), T.spend);
+      const mon = Array.from(new Set(used.map(r => r.year * 100 + r.month))).sort();
+      const fmt$ = v => '$' + Math.round(v).toLocaleString('en-US');
+      const commentary = [], executive = [];
+      if (rows.length && totalSpend > 0){
+        const top = rows[0];
+        commentary.push({ tone: 'headline', text: labelOf(top) + ' takes the most spend, ' + fmt$(top.spend) + ' or ' + Math.round(top.share * 100) + '% of the ' + fmt$(totalSpend) + ' in this window.' });
+        const eligible = rows.filter(r => r.leads > 0 && r.share >= 0.05 && r.cpl != null);
+        if (eligible.length >= 2){
+          const best = eligible.reduce((a, b) => b.cpl < a.cpl ? b : a), worst = eligible.reduce((a, b) => b.cpl > a.cpl ? b : a);
+          commentary.push({ tone: 'up', text: 'Lowest cost per lead among the larger lines: ' + labelOf(best) + ' at ' + fmt$(best.cpl) + '.' });
+          if (worst !== best) commentary.push({ tone: 'down', text: 'Highest cost per lead among the larger lines: ' + labelOf(worst) + ' at ' + fmt$(worst.cpl) + ', ' + (worst.cpl / best.cpl).toFixed(1) + ' times the lowest.' });
+        }
+        const noLeads = rows.filter(r => r.share >= 0.03 && r.leads <= 0);
+        if (noLeads.length) commentary.push({ tone: 'flag', text: noLeads.length + ' line' + (noLeads.length === 1 ? '' : 's') + ' with at least 3% of spend report no leads: ' + noLeads.slice(0, 3).map(labelOf).join(', ') + '. Check that lead tracking is set up for them before reading the cost per lead.' });
+        if (view === 'search'){
+          const b = rows.filter(r => r.keywordType === 'Brand'), nb = rows.filter(r => r.keywordType === 'Non-Brand');
+          if (b.length && nb.length){ const bs = b.reduce((a, r) => a + r.spend, 0), nbs = nb.reduce((a, r) => a + r.spend, 0), bl = b.reduce((a, r) => a + r.leads, 0), nl = nb.reduce((a, r) => a + r.leads, 0);
+            commentary.push({ tone: 'note', text: 'Brand search is ' + Math.round(bs / (bs + nbs) * 100) + '% of search spend' + (bl > 0 && nl > 0 ? ' at ' + fmt$(bs / bl) + ' per lead; Non-Brand is ' + fmt$(nbs / nl) + ' per lead.' : '.') }); }
+        }
+      } else commentary.push({ tone: 'note', text: 'No rows on file for this view in these dates.' + (note && view !== 'creative' ? ' ' + note : '') });
+      if (mon.length) commentary.push({ tone: 'guide', text: 'Months in this window: ' + mon.length + ' (' + String(mon[0]).replace(/(\d{4})(\d{2})/, '$1-$2') + ' to ' + String(mon[mon.length - 1]).replace(/(\d{4})(\d{2})/, '$1-$2') + '). Figures come from the uploaded agency file, so they are only as current as the last upload.' });
+      commentary.slice(0, 3).forEach(c => executive.push(c));
+      return sendJson(res, 200, { view, title, note: view === 'creative' ? '' : note, channel: view === 'creative' ? note : null, channels, window: { from: fromD, to: toD }, months: mon.length, totals, rows: rows.slice(0, 200), chart: { labels: rows.slice(0, 12).map(labelOf), values: rows.slice(0, 12).map(r => Math.round(r.spend)) }, commentary, executive });
     }
     if (req.method === 'GET' && parts.length === 4 && parts[0] === 'api' && parts[1] === 'accounts' && parts[3] === 'digital-performance'){
       const accountId = decodeURIComponent(parts[2]);
