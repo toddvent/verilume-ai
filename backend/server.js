@@ -1577,6 +1577,8 @@ function ccDb(campaign){
   if (!campaign || !campaign.__idea) return db;
   return { prepare: sql => db.prepare(String(sql).replace(/campaign_copy_interviews/g, 'cx_idea_copy_interviews')) };
 }
+ensureColumn('cx_ideas', 'headline_mode', "TEXT DEFAULT 'exact'");
+ensureColumn('cx_ideas', 'details_mode', "TEXT DEFAULT 'inspiration'");
 const AD_LIBRARY_CATEGORIES = ['Long format', 'Video script', 'Digital ad', 'Print'];
 function ideaAsCampaign(row){
   if (!row) return null;
@@ -1585,7 +1587,7 @@ function ideaAsCampaign(row){
   return {
     id: g('id'), accountId: g('account_id'), name: g('name'), __idea: true,
     stage: g('stage') || '', segment: g('audiences') || '', productGroups: g('product_groups') || '', creativeFocusGroups: g('creative_focus') || '',
-    primaryKpi: g('primary_kpi') || '', keyMessage: [headline, details].filter(Boolean).join(headline && details ? '. ' : ''), keyMessageMode: headline ? 'exact' : 'descriptive',
+    primaryKpi: g('primary_kpi') || '', keyMessage: headline, keyMessageMode: (g('headline_mode') === 'inspiration') ? 'descriptive' : 'exact', __details: details, __detailsMode: (g('details_mode') === 'exact') ? 'exact' : 'inspiration',
     channels: g('channels') || '', campaignType: '', businessInitiative: '', roleStyle: '', mandatoryPhrase: '', status: 'Idea'
   };
 }
@@ -1596,7 +1598,7 @@ function getCampaignOrIdea(id){
 function ideaOut(r){
   const g = k => aliasVal(r, k);
   return { id: g('id'), name: g('name'), stage: g('stage') || '', audiences: g('audiences') || '', productGroups: g('product_groups') || '', creativeFocus: g('creative_focus') || '', primaryKpi: g('primary_kpi') || '',
-    headline: g('headline') || '', details: g('details') || '', channels: g('channels') || '', createdAt: g('created_at'), updatedAt: g('updated_at') || null, createdBy: g('created_by') || '' };
+    headline: g('headline') || '', headlineMode: g('headline_mode') === 'inspiration' ? 'inspiration' : 'exact', details: g('details') || '', detailsMode: g('details_mode') === 'exact' ? 'exact' : 'inspiration', channels: g('channels') || '', createdAt: g('created_at'), updatedAt: g('updated_at') || null, createdBy: g('created_by') || '' };
 }
 function libraryOut(r){
   const g = k => aliasVal(r, k);
@@ -37592,7 +37594,7 @@ CAMPAIGN CONTEXT:
 - Audience/Segment: ${campaign.segment || '(not set)'}${exclusionPromptLine(campaign)}
 ${audienceLabel ? `- THIS DRAFT IS FOR ONE SPECIFIC AUDIENCE, NOT THE WHOLE CAMPAIGN: "${audienceLabel}" -- write to speak directly to this audience, not a generic campaign-wide reader. If this audience implies a different angle, urgency, or level of familiarity with the brand than a first-time visitor, reflect that.\n${audienceStanceBlock(audienceLabel)}\n` : `${NO_MONITORING_RULES}\n`}- Primary KPI: ${campaign.primaryKpi || '(not set)'}
 - Key Message, if any${campaign.keyMessageMode === 'descriptive' ? ' (a DESCRIPTIVE brief -- write real copy that captures this direction in your own words, do not quote it verbatim)' : ''}: ${campaign.keyMessage || '(none supplied)'}
-${keyMessageHeadlineRule(campaign)}- Campaign writing style, if the account has one on file: ${campaign.roleStyle || '(none set -- use your own best judgment, grounded in the brand voice guide above)'}
+${keyMessageHeadlineRule(campaign)}${campaign.__details ? '- Details supplied by the team' + (campaign.__detailsMode === 'exact' ? ' (USE EXACTLY AS WRITTEN: keep every name, figure, date and offer term word for word; do not change or add to them)' : ' (use as inspiration: capture the direction in your own words, do not quote them verbatim)') + ': ' + campaign.__details + '\n' : ''}- Campaign writing style, if the account has one on file: ${campaign.roleStyle || '(none set -- use your own best judgment, grounded in the brand voice guide above)'}
 - Channels this copy will run on: ${channelsText || '(not yet set on this campaign -- write copy that reads naturally across channels)'}
 - Creative Focus / destination${campaign.creativeFocusGroups && campaign.creativeFocusGroups.includes(',') ? 's' : ''}, if set: ${campaign.creativeFocusGroups || '(none set)'}
 ${campaign.mandatoryPhrase ? `- MANDATORY PHRASE (required verbatim, word-for-word, somewhere in the copy -- this is not optional, its absence is a compliance failure): "${campaign.mandatoryPhrase}"\n` : ''}${campaignTypeBriefContext(campaign)}${businessInitiativeBriefContext(campaign)}
@@ -64023,17 +64025,18 @@ Submit the rewritten copy with the submit_copy tool.`;
           const name = clip(body.name, 160);
           if (!name) return sendJson(res, 400, { error: 'Give the idea a name, for example Black Friday.' });
           const f = { stage: clip(body.stage, 60), audiences: clip(body.audiences, 600), product_groups: clip(body.productGroups, 600), creative_focus: clip(body.creativeFocus, 600),
-            primary_kpi: clip(body.primaryKpi, 160), headline: clip(body.headline, 300), details: clip(body.details, 4000), channels: clip(body.channels, 600) };
+            primary_kpi: clip(body.primaryKpi, 160), headline: clip(body.headline, 300), details: clip(body.details, 4000), channels: clip(body.channels, 600),
+            headline_mode: body.headlineMode === 'inspiration' ? 'inspiration' : 'exact', details_mode: body.detailsMode === 'exact' ? 'exact' : 'inspiration' };
           if (body.id){
             const ex = db.prepare('SELECT id FROM cx_ideas WHERE id = ? AND account_id = ? AND archived_at IS NULL').get(String(body.id), accountId);
             if (!ex) return sendJson(res, 404, { error: 'idea not found' });
-            db.prepare('UPDATE cx_ideas SET name = ?, stage = ?, audiences = ?, product_groups = ?, creative_focus = ?, primary_kpi = ?, headline = ?, details = ?, channels = ?, updated_at = ? WHERE id = ?')
-              .run(name, f.stage, f.audiences, f.product_groups, f.creative_focus, f.primary_kpi, f.headline, f.details, f.channels, now, String(body.id));
+            db.prepare('UPDATE cx_ideas SET name = ?, stage = ?, audiences = ?, product_groups = ?, creative_focus = ?, primary_kpi = ?, headline = ?, details = ?, channels = ?, headline_mode = ?, details_mode = ?, updated_at = ? WHERE id = ?')
+              .run(name, f.stage, f.audiences, f.product_groups, f.creative_focus, f.primary_kpi, f.headline, f.details, f.channels, f.headline_mode, f.details_mode, now, String(body.id));
             return sendJson(res, 200, { idea: ideaOut(db.prepare('SELECT * FROM cx_ideas WHERE id = ?').get(String(body.id))) });
           }
           const id = 'IDEA-' + generateId('I').replace(/^I-?/, '');
-          db.prepare('INSERT INTO cx_ideas (id, account_id, name, stage, audiences, product_groups, creative_focus, primary_kpi, headline, details, channels, created_by, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
-            .run(id, accountId, name, f.stage, f.audiences, f.product_groups, f.creative_focus, f.primary_kpi, f.headline, f.details, f.channels, who, now, now);
+          db.prepare('INSERT INTO cx_ideas (id, account_id, name, stage, audiences, product_groups, creative_focus, primary_kpi, headline, details, channels, headline_mode, details_mode, created_by, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
+            .run(id, accountId, name, f.stage, f.audiences, f.product_groups, f.creative_focus, f.primary_kpi, f.headline, f.details, f.channels, f.headline_mode, f.details_mode, who, now, now);
           return sendJson(res, 201, { idea: ideaOut(db.prepare('SELECT * FROM cx_ideas WHERE id = ?').get(id)) });
         }
         if (req.method === 'DELETE' && parts.length === 5){
