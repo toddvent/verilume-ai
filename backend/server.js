@@ -10040,6 +10040,26 @@ function exactPhrasePromptBlock(phrases){
   return `\nBRAND EXACT PHRASES (human-entered; copy these word for word, with this spelling and capitalisation, never paraphrased, shortened or pluralised differently):\n${phrases.map(p => `- "${p.text}" — ${ruleText[p.rule] || ruleText['when-fits']}${p.note ? `. Usage: ${p.note}` : ''}`).join('\n')}\n`;
 }
 async function exactPhraseContextForAccount(accountId){ return exactPhrasePromptBlock(accountExactPhrases(accountId)); }
+// 2026-12-23: one shared set of brand rules for every copy prompt (Inspiration, campaign contests, scoring, single-shot drafts, PR). Exact phrases, Terms to Avoid (a hard rule), Brand Keywords and Product Keywords, read live from the account.
+async function brandGuardrailContext(account, opts){
+  opts = opts || {};
+  try {
+    const accountId = account && account.accountId; if (!accountId) return '';
+    const row = db.prepare('SELECT brandKeywordsJson FROM accounts WHERE accountId = ?').get(accountId);
+    let parsed = null; try { parsed = row && row.brandKeywordsJson ? JSON.parse(row.brandKeywordsJson) : null; } catch (e){ parsed = null; }
+    const list = k => (parsed && Array.isArray(parsed[k])) ? parsed[k].map(x => String(x || '').trim()).filter(Boolean).slice(0, 60) : [];
+    const lines = [];
+    if (!opts.keywordsOnly){
+      const ep = exactPhrasePromptBlock(accountExactPhrases(accountId)); if (ep) lines.push(ep.trim());
+      const avoid = list('negative');
+      if (avoid.length) lines.push('TERMS TO AVOID (hard rule set by the brand: never use any of these words or phrases, in any form): ' + avoid.map(w => '"' + w + '"').join(', '));
+    }
+    const bk = list('brand'), pk = list('product');
+    if (bk.length) lines.push('Approved Brand Keywords (emotional/voice signal; use where they fit naturally): ' + bk.join(', '));
+    if (pk.length) lines.push('Approved Product Keywords (what this brand sells; use where they fit naturally): ' + pk.join(', '));
+    return lines.length ? '\n' + lines.join('\n') + '\n' : '';
+  } catch (e){ return ''; }
+}
 // 2026-10-18 (Test 4 note 1) — audience copy must be personal without sounding like surveillance or a mail merge.
 // A draft may speak to what an audience wants and where they are in their relationship with the brand. It may not tell the reader
 // what we saw them do. The stance below goes into the drafting prompt for audience-specific and campaign-wide copy alike, and
@@ -21304,7 +21324,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-window-99';
+const BUILD_STAMP = '2026-12-31-window-101';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -33129,7 +33149,7 @@ async function generateMessagingCopyViaAI(campaign, account, opts){
         modelReadoutContext += await experienceEvidenceContext(account.accountId, g);
       }
     }
-    const sampleContext = (await brandWritingSampleContext(account.accountId)) + (await brandCopyWebsiteExampleContext(account.accountId)) + (await creativeJobDecisionContext(account.accountId)) + (await trainingDigestRollupContext(account.accountId)) + (await liveGuardrailContext(account.accountId)) + (await websiteProfileContext(account.accountId)) + brandWritingSampleStyleContext(account.accountId, 'consumer_marketing') + modelReadoutContext;
+    const sampleContext = (await brandWritingSampleContext(account.accountId)) + (await brandCopyWebsiteExampleContext(account.accountId)) + (await creativeJobDecisionContext(account.accountId)) + (await trainingDigestRollupContext(account.accountId)) + (await liveGuardrailContext(account.accountId)) + (await websiteProfileContext(account.accountId)) + brandWritingSampleStyleContext(account.accountId, 'consumer_marketing') + modelReadoutContext + (await brandGuardrailContext(account, { keywordsOnly: true }));
     let competitorContext = '';
     if (account.competitorsJson){
       try {
@@ -33842,7 +33862,7 @@ async function buildPrCorpCommPrompt(account, docType, brief){
   // product/creative-market scoped audience findings meant for consumer-
   // facing campaign copy (see generateMessagingCopyViaAI above), not
   // PR/Corp Comm, which has no product-group concept of its own.
-  const sampleContext = prProfileContext(account.accountId, brief, docType) + (await prCorpCommSampleContext(account.accountId)) + (await brandCopyWebsiteExampleContext(account.accountId)) + (await prCorpCommDecisionContext(account.accountId)) + (await liveGuardrailContext(account.accountId)) + (await websiteProfileContext(account.accountId)) + brandWritingSampleStyleContext(account.accountId, 'pr');
+  const sampleContext = prProfileContext(account.accountId, brief, docType) + (await prCorpCommSampleContext(account.accountId)) + (await brandCopyWebsiteExampleContext(account.accountId)) + (await prCorpCommDecisionContext(account.accountId)) + (await liveGuardrailContext(account.accountId)) + (await websiteProfileContext(account.accountId)) + brandWritingSampleStyleContext(account.accountId, 'pr') + (await brandGuardrailContext(account, { keywordsOnly: true }));
   // 2026-09-12 — Competitive Positioning, mirroring the same block
   // generateMessagingCopyViaAI() builds from account.competitorsJson
   // (which buildPrCorpCommPrompt never read before today). Same "internal
@@ -36848,7 +36868,7 @@ function scoreComplianceHeuristically(copyText, account, campaign){
 const SCORE_CACHE = new Map();
 async function scoreDraftCopy(copyText, campaign, account, extraBrandContext){
   if (extraBrandContext === undefined && account && account.accountId){
-    try { extraBrandContext = (await brandWritingSampleContext(account.accountId, { creativeMarket: campaignCreativeMarketScope(campaign) })) + (await creativeJobDecisionContext(account.accountId)) + (await exactPhraseContextForAccount(account.accountId)); } catch (e){ extraBrandContext = ''; }
+    try { extraBrandContext = (await brandGuardrailContext(account)) + (await brandWritingSampleContext(account.accountId, { creativeMarket: campaignCreativeMarketScope(campaign) })) + (await creativeJobDecisionContext(account.accountId)); } catch (e){ extraBrandContext = ''; }
   }
   let key = null;
   try {
@@ -36866,12 +36886,12 @@ async function scoreDraftCopyUncached(copyText, campaign, account, extraBrandCon
   }
   // r41: every caller scores with the same brand inputs. The contest passes the writing samples, saved decisions and exact phrases; the score panels under a saved draft passed nothing, so the same copy scored differently there.
   if (extraBrandContext === undefined && account && account.accountId){
-    try { extraBrandContext = (await brandWritingSampleContext(account.accountId, { creativeMarket: campaignCreativeMarketScope(campaign) })) + (await creativeJobDecisionContext(account.accountId)) + (await exactPhraseContextForAccount(account.accountId)); } catch (e){ extraBrandContext = ''; }
+    try { extraBrandContext = (await brandGuardrailContext(account)) + (await brandWritingSampleContext(account.accountId, { creativeMarket: campaignCreativeMarketScope(campaign) })) + (await creativeJobDecisionContext(account.accountId)); } catch (e){ extraBrandContext = ''; }
   }
   if (process.env.ANTHROPIC_API_KEY){
     try {
       const voiceGuide = (account.voiceGuideText || '').slice(0, 4000);
-      const brandExtra = String(extraBrandContext || '').slice(0, 3000);
+      const brandExtra = String(extraBrandContext || '').slice(0, 4500);
       // Same Vision Statement context the drafting prompts now receive
       // (generateMessagingCopyViaAI/generateInterviewCandidateCopy above) —
       // the compliance judge should be checking copy against the same full
@@ -36890,7 +36910,7 @@ RELEVANCE: judge four parts separately and report each. objectiveFit 0-40 (serve
 COMPLIANCE (this is the BRAND FIT score, 0-100; start at 100 and list every deduction in brandDeductions with its points, so the reader can see exactly where each missing point went): how well this copy honors the brand voice guide, vision statement and writing samples below and avoids risky/absolute claims (guarantees, cures, "100% safe", etc). 100 = fully compliant; deduct per real issue, and name each one specifically in complianceFlags.
 BRAND VOICE GUIDE:
 ${voiceGuide || '(none on file)'}
-${brandExtra ? `BRAND WRITING SAMPLES AND SAVED DECISIONS (the voice in practice; judge how close this copy sits to it):\n${brandExtra}\n` : ''}${visionStatement ? `BRAND VISION STATEMENT (the voice's north-star — copy that drifts from this is worth flagging too): ${visionStatement}\n` : ''}${longformVoiceExample ? `APPROVED VOICE CONTEST PARAGRAPH (the voice in a finished piece; judge register and rhythm, not facts):\n${longformVoiceExample}\n` : ''}
+${brandExtra ? `BRAND RULES, WRITING SAMPLES AND SAVED DECISIONS (any TERMS TO AVOID listed here that appear in the copy are a compliance failure; exact phrases must be honored as stated; the rest shows the voice in practice, so judge how close this copy sits to it):\n${brandExtra}\n` : ''}${visionStatement ? `BRAND VISION STATEMENT (the voice's north-star — copy that drifts from this is worth flagging too): ${visionStatement}\n` : ''}${longformVoiceExample ? `APPROVED VOICE CONTEST PARAGRAPH (the voice in a finished piece; judge register and rhythm, not facts):\n${longformVoiceExample}\n` : ''}
 ${campaign.mandatoryPhrase ? `MANDATORY PHRASE (required verbatim, word-for-word, somewhere in the copy — its absence is a compliance failure, flag it by name in complianceFlags if missing): "${campaign.mandatoryPhrase}"\n` : ''}${(campaign.keyMessageMode === 'exact' && campaign.keyMessage) ? `KEY MESSAGE — EXACT/VERBATIM MODE (this account set Key Message to required-verbatim, not directional; it must appear word-for-word somewhere in the copy — if the copy only paraphrases or reworks it, that is a compliance failure, flag it by name in complianceFlags): "${campaign.keyMessage}"\n` : ''}
 
 SCOPE RULE: this is body copy only. Terms and conditions, legal disclaimers, fine print, offer restrictions and legal footers are added later by the team and are never part of this copy. Do NOT lower either score, add a flag, or add a deduction because they are absent, and do not ask for them. If the copy states an offer, judge it as written.
@@ -40008,7 +40028,7 @@ async function runCandidateInterview(campaign, account, audienceLabel, runOpts){
   // context chain is its own separate, narrower thing (samples + creative
   // job decisions only) by standing convention, not an oversight. A
   // candidate for a future round, not this one.
-  const sampleContext = (await brandWritingSampleContext(account.accountId, { creativeMarket: campaignCreativeMarketScope(campaign) })) + (await creativeJobDecisionContext(account.accountId)) + (await exactPhraseContextForAccount(account.accountId));
+  const sampleContext = (await brandGuardrailContext(account)) + (await brandWritingSampleContext(account.accountId, { creativeMarket: campaignCreativeMarketScope(campaign) })) + (await creativeJobDecisionContext(account.accountId));
   const configuredVendors = defaultOnly ? [] : INTERVIEW_VENDOR_REGISTRY.filter(v => !!process.env[v.envVar]);
   // 2026-09-23 fix, per Todd's report ("signal is aborted... took much
   // longer this time" after the client timeout was already raised to
@@ -40105,7 +40125,7 @@ async function runCandidateInterview(campaign, account, audienceLabel, runOpts){
 // 2026-10-17 — the contest step on top of a default (Anthropic-only) draft: every configured partner drafts once, in parallel, is scored,
 // and is appended to the interview with the next "Option N" labels (shuffled among themselves). Already-stored candidates are untouched.
 async function extendCandidateInterviewWithContest(campaign, account, audienceLabel, existing){
-  const sampleContext = (await brandWritingSampleContext(account.accountId, { creativeMarket: campaignCreativeMarketScope(campaign) })) + (await creativeJobDecisionContext(account.accountId)) + (await exactPhraseContextForAccount(account.accountId));
+  const sampleContext = (await brandGuardrailContext(account)) + (await brandWritingSampleContext(account.accountId, { creativeMarket: campaignCreativeMarketScope(campaign) })) + (await creativeJobDecisionContext(account.accountId));
   // Drop any "not configured" placeholder rows an older default run stored, so they never block a partner from being added.
   existing = (existing || []).filter(c => c.configured !== false);
   const have = new Set((existing || []).map(c => c.key));
@@ -54849,7 +54869,7 @@ Write 2-4 sentences telling the Copywriter team the shape of this campaign — w
       // it isn't persisted on the interview row (see the create endpoint's
       // own comment on why the shared sample/decision context is fetched
       // once per request rather than stashed).
-      const sampleContext = (await brandWritingSampleContext(account.accountId, { creativeMarket: campaignCreativeMarketScope(campaign) })) + (await creativeJobDecisionContext(account.accountId)) + (await exactPhraseContextForAccount(account.accountId));
+      const sampleContext = (await brandGuardrailContext(account)) + (await brandWritingSampleContext(account.accountId, { creativeMarket: campaignCreativeMarketScope(campaign) })) + (await creativeJobDecisionContext(account.accountId));
       const audienceLabel = interview.audience || null;
       await Promise.all(pendingCandidates.map(async (c) => {
         try {
@@ -54917,7 +54937,7 @@ Write 2-4 sentences telling the Copywriter team the shape of this campaign — w
         // own "safe to call again" discipline.
         return sendJson(res, 200, { interviewId, candidate: redactCandidatesForClient([candidate])[0] });
       }
-      const sampleContext = (await brandWritingSampleContext(account.accountId, { creativeMarket: campaignCreativeMarketScope(campaign) })) + (await creativeJobDecisionContext(account.accountId)) + (await exactPhraseContextForAccount(account.accountId));
+      const sampleContext = (await brandGuardrailContext(account)) + (await brandWritingSampleContext(account.accountId, { creativeMarket: campaignCreativeMarketScope(campaign) })) + (await creativeJobDecisionContext(account.accountId));
       const audienceLabel = interview.audience || null;
       const opts = { longForm: true, priorApproach: candidate.approach || null };
       try {
@@ -54964,7 +54984,7 @@ Write 2-4 sentences telling the Copywriter team the shape of this campaign — w
       const plc = PLACEMENT_BY_INTERVIEW.get(interviewId) || null;
       const campaignOpt = plc ? Object.assign({}, campaign, { channels: plc.channel, mediaMixJson: null, __placement: plc }) : campaign;
       const audienceLabel = interview.audience || null;
-      const sampleContext = (await brandWritingSampleContext(account.accountId, { creativeMarket: campaignCreativeMarketScope(campaign) })) + (await creativeJobDecisionContext(account.accountId)) + (await exactPhraseContextForAccount(account.accountId));
+      const sampleContext = (await brandGuardrailContext(account)) + (await brandWritingSampleContext(account.accountId, { creativeMarket: campaignCreativeMarketScope(campaign) })) + (await creativeJobDecisionContext(account.accountId));
       const OPT_SCHEMA = { type: 'object', properties: {
         copy: { type: 'string', description: 'The complete rewritten copy, ready to run.' },
         approach: { type: 'string', description: 'One short sentence naming the approach.' },
@@ -55408,7 +55428,7 @@ Submit the rewritten copy with the submit_copy tool.`;
       if (candidate.longCopy){
         return sendJson(res, 200, { interviewId, candidate: redactCandidatesForClient([candidate])[0] });
       }
-      const sampleContext = (await brandWritingSampleContext(account.accountId, { creativeMarket: campaignCreativeMarketScope(campaign) })) + (await creativeJobDecisionContext(account.accountId)) + (await exactPhraseContextForAccount(account.accountId));
+      const sampleContext = (await brandGuardrailContext(account)) + (await brandWritingSampleContext(account.accountId, { creativeMarket: campaignCreativeMarketScope(campaign) })) + (await creativeJobDecisionContext(account.accountId));
       const opts = { longForm: true, priorApproach: candidate.approach || null };
       try {
         const gen = candidateKey === INTERVIEW_ANTHROPIC_SLOT.key
