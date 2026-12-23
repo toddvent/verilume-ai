@@ -8293,7 +8293,7 @@ const CHANNEL_BEST_PRACTICES = {
       { metric: 'Transactional conversion rate — cold prospect, high-consideration', range: '0.01% – 0.10%', tier: 'B', source: "Verilume planning materials", asOf: '2026-09-13', note: "Only 5-25% of engagements typically become a qualified appointment or sale for a cold, high-consideration audience — don't plan revenue off the engagement rate alone." },
       { metric: 'Cost per piece', range: '$0.80/piece ($800 CPM)', tier: 'A', source: "This account's own real, direct-given cost (list + printing + postage) — see round 32g", asOf: '2026-09-12', note: 'Not a benchmark — this is real cost data already live in the Media Plan grid, stronger than any external benchmark. See directMailPlanningReference.costByMailerFormat for format options when scoping a new piece.' }
     ],
-    creativeGuidanceRef: 'print-specs.html (Direct Mail section)',
+    creativeGuidanceRef: 'External Partners > Shared spec catalog (Direct mail)',
     testingNote: 'Response-code or unique-URL/QR tracking is the only honest way to measure — ties to the existing Tracking Link & QR Code Builder. Track engagement (scan/call/claim) and transaction (verified sale) as two separate rates, not one blended "response rate" — they tell different stories and the gap between them is itself a diagnostic (a high engagement rate with a low transaction rate points at offer or follow-up problems, not reach).',
     vsIllustrativeCpm: { inApp: 800, note: 'Cost is real, not benchmark-derived — nothing to reconcile here.' }
   },
@@ -8305,7 +8305,7 @@ const CHANNEL_BEST_PRACTICES = {
       { metric: 'Transactional conversion rate — existing customer', range: '0.10% – 1.50%', tier: 'B', source: "Verilume planning materials", asOf: '2026-09-13', note: 'Existing-customer transaction rates run well above cold-prospect rates — trust and prior purchase history already established.' },
       { metric: 'Cost per piece', range: '$0.71/piece ($710 CPM)', tier: 'A', source: "This account's own real cost data — see round 32g", asOf: '2026-09-12', note: 'Real cost, not a benchmark. See directMailPlanningReference.costByMailerFormat for format options when scoping a new piece.' }
     ],
-    creativeGuidanceRef: 'print-specs.html (Direct Mail section)',
+    creativeGuidanceRef: 'External Partners > Shared spec catalog (Direct mail)',
     testingNote: 'Same as Direct Mail — Prospects: response-code/QR tracking, not A/B in the digital sense. Track engagement and transaction separately, per the note above.',
     vsIllustrativeCpm: { inApp: 710, note: 'Cost is real, not benchmark-derived.' }
   },
@@ -8317,7 +8317,7 @@ const CHANNEL_BEST_PRACTICES = {
       { metric: 'Transactional conversion rate — warm first-party prospect', range: '0.05% – 0.30%', tier: 'B', source: "Verilume planning materials", asOf: '2026-09-13', note: 'Roughly 10-30% of qualified engagements convert to close, depending on the sales process behind this list.' },
       { metric: 'Cost per piece', range: '$0.71/piece ($710 CPM)', tier: 'A', source: "This account's own real cost data — see round 32g", asOf: '2026-09-12', note: 'Real cost, not a benchmark. See directMailPlanningReference.costByMailerFormat for format options when scoping a new piece.' }
     ],
-    creativeGuidanceRef: 'print-specs.html (Direct Mail section)',
+    creativeGuidanceRef: 'External Partners > Shared spec catalog (Direct mail)',
     testingNote: 'Same as other Direct Mail rows — track engagement and transaction as two separate rates.',
     vsIllustrativeCpm: { inApp: 710, note: 'Real cost, not benchmark-derived.' }
   },
@@ -8449,7 +8449,7 @@ const CHANNEL_BEST_PRACTICES = {
     benchmarks: [
       { metric: 'CPM', range: '$13', tier: 'A', source: 'Solomon Partners US Core Media CPM Comparison (via OAAA)', asOf: 'June 2025', note: 'A prior vertical-by-vertical benchmark pass (cxmedia-media-mix-benchmark-research-2026-08-17.md) found no usable channel-mix percentage for most industries in print specifically — this CPM figure is a real, cross-title average, not an industry-specific number.' }
     ],
-    creativeGuidanceRef: 'print-specs.html (Magazine section)',
+    creativeGuidanceRef: 'External Partners > Shared spec catalog (Magazines)',
     testingNote: 'Long lead times, long-tail readership — response can trail weeks behind the insertion date, unlike digital.',
     vsIllustrativeCpm: { inApp: 40, note: 'Notably higher than Solomon\'s $13 broad-average figure — plausible if this account buys premium/niche titles rather than the broad market Solomon averages across; worth confirming which end of the market this account actually buys before treating either number as "right."' }
   },
@@ -8458,17 +8458,17 @@ const CHANNEL_BEST_PRACTICES = {
     benchmarks: [
       { metric: 'CPM', range: '$40', tier: 'A', source: 'Solomon Partners US Core Media CPM Comparison (via OAAA)', asOf: 'June 2025', note: null }
     ],
-    creativeGuidanceRef: 'print-specs.html (Newspaper section)',
+    creativeGuidanceRef: 'External Partners > Shared spec catalog (Newspapers)',
     testingNote: 'Same coded-offer caveat as Magazines.',
     vsIllustrativeCpm: { inApp: 34, note: 'Close to Solomon\'s $40 figure.' }
   },
   'Out-of-Home': {
-    primaryMetrics: ['CPM', 'Reach', 'Format (see ooh-specs.html)'],
+    primaryMetrics: ['CPM', 'Reach', 'Format (see External Partners > Shared spec catalog)'],
     benchmarks: [
       { metric: 'CPM — Bulletins / Posters / Transit Shelters', range: '$2 – $3', tier: 'A', source: 'Solomon Partners US Core Media CPM Comparison (via OAAA)', asOf: 'June 2025', note: null },
       { metric: 'CPM — Digital Place-Based (airport, etc.)', range: '$7', tier: 'A', source: 'Solomon Partners US Core Media CPM Comparison (via OAAA)', asOf: 'June 2025', note: null }
     ],
-    creativeGuidanceRef: 'ooh-specs.html',
+    creativeGuidanceRef: 'External Partners > Shared spec catalog (Out-of-home)',
     testingNote: 'No direct click/response mechanism except QR/promo-code overlays — geo/matched-market holdouts are the honest incrementality read.',
     vsIllustrativeCpm: { inApp: 14, note: 'Meaningfully higher than Solomon\'s $2-7 range across every OOH format — worth a review; OOH is also the format most often cited by industry sources (including this same Solomon data) as the CHEAPEST major channel on a real-impressions basis, which makes the in-app default worth double-checking rather than assuming it needs to stay put.' }
   },
@@ -17776,6 +17776,24 @@ createTableIfNeeded(`
   );
 `);
 
+
+// One-time move (2026-12-23): custom print specs saved on the old Print Ad Specs page become partner ad units, so they can be edited,
+// hidden and costed on External Partners. Idempotent by id; the old rows are kept untouched and GET .../print-specs now returns none.
+try {
+  const oldRows = db.prepare('SELECT * FROM print_specs_custom').all();
+  const nowM = new Date().toISOString();
+  oldRows.forEach(r => {
+    const mid = 'PAU-MIG-' + r.id;
+    if (db.prepare('SELECT id FROM partner_ad_units WHERE id = ?').get(mid)) return;
+    const trim = (Number(r.trimWidthIn) > 0 && Number(r.trimHeightIn) > 0) ? (r.trimWidthIn + ' x ' + r.trimHeightIn + ' in') : '';
+    db.prepare('INSERT INTO partner_ad_units (id, account_id, partner, channel, unit_name, size_label, specs_json, research_unit_cost, cost_basis, cost_source, cost_note, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)')
+      .run(mid, r.accountId, r.publication, r.mediumType === 'Newspaper' ? 'Newspapers' : 'Magazines', r.adFormat, trim || null,
+        JSON.stringify({ dimensions: trim, fileFormat: r.fileFormat || '', color: [r.colorProfile, r.dpi].filter(Boolean).join(', '), notes: r.notes || '' }),
+        null, null, 'manual', 'Moved from the old Print Ad Specs page', r.createdAt || nowM, nowM);
+  });
+  if (oldRows.length) console.log('[partner ad units] moved ' + oldRows.length + ' custom print specs');
+} catch (e) { console.warn('[partner ad units] move of custom print specs skipped:', e.message); }
+
 // Added 2026-08-25 — rate-limit log backing the free assessment's two new
 // public, unauthenticated endpoints (real website fetch + AI-generated
 // readout, both below). No account exists yet at assessment time, so
@@ -21140,7 +21158,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-window-94';
+const BUILD_STAMP = '2026-12-31-window-95';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -63589,9 +63607,8 @@ Submit the rewritten copy with the submit_copy tool.`;
       if (!requireAccount(req, res, accountId)) return;
       const account = db.prepare('SELECT accountId FROM accounts WHERE accountId = ?').get(accountId);
       if (!account) return sendJson(res, 404, { error: 'account not found' });
-      const custom = db.prepare('SELECT * FROM print_specs_custom WHERE accountId = ? ORDER BY createdAt ASC').all(accountId)
-        .map(row => ({ ...row, source: 'custom' }));
-      return sendJson(res, 200, { specs: custom });
+      // Custom print specs now live in partner_ad_units (External Partners); nothing is returned here.
+      return sendJson(res, 200, { specs: [] });
     }
 
     // POST /api/accounts/:id/print-specs — add a custom publication/ad
