@@ -21116,7 +21116,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-window-88';
+const BUILD_STAMP = '2026-12-31-window-89';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -27451,6 +27451,7 @@ function creativeGuestScope(req, accountId){
   return new Set(rows.map(r => aliasVal(r, 'campaignid')));
 }
 function creativeHandoffBuild(campaign){
+  const copySkipped = Number(campaign && campaign.copy_skipped) === 1; // all-or-nothing Copy skip: assets go for release without copy
   let assets = []; try { assets = JSON.parse(aliasVal(campaign, 'approvedCreativeAssetsJson') || '[]'); } catch (e){}
   if (!Array.isArray(assets)) assets = [];
   const out = [], missing = [];
@@ -27462,11 +27463,11 @@ function creativeHandoffBuild(campaign){
     const copy = [];
     Object.keys(versions).forEach(k => {
       const v = versions[k] || {};
-      if (!v.approved) missing.push(`${label} (${k === '_all' ? 'campaign copy' : k}): copy not approved`);
+      if (!v.approved && !copySkipped) missing.push(`${label} (${k === '_all' ? 'campaign copy' : k}): copy not approved`);
       copy.push({ audience: k === '_all' ? '' : k, approved: !!v.approved, approvedAt: v.approvedAt || null, fields: v.fields || {} });
     });
-    if (!copy.length) missing.push(`${label}: no copy yet`);
-    out.push({ asset_id: `${campaign.id}_A${String(idx + 1).padStart(2, '0')}`, channel: a.channel, partner: a.partner || '', ad_format: a.mediaType || '', size_label: a.size || '', width: sz.w, height: sz.h, copy });
+    if (!copy.length && !copySkipped) missing.push(`${label}: no copy yet`);
+    out.push({ asset_id: `${campaign.id}_A${String(idx + 1).padStart(2, '0')}`, channel: a.channel, partner: a.partner || '', ad_format: a.mediaType || '', size_label: a.size || '', width: sz.w, height: sz.h, copy, copy_skipped: copySkipped });
   });
   return { assets: out, missing };
 }
@@ -27474,6 +27475,12 @@ function creativeHandoffRows(handoff, campaign){
   let pkg = {}; try { pkg = JSON.parse(handoff.packagejson) || {}; } catch (e){}
   const j = x => Array.isArray(x) ? x.filter(Boolean).join(' | ') : String(x == null ? '' : x);
   const rows = [];
+  (pkg.assets || []).forEach(a => { if (!(a.copy || []).length && a.copy_skipped){
+    // Copy skipped for the campaign: the asset still appears in the feed, with no copy.
+    rows.push({ campaign_id: handoff.campaignid, campaign_name: (campaign && campaign.name) || handoff.campaignid, handoff_version: handoff.version, approved_by: handoff.decidedbyname || '', approved_at: handoff.decidedat || '',
+      asset_id: a.asset_id, channel: a.channel, partner: a.partner, ad_format: a.ad_format, size_label: a.size_label, width: a.width, height: a.height, audience: '',
+      copy_approved: 'skipped', headline: '', body_copy: '', frames: '', cta_text: '', copy_json: '{}' });
+  } });
   (pkg.assets || []).forEach(a => (a.copy || []).forEach(c => {
     const f = c.fields || {};
     rows.push({ campaign_id: handoff.campaignid, campaign_name: (campaign && campaign.name) || handoff.campaignid, handoff_version: handoff.version, approved_by: handoff.decidedbyname || '', approved_at: handoff.decidedat || '',
