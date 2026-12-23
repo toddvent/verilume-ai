@@ -720,6 +720,11 @@ ensureColumn('campaigns', 'isAdHoc', 'INTEGER DEFAULT 0');
 // campaign shows as active rather than silently defaulting to inactive.
 ensureColumn('campaigns', 'creativeActive', 'INTEGER DEFAULT 1');
 ensureColumn('campaigns', 'creativeComplete', 'INTEGER DEFAULT 0');
+// 2026-12-23 — all-or-nothing campaign Copy skip. snake_case columns, so no schema-identifiers.json change. While copy_skipped = 1 the campaign's creative jobs
+// pass the copy gate without copy approval; each asset is still selected, approved, trafficked and QR-coded as usual.
+ensureColumn('campaigns', 'copy_skipped', 'INTEGER DEFAULT 0');
+ensureColumn('campaigns', 'copy_skipped_at', 'TEXT');
+ensureColumn('campaigns', 'copy_skipped_by', 'TEXT');
 // Round 132av — real landing page audit (content/imagery relevance + CTA
 // path performance), cached so the QA panel doesn't need to re-fetch the
 // live page on every render; only refreshed when the "Run landing page
@@ -49847,6 +49852,9 @@ Submit your response via the campaign_intake_turn tool.`;
         // Round 132av — Creative handoff grid's Active/Complete checkboxes.
         creativeActive: body.creativeActive !== undefined ? (body.creativeActive ? 1 : 0) : existing.creativeActive,
         creativeComplete: body.creativeComplete !== undefined ? (body.creativeComplete ? 1 : 0) : existing.creativeComplete,
+        copy_skipped: body.copy_skipped !== undefined ? (body.copy_skipped ? 1 : 0) : existing.copy_skipped,
+        copy_skipped_at: body.copy_skipped !== undefined ? (body.copy_skipped ? new Date().toISOString() : null) : existing.copy_skipped_at,
+        copy_skipped_by: body.copy_skipped !== undefined ? (body.copy_skipped ? (() => { try { const ss = authenticate(req); return ss && (ss.name || ss.email) || null; } catch (e) { return null; } })() : null) : existing.copy_skipped_by,
         // Round 132be — "Flag this style for future editorial improvements."
         // messagingStyleDigestJson deliberately never carries the literal
         // keyMessage/longformCopy text — see this migration's ensureColumn
@@ -50083,6 +50091,9 @@ Submit your response via the campaign_intake_turn tool.`;
       addCol('approvedAssetSummary', body.approvedAssetSummary !== undefined, merged.approvedAssetSummary);
       addCol('creativeActive', body.creativeActive !== undefined, merged.creativeActive);
       addCol('creativeComplete', body.creativeComplete !== undefined, merged.creativeComplete);
+      addCol('copy_skipped', body.copy_skipped !== undefined, merged.copy_skipped);
+      addCol('copy_skipped_at', body.copy_skipped !== undefined, merged.copy_skipped_at);
+      addCol('copy_skipped_by', body.copy_skipped !== undefined, merged.copy_skipped_by);
       addCol('messagingTrainingExample', body.messagingTrainingExample !== undefined, merged.messagingTrainingExample);
       addCol('messagingTrainingExampleAt', body.messagingTrainingExampleAt !== undefined, merged.messagingTrainingExampleAt);
       addCol('messagingStyleDigestJson', body.messagingStyleDigestJson !== undefined, merged.messagingStyleDigestJson);
@@ -50143,6 +50154,7 @@ Submit your response via the campaign_intake_turn tool.`;
         const actor = (() => { try { const ss = authenticate(req); return ss && (ss.name || ss.email) || null; } catch (e) { return null; } })();
         const cname = merged.name || existing.name || campaignId; const acct = existing.accountId || aliasVal(existing, 'accountId');
         if (body.qaApproved !== undefined && !Number(aliasVal(existing, 'qaApproved')) && Number(merged.qaApproved)) brainWrite(acct, { dashboard: 'Growth & Performance', action: 'Approved QA for', subject: cname, refId: campaignId, scopeType: 'campaign', actor });
+        if (body.copy_skipped !== undefined && !!Number(existing.copy_skipped) !== !!Number(merged.copy_skipped)) brainWrite(acct, { dashboard: 'Customer Experiences', action: Number(merged.copy_skipped) ? 'Skipped copy for' : 'Restored the copy step for', subject: cname, refId: campaignId, scopeType: 'campaign', actor });
         if (body.creativeComplete !== undefined && !Number(aliasVal(existing, 'creativeComplete')) && Number(merged.creativeComplete)) brainWrite(acct, { dashboard: 'Customer Experiences', action: 'Marked creative complete for', subject: cname, refId: campaignId, scopeType: 'campaign', actor });
         if (body.pmAssetsApprovedAt !== undefined && !aliasVal(existing, 'pmAssetsApprovedAt') && merged.pmAssetsApprovedAt) brainWrite(acct, { dashboard: 'Growth & Performance', action: 'Approved asset selections for', subject: cname, refId: campaignId, scopeType: 'campaign', actor });
         if (body.cancelled !== undefined && !Number(existing.cancelled) && Number(merged.cancelled)) brainWrite(acct, { dashboard: 'Growth & Performance', action: 'Cancelled', subject: cname, refId: campaignId, scopeType: 'campaign', actor });
@@ -54100,6 +54112,9 @@ Write 2-4 sentences telling the Copywriter team the shape of this campaign — w
       // Round 68 — copy workspace fields, same merge-update convention.
       const workingCopy = body.workingCopy !== undefined ? body.workingCopy : current.workingCopy;
       const copyApproved = body.copyApproved !== undefined ? (body.copyApproved ? 1 : 0) : current.copyApproved;
+      // A campaign with its Copy step skipped passes the copy gates below without copy approval (all or nothing for the campaign).
+      let copySkippedCampaign = 0;
+      try { const cr = db.prepare('SELECT copy_skipped FROM campaigns WHERE id = ?').get(aliasVal(current, 'campaignId')); copySkippedCampaign = Number(cr && cr.copy_skipped) || 0; } catch (e){ copySkippedCampaign = 0; }
       // Direct instruction: "copy must be approved before going to creative
       // next step." 'Pending' (round 74 — was 'Requested') is the job's
       // starting status (copy/spec review); anything past that is the
@@ -54108,7 +54123,7 @@ Write 2-4 sentences telling the Copywriter team the shape of this campaign — w
       // isn't approved (checking the resulting value, not just `current`,
       // so approving copy and advancing status in the same request still
       // works).
-      if (status !== current.status && status !== 'Pending' && !copyApproved){
+      if (status !== current.status && status !== 'Pending' && !copyApproved && !copySkippedCampaign){
         return sendJson(res, 400, { error: 'Copy must be approved before this job can move to its next step.' });
       }
       const copyApprovedAt = body.copyApproved !== undefined
@@ -54121,7 +54136,7 @@ Write 2-4 sentences telling the Copywriter team the shape of this campaign — w
       // request would actually leave assetApproved true without copyApproved
       // also true, so a request that sets both at once still works.
       const assetApproved = body.assetApproved !== undefined ? (body.assetApproved ? 1 : 0) : current.assetApproved;
-      if (assetApproved && !copyApproved){
+      if (assetApproved && !copyApproved && !copySkippedCampaign){
         return sendJson(res, 400, { error: 'Copy must be approved before this creative asset can be approved.' });
       }
       const assetApprovedAt = body.assetApproved !== undefined
