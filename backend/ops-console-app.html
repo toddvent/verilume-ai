@@ -1126,5 +1126,91 @@ window.credDelete=function(i){var c=LIST[i];if(!confirm('Remove "'+c.name+'" fro
  setTimeout(function(){if(tok())seLoad(false)},1500);
 })();
 </script>
+<script>
+/* 2026-12-23 — Leads. Everyone who completes the free assessment registration, with company data and assessment answers stamped with the registration date.
+   A lead becomes a Customer when its email has an account on a paid level. Shown in the Accounts tab. Team sign-in is the credential. */
+(function(){
+ var TOKEN_KEY='verilume_platform_token';
+ function tok(){ try{ return sessionStorage.getItem(TOKEN_KEY)||''; }catch(x){ return ''; } }
+ var BASE=(typeof e==='string')?e:'';
+ function esc(s){ return String(s==null?'':s).replace(/[&<>"]/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c];}); }
+ function $(id){ return document.getElementById(id); }
+ function call(method,path,body){
+  return fetch(BASE+'/api/platform/'+path,{method:method,headers:Object.assign({'Authorization':'Bearer '+tok()},body?{'Content-Type':'application/json'}:{}),body:body?JSON.stringify(body):undefined})
+   .then(function(r){ return r.json().catch(function(){return {};}).then(function(j){ if(!r.ok) throw new Error(j.error||('Request failed ('+r.status+')')); return j; }); });
+ }
+ function when(d){ try{ return new Date(d).toLocaleString(undefined,{year:'numeric',month:'short',day:'numeric',hour:'numeric',minute:'2-digit'}); }catch(x){ return ''; } }
+ var COLORS={Lead:'#1D4ED8',Customer:'#15803D',Closed:'#6B7280',Test:'#7C3AED'};
+ function badge(s){ var c=COLORS[s]||'#6B7280'; return '<span class="badge" style="border-color:'+c+';color:'+c+';">'+esc(s)+'</span>'; }
+ var host=document.querySelector('#view-directory [data-group="accounts"]');
+ if(!host) return;
+ var mod=document.createElement('div'); mod.className='module'; mod.id='leadsModule'; mod.setAttribute('data-group','accounts'); mod.style.cssText='border-top-color:var(--advocacy-tint);margin-top:18px;';
+ mod.innerHTML='<h3>Leads <span class="badge" style="margin-left:6px;">Staff only</span></h3>'
+  +'<p class="desc">Everyone who has completed the free assessment registration, newest first. Each record keeps the company details and every assessment choice, stamped with the registration date. A lead becomes a Customer when its email has an account on a paid level.</p>'
+  +'<div id="leadChips" style="display:flex;gap:8px;flex-wrap:wrap;margin:6px 0 12px;"></div>'
+  +'<div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-bottom:12px;"><input id="leadSearch" type="text" placeholder="Search name, email, company or industry" style="flex:1 1 260px;max-width:380px;padding:10px 14px;border:1px solid #D2D2D7;border-radius:12px;font:inherit;"><button class="btn" id="leadRefresh">Refresh</button><button class="btn primary" id="leadCsv">Export CSV</button></div>'
+  +'<div id="leadMsg" class="empty-note" style="display:none;font-style:normal;"></div>'
+  +'<div id="leadTable" style="overflow-x:auto;"></div><div id="leadDetail"></div>';
+ /* place the module right after the Accounts heading block, ahead of the accounts directory */
+ host.parentNode.insertBefore(mod,host.nextSibling);
+ var filter='', term='', ALL=[], COUNTS={};
+ function msg(t,bad){ var m=$('leadMsg'); m.textContent=t||''; m.style.color=bad?'#B42318':'#15803D'; m.style.display=t?'block':'none'; }
+ function chips(){
+  var items=[['','Active ('+(COUNTS.total||0)+')'],['Lead','Leads ('+(COUNTS.Lead||0)+')'],['Customer','Customers ('+(COUNTS.Customer||0)+')'],['Closed','Closed ('+(COUNTS.Closed||0)+')'],['Test','Test ('+(COUNTS.Test||0)+')']];
+  $('leadChips').innerHTML=items.map(function(i){ var on=filter===i[0]; return '<button class="btn'+(on?' primary':'')+'" data-f="'+i[0]+'">'+esc(i[1])+'</button>'; }).join('');
+  Array.prototype.forEach.call($('leadChips').querySelectorAll('button'),function(b){ b.onclick=function(){ filter=b.getAttribute('data-f'); load(); }; });
+ }
+ function draw(){
+  var rows=ALL;
+  if(!rows.length){ $('leadTable').innerHTML='<div class="empty-note">'+(filter||term?'No leads match.':'No leads yet. Each completed assessment registration appears here with its date and time.')+'</div>'; return; }
+  $('leadTable').innerHTML='<table style="width:100%;border-collapse:collapse;font-size:0.8125rem;"><thead><tr>'
+   +['Registered','Name','Company','Industry','Email','Status','Level'].map(function(h){ return '<th style="text-align:left;padding:6px 10px 8px 0;font-size:0.6562rem;letter-spacing:0.05em;text-transform:uppercase;color:#6E6E73;border-bottom:1px solid #D2D2D7;">'+h+'</th>'; }).join('')+'</tr></thead><tbody>'
+   +rows.map(function(l,i){ return '<tr data-i="'+i+'" style="cursor:pointer;border-bottom:1px solid #EEE;"><td style="padding:8px 10px 8px 0;white-space:nowrap;">'+esc(when(l.registeredAt))+'</td><td style="padding:8px 10px 8px 0;">'+esc((l.firstName+' '+l.lastName).trim())+'</td><td style="padding:8px 10px 8px 0;">'+esc(l.company)+'</td><td style="padding:8px 10px 8px 0;">'+esc(l.industry)+'</td><td style="padding:8px 10px 8px 0;">'+esc(l.email)+'</td><td style="padding:8px 10px 8px 0;">'+badge(l.status)+'</td><td style="padding:8px 0;">'+esc(l.tier?l.tier.charAt(0).toUpperCase()+l.tier.slice(1):'')+'</td></tr>'; }).join('')+'</tbody></table>';
+  Array.prototype.forEach.call($('leadTable').querySelectorAll('tbody tr'),function(tr){ tr.onclick=function(){ open(ALL[+tr.getAttribute('data-i')].id); }; });
+ }
+ function load(){
+  if(!tok()) return;
+  var url='leads'+(filter?'?status='+encodeURIComponent(filter):'');
+  call('GET',url).then(function(j){
+   COUNTS=j.counts||{}; ALL=(j.leads||[]);
+   if(term){ var t=term.toLowerCase(); ALL=ALL.filter(function(l){ return [l.firstName,l.lastName,l.email,l.company,l.industry].join(' ').toLowerCase().indexOf(t)>=0; }); }
+   msg(''); chips(); draw();
+  }).catch(function(x){ msg('Could not load leads: '+x.message,true); });
+ }
+ function flat(o,pre,out){
+  if(o==null||o==='') return;
+  if(Array.isArray(o)){ if(o.length&&o.every(function(v){return v==null||typeof v!=='object';})){ out.push([pre,o.join(', ')]); } else o.forEach(function(v,i){ flat(v,pre+' '+(i+1),out); }); return; }
+  if(typeof o==='object'){ Object.keys(o).forEach(function(k){ flat(o[k],pre?pre+' › '+k:k,out); }); return; }
+  out.push([pre,String(o)]);
+ }
+ var SKIP=/^(enhanceToken|consent)$/;
+ function open(id){
+  $('leadDetail').innerHTML='<div class="empty-note">Loading…</div>';
+  call('GET','leads/'+encodeURIComponent(id)).then(function(j){
+   var l=j.lead, out=[]; var a=j.answers||{}; Object.keys(a).forEach(function(k){ if(!SKIP.test(k)) flat(a[k],k,out); });
+   $('leadDetail').innerHTML='<div style="margin-top:18px;border-top:1px solid #D2D2D7;padding-top:14px;"><div style="display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;"><div><b style="font-size:1rem;">'+esc((l.firstName+' '+l.lastName).trim()||l.email)+'</b> '+badge(l.status)+'<div class="empty-note" style="font-style:normal;padding:2px 0;">'+esc(l.company)+' · '+esc(l.email)+(l.phone?' · '+esc(l.phone):'')+'</div><div class="empty-note" style="font-style:normal;padding:2px 0;">Registered '+esc(when(l.registeredAt))+(l.updatedAt?' · extended evaluation '+esc(when(l.updatedAt)):'')+(l.customerSince?' · Customer since '+esc(when(l.customerSince)):'')+'</div></div><div style="display:flex;gap:8px;align-items:flex-start;flex-wrap:wrap;">'+(l.hubspotContactUrl?'<a class="btn" href="'+esc(l.hubspotContactUrl)+'" target="_blank" rel="noopener">HubSpot ↗</a>':'')+'<button class="btn" id="leadClose">×</button></div></div>'
+    +'<div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin:12px 0;"><select id="leadStatusSel" style="width:auto;padding:9px 12px;border:1px solid #D2D2D7;border-radius:12px;font:inherit;background:#fff;">'+['Lead','Closed','Test'].map(function(s){ return '<option'+(l.status===s?' selected':'')+'>'+s+'</option>'; }).join('')+(l.status==='Customer'?'<option selected disabled>Customer (set by a paid account)</option>':'')+'</select><button class="btn primary" id="leadSave">Save</button><span id="leadSaveMsg" class="empty-note" style="font-style:normal;padding:0;"></span></div>'
+    +'<textarea id="leadNotes" placeholder="Notes" style="width:100%;min-height:70px;padding:10px 12px;border:1px solid #D2D2D7;border-radius:12px;font:inherit;box-sizing:border-box;">'+esc(l.notes)+'</textarea>'
+    +'<h4 style="margin:16px 0 6px;">Company data and assessment choices</h4><table style="width:100%;border-collapse:collapse;font-size:0.8125rem;"><tbody>'
+    +(out.length?out.map(function(p){ return '<tr style="border-bottom:1px solid #EEE;"><td style="padding:5px 12px 5px 0;color:#6E6E73;vertical-align:top;width:34%;">'+esc(p[0])+'</td><td style="padding:5px 0;">'+esc(p[1])+'</td></tr>'; }).join(''):'<tr><td class="empty-note">No answers stored.</td></tr>')+'</tbody></table></div>';
+   $('leadClose').onclick=function(){ $('leadDetail').innerHTML=''; };
+   $('leadSave').onclick=function(){
+    var body={notes:$('leadNotes').value}; var s=$('leadStatusSel').value; if(s!==l.status&&s!=='Customer (set by a paid account)') body.status=s;
+    call('POST','leads/'+encodeURIComponent(id),body).then(function(){ $('leadSaveMsg').textContent='Saved.'; $('leadSaveMsg').style.color='#15803D'; load(); }).catch(function(x){ $('leadSaveMsg').textContent=x.message; $('leadSaveMsg').style.color='#B42318'; });
+   };
+   $('leadDetail').scrollIntoView({behavior:'smooth',block:'nearest'});
+  }).catch(function(x){ $('leadDetail').innerHTML='<div class="empty-note" style="color:#B42318;">Could not open lead: '+esc(x.message)+'</div>'; });
+ }
+ $('leadSearch').addEventListener('input',function(){ term=this.value||''; load(); });
+ $('leadRefresh').onclick=load;
+ $('leadCsv').onclick=function(){
+  fetch(BASE+'/api/platform/leads?format=csv'+(filter?'&status='+encodeURIComponent(filter):''),{headers:{'Authorization':'Bearer '+tok()}}).then(function(r){ if(!r.ok) throw new Error('Export failed ('+r.status+')'); return r.blob(); })
+   .then(function(b){ var a=document.createElement('a'); a.href=URL.createObjectURL(b); a.download='verilume-leads-'+new Date().toISOString().slice(0,10)+'.csv'; document.body.appendChild(a); a.click(); setTimeout(function(){ URL.revokeObjectURL(a.href); a.remove(); },500); })
+   .catch(function(x){ msg(x.message,true); });
+ };
+ var prevR=window.r; window.r=function(){ var v=prevR&&prevR.apply(this,arguments); load(); return v; };
+ chips(); load();
+})();
+</script>
 </body>
 </html>
