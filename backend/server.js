@@ -21140,7 +21140,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-window-93';
+const BUILD_STAMP = '2026-12-31-window-94';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -63642,6 +63642,62 @@ Submit the rewritten copy with the submit_copy tool.`;
     }
 
 
+
+    // Research scan: suggests ad units a partner sells that are not on the list yet.
+    // Suggestions are saved with cost_source = 'suggested' and do nothing until a person adds them.
+    if (req.method === 'POST' && parts.length === 5 && parts[0] === 'api' && parts[1] === 'accounts' && parts[3] === 'partner-ad-units' && parts[4] === 'scan'){
+      const accountId = decodeURIComponent(parts[2]);
+      if (!requireAccount(req, res, accountId)) return;
+      const body = await readBody(req);
+      const partner = String(body.partner || '').trim().slice(0, 120);
+      const channel = String(body.channel || '').trim().slice(0, 120);
+      if (!partner || !channel) return sendJson(res, 400, { error: 'partner and channel are required' });
+      if (!process.env.ANTHROPIC_API_KEY) return sendJson(res, 503, { error: 'The research scan is not available right now.' });
+      const have = db.prepare('SELECT unit_name FROM partner_ad_units WHERE account_id = ? AND lower(partner) = lower(?) AND lower(channel) = lower(?)').all(accountId, partner, channel).map(r => String(r.unit_name || '').toLowerCase());
+      let out;
+      try {
+        out = await callClaudeForJSON({
+          model: MODEL_STANDARD, maxTokens: 2500,
+          content: 'List the advertising units that "' + partner + '" sells for the channel "' + channel + '" that an advertiser would buy and send creative for. For each give the unit name, the size or length, the main file requirements, and a typical price with how it is priced if you know one. Do not include these, which are already on file: ' + (have.join(', ') || 'none') + '. Use only units you are confident exist; if you are unsure of a number leave it out. Return at most 12.',
+          toolName: 'submit_ad_units', toolDescription: 'Submit ad units for the partner.',
+          schema: { type: 'object', properties: { units: { type: 'array', items: { type: 'object', properties: {
+            unitName: { type: 'string' }, sizeLabel: { type: 'string' }, fileFormat: { type: 'string' }, maxFileSize: { type: 'string' }, notes: { type: 'string' },
+            typicalUnitCost: { type: 'number' }, costBasis: { type: 'string', enum: ['CPM', 'per placement', 'per piece', 'per 1,000 pieces', 'per month'] } }, required: ['unitName'] } } }, required: ['units'] }
+        });
+      } catch (e){ return sendJson(res, 502, { error: 'The research scan did not finish. Try again in a moment.' }); }
+      const now = new Date().toISOString(); let added = 0;
+      (out && Array.isArray(out.units) ? out.units : []).slice(0, 12).forEach(u => {
+        const name = String(u.unitName || '').trim().slice(0, 160);
+        if (!name || have.includes(name.toLowerCase())) return;
+        have.push(name.toLowerCase());
+        const cost = Number(u.typicalUnitCost) > 0 ? Number(u.typicalUnitCost) : null;
+        db.prepare('INSERT INTO partner_ad_units (id, account_id, partner, channel, unit_name, size_label, specs_json, research_unit_cost, cost_basis, cost_source, cost_note, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)')
+          .run(generateId('PAU'), accountId, partner, channel, name, String(u.sizeLabel || '').slice(0, 160) || null,
+            JSON.stringify({ dimensions: u.sizeLabel || '', fileFormat: u.fileFormat || '', maxFileSize: u.maxFileSize || '', notes: u.notes || '' }),
+            cost, cost ? (u.costBasis || null) : null, 'suggested', 'Research scan. Confirm against the partner\'s current rate card.', now, now);
+        added += 1;
+      });
+      return sendJson(res, 200, { added });
+    }
+    // Staff or a scheduled research job can push findings the same way (new formats and products).
+    if (req.method === 'POST' && parts.length === 5 && parts[0] === 'api' && parts[1] === 'ops' && parts[2] === 'accounts' && parts[4] === 'partner-ad-unit-suggestions'){
+      if (!adminTokenOk(req)) return sendJson(res, 401, { error: 'unauthorized' });
+      const accountId = decodeURIComponent(parts[3]);
+      const body = await readBody(req);
+      const list = Array.isArray(body.suggestions) ? body.suggestions.slice(0, 100) : [];
+      const now = new Date().toISOString(); let added = 0;
+      list.forEach(u => {
+        const partner = String(u.partner || '').trim().slice(0, 120), channel = String(u.channel || '').trim().slice(0, 120), name = String(u.unitName || '').trim().slice(0, 160);
+        if (!partner || !channel || !name) return;
+        const dup = db.prepare('SELECT id FROM partner_ad_units WHERE account_id = ? AND lower(partner) = lower(?) AND lower(channel) = lower(?) AND lower(unit_name) = lower(?)').get(accountId, partner, channel, name);
+        if (dup) return;
+        const cost = u.researchUnitCost == null || u.researchUnitCost === '' ? null : Number(u.researchUnitCost);
+        db.prepare('INSERT INTO partner_ad_units (id, account_id, partner, channel, unit_name, size_label, specs_json, research_unit_cost, cost_basis, cost_source, cost_note, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)')
+          .run(generateId('PAU'), accountId, partner, channel, name, String(u.sizeLabel || '').slice(0, 160) || null, JSON.stringify(u.specs && typeof u.specs === 'object' ? u.specs : {}), cost >= 0 ? cost : null, u.costBasis || null, 'suggested', String(u.costNote || 'Channel research').slice(0, 300), now, now);
+        added += 1;
+      });
+      return sendJson(res, 200, { added });
+    }
     // Partner ad units (External Partners page). Any signed-in member of the
     // account can read and change them; they are the account's own list.
     if (parts[0] === 'api' && parts[1] === 'accounts' && parts[3] === 'partner-ad-units' && parts.length === 4 && (req.method === 'GET' || req.method === 'POST')){
@@ -63672,7 +63728,7 @@ Submit the rewritten copy with the submit_copy tool.`;
       const cost = body.researchUnitCost === '' || body.researchUnitCost == null ? null : Number(body.researchUnitCost);
       if (cost != null && !(cost >= 0)) return sendJson(res, 400, { error: 'researchUnitCost must be a number of zero or more' });
       const basis = ['CPM', 'per placement', 'per piece', 'per 1,000 pieces', 'per month'].includes(body.costBasis) ? body.costBasis : null;
-      const source = body.costSource === 'research' ? 'research' : 'manual';
+      const source = ['research', 'hidden', 'suggested'].includes(body.costSource) ? body.costSource : 'manual';
       const specs = body.specs && typeof body.specs === 'object' && !Array.isArray(body.specs) ? body.specs : {};
       const now = new Date().toISOString();
       if (body.id){
