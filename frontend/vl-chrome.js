@@ -27,7 +27,7 @@
   if (!document.getElementById('vl-chrome-css')){
     var st = document.createElement('style'); st.id = 'vl-chrome-css';
     st.textContent =
-      '.vl-brand-link{display:inline-block;line-height:0;text-decoration:none;margin:0;background:#FBFAF6;border-radius:12px;padding:6px 16px;}' +
+      '.vl-brand-link{display:inline-block;line-height:0;text-decoration:none;margin:0;background:#F6F4EE;border-radius:12px;padding:6px 16px;}' +
       '.nav .vl-brand-link{margin-right:10px;flex-shrink:0;}' +
       '.vl-brand-img{display:block;height:54px;width:auto;max-width:none;}' +
       '.back-nav .vl-brand-img{height:56px;}' +
@@ -47,7 +47,7 @@
     ':where(.sticky-nav-wrap){position:sticky;top:0;left:0;right:0;z-index:100}' +
     ':where(.utility-nav){background:#F6F4EE;border-bottom:1px solid #E4E0D3}' +
     ':where(.utility-nav-inner){max-width:1320px;margin:0 auto;padding:8px 32px;display:flex;justify-content:flex-end;align-items:center;gap:12px;font-family:Poppins,system-ui,-apple-system,Segoe UI,Roboto,sans-serif}' +
-    '.utility-nav .utility-nav-inner a{font:600 12px/1 Poppins,system-ui,sans-serif;letter-spacing:.08em;text-transform:uppercase;color:#14213D;background:transparent;border:1px solid #D9D3C0;border-radius:999px;padding:10px 18px;text-decoration:none;white-space:nowrap}' +
+    '.utility-nav .utility-nav-inner a{font:600 12px/1 Poppins,system-ui,sans-serif;letter-spacing:.08em;text-transform:uppercase;color:#14213D;background:transparent;border:1px solid #E4E0D3;border-radius:999px;padding:10px 18px;text-decoration:none;white-space:nowrap}' +
     '.utility-nav .utility-nav-inner a:hover{border-color:#14213D}' +
     ':where(header#siteHeader){background:#fff;border-bottom:1px solid #E4E0D3;padding:8px 0;font-family:Poppins,system-ui,-apple-system,Segoe UI,Roboto,sans-serif}' +
     ':where(header#siteHeader .nav){display:flex;align-items:center;justify-content:space-between;gap:16px;max-width:1320px;margin:0 auto;padding:0 32px;position:relative}' +
@@ -55,10 +55,10 @@
     ':where(header#siteHeader .nav-right){display:flex;align-items:center;gap:12px}' +
     ':where(header#siteHeader .navlinks){display:flex;align-items:center;gap:22px;font:500 14px/1.2 Poppins,system-ui,sans-serif}' +
     ':where(header#siteHeader .navlinks a){color:#14213D !important;text-decoration:none !important;white-space:nowrap;transition:color .2s ease}' +
-    'header#siteHeader .navlinks a:hover{color:#0A58CC !important}' +
+    'header#siteHeader .navlinks a:hover{color:#14213D !important}' +
     ':where(header#siteHeader .navlinks a[aria-current="page"]){border-bottom:2px solid #C9932E;padding-bottom:2px}' +
     ':where(header#siteHeader .navlinks a.nav-cta){background:#14213D;color:#fff !important;padding:11px 20px;border-radius:999px;text-transform:uppercase;letter-spacing:.06em;font-size:11px;font-weight:600;border-bottom:0}' +
-    'header#siteHeader .navlinks a.nav-cta:hover{background:#0A58CC;color:#fff !important}' +
+    'header#siteHeader .navlinks a.nav-cta:hover{background:#14213D;color:#fff !important}' +
     ':where(header#siteHeader .nav-toggle){display:none;background:none;border:0;font-size:22px;line-height:1;color:#14213D;cursor:pointer;padding:11px 12px;min-width:44px;min-height:44px}' +
     '@media (max-width:1180px){' +
       ':where(header#siteHeader .navlinks){position:absolute;top:100%;left:0;right:0;background:#fff;border-bottom:1px solid #E4E0D3;flex-direction:column;align-items:flex-start;gap:18px;padding:0 28px;z-index:20;max-height:0;overflow:hidden;transition:max-height .3s ease}' +
@@ -73,10 +73,10 @@
     'footer#vl-sitefoot .vsf-brand{font-size:1.15rem!important;font-weight:600!important;color:#14213D!important;text-decoration:none!important}' +
     'footer#vl-sitefoot .vsf-links{display:flex!important;gap:6px 22px!important;flex-wrap:wrap!important}' +
     'footer#vl-sitefoot .vsf-links a{color:#14213D!important;text-decoration:none!important;font-weight:500!important;font-size:14px!important}' +
-    'footer#vl-sitefoot .vsf-links a:hover{color:#0A58CC!important;text-decoration:underline!important}' +
+    'footer#vl-sitefoot .vsf-links a:hover{color:#14213D!important;text-decoration:underline!important}' +
     'footer#vl-sitefoot .vsf-phone{color:#14213D!important;font-size:14px!important;font-weight:600!important;text-decoration:none!important}' +
-    'footer#vl-sitefoot .vsf-phone:hover{color:#0A58CC!important;text-decoration:underline!important}' +
-    'footer#vl-sitefoot .vsf-copy{color:#5B6784!important;font-size:13px!important}' +
+    'footer#vl-sitefoot .vsf-phone:hover{color:#14213D!important;text-decoration:underline!important}' +
+    'footer#vl-sitefoot .vsf-copy{color:#595647!important;font-size:13px!important}' +
     '@media print{footer#vl-sitefoot{display:none!important}}';
 
   function addCss(id, css){
@@ -200,7 +200,7 @@
     // of its own (legal pages, any new page) gets the standard header styling below.
     var nl0 = document.getElementById('navLinks');
     if (nl0 && getComputedStyle(nl0).display !== 'flex') addCss('vl-chrome-header-css', HEADER_CSS);
-    addCss('vl-chrome-pill-css', '.utility-nav .utility-nav-inner a{font:600 12px/1 Poppins,system-ui,sans-serif !important;letter-spacing:.08em !important;text-transform:uppercase !important;color:#14213D !important;background:transparent !important;border:1px solid #D9D3C0 !important;border-radius:999px !important;padding:10px 18px !important;text-decoration:none !important}.utility-nav .utility-nav-inner a:hover{border-color:#14213D !important;background:transparent !important;color:#14213D !important}header#siteHeader .navlinks a.nav-cta,header#siteHeader .navlinks a.nav-cta:hover{color:#fff !important}header#siteHeader .navlinks a[aria-current="page"]:not(.nav-cta){color:#0A58CC !important;border-bottom:2px solid #0A58CC !important;padding-bottom:2px}');
+    addCss('vl-chrome-pill-css', '.utility-nav .utility-nav-inner a{font:600 12px/1 Poppins,system-ui,sans-serif !important;letter-spacing:.08em !important;text-transform:uppercase !important;color:#14213D !important;background:transparent !important;border:1px solid #E4E0D3 !important;border-radius:999px !important;padding:10px 18px !important;text-decoration:none !important}.utility-nav .utility-nav-inner a:hover{border-color:#14213D !important;background:transparent !important;color:#14213D !important}header#siteHeader .navlinks a.nav-cta,header#siteHeader .navlinks a.nav-cta:hover{color:#fff !important}header#siteHeader .navlinks a[aria-current="page"]:not(.nav-cta){color:#14213D !important;border-bottom:2px solid #C9932E !important;padding-bottom:2px}');
     window.vlChromeVersion = '2026-11-20-r76';
   }
   if (part === 'brand'){
