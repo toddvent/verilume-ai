@@ -17753,6 +17753,29 @@ createTableIfNeeded(`
   );
 `);
 
+
+// partner_ad_units — 2026-12-23. External Partners page: the ad units a
+// partner sells (type, size and specs) with a default average unit cost per
+// unit. research_unit_cost is entered from channel research; the client's own
+// average is computed live from channel_planning_details, never stored.
+createTableIfNeeded(`
+  CREATE TABLE IF NOT EXISTS partner_ad_units (
+    id TEXT PRIMARY KEY,
+    account_id TEXT NOT NULL,
+    partner TEXT NOT NULL,
+    channel TEXT NOT NULL,
+    unit_name TEXT NOT NULL,
+    size_label TEXT,
+    specs_json TEXT,
+    research_unit_cost REAL,
+    cost_basis TEXT,
+    cost_source TEXT,
+    cost_note TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );
+`);
+
 // Added 2026-08-25 — rate-limit log backing the free assessment's two new
 // public, unauthenticated endpoints (real website fetch + AI-generated
 // readout, both below). No account exists yet at assessment time, so
@@ -21117,7 +21140,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-window-91';
+const BUILD_STAMP = '2026-12-31-window-93';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -63616,6 +63639,63 @@ Submit the rewritten copy with the submit_copy tool.`;
           body.inkLimit || defaultInkLimit, body.richBlack || defaultRichBlack, body.notes || null, now
         );
       return sendJson(res, 201, { specId, createdAt: now });
+    }
+
+
+    // Partner ad units (External Partners page). Any signed-in member of the
+    // account can read and change them; they are the account's own list.
+    if (parts[0] === 'api' && parts[1] === 'accounts' && parts[3] === 'partner-ad-units' && parts.length === 4 && (req.method === 'GET' || req.method === 'POST')){
+      const accountId = decodeURIComponent(parts[2]);
+      if (!requireAccount(req, res, accountId)) return;
+      if (req.method === 'GET'){
+        const units = db.prepare('SELECT * FROM partner_ad_units WHERE account_id = ? ORDER BY partner, channel, unit_name').all(accountId)
+          .map(u => { let specs = {}; try { specs = u.specs_json ? JSON.parse(u.specs_json) : {}; } catch (e) {} return { ...u, specs }; });
+        // Client average: CPM from this account's own planned placements, by partner and channel.
+        let rows = [];
+        try { rows = db.prepare('SELECT d.partner AS partner, d.channel AS channel, d.budget AS budget, d.impressions AS impressions FROM channel_planning_details d JOIN campaigns c ON c.id = d.campaignId WHERE c.accountId = ? AND COALESCE(c.isAdHoc, 0) = 0 AND COALESCE(c.cancelled, 0) = 0 AND d.budget > 0').all(accountId); } catch (e) { rows = []; }
+        const agg = {};
+        rows.forEach(r => {
+          if (!r.partner || !(Number(r.impressions) > 0)) return;
+          const k = String(r.partner).trim().toLowerCase() + '|' + String(r.channel || '').trim().toLowerCase();
+          const a = agg[k] || (agg[k] = { sum: 0, n: 0 });
+          a.sum += (Number(r.budget) / Number(r.impressions)) * 1000; a.n += 1;
+        });
+        const clientCpm = {};
+        Object.keys(agg).forEach(k => { clientCpm[k] = { cpm: Math.round(agg[k].sum / agg[k].n * 100) / 100, placements: agg[k].n }; });
+        return sendJson(res, 200, { units, clientCpm });
+      }
+      const body = await readBody(req);
+      const partner = String(body.partner || '').trim().slice(0, 120);
+      const channel = String(body.channel || '').trim().slice(0, 120);
+      const unitName = String(body.unitName || '').trim().slice(0, 160);
+      if (!partner || !channel || !unitName) return sendJson(res, 400, { error: 'partner, channel and unitName are required' });
+      const cost = body.researchUnitCost === '' || body.researchUnitCost == null ? null : Number(body.researchUnitCost);
+      if (cost != null && !(cost >= 0)) return sendJson(res, 400, { error: 'researchUnitCost must be a number of zero or more' });
+      const basis = ['CPM', 'per placement', 'per piece', 'per 1,000 pieces', 'per month'].includes(body.costBasis) ? body.costBasis : null;
+      const source = body.costSource === 'research' ? 'research' : 'manual';
+      const specs = body.specs && typeof body.specs === 'object' && !Array.isArray(body.specs) ? body.specs : {};
+      const now = new Date().toISOString();
+      if (body.id){
+        const ex = db.prepare('SELECT id FROM partner_ad_units WHERE id = ? AND account_id = ?').get(String(body.id), accountId);
+        if (!ex) return sendJson(res, 404, { error: 'ad unit not found' });
+        db.prepare('UPDATE partner_ad_units SET partner = ?, channel = ?, unit_name = ?, size_label = ?, specs_json = ?, research_unit_cost = ?, cost_basis = ?, cost_source = ?, cost_note = ?, updated_at = ? WHERE id = ? AND account_id = ?')
+          .run(partner, channel, unitName, String(body.sizeLabel || '').slice(0, 160) || null, JSON.stringify(specs), cost, basis, source, String(body.costNote || '').slice(0, 300) || null, now, String(body.id), accountId);
+        return sendJson(res, 200, { id: String(body.id), updatedAt: now });
+      }
+      const id = generateId('PAU');
+      db.prepare('INSERT INTO partner_ad_units (id, account_id, partner, channel, unit_name, size_label, specs_json, research_unit_cost, cost_basis, cost_source, cost_note, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)')
+        .run(id, accountId, partner, channel, unitName, String(body.sizeLabel || '').slice(0, 160) || null, JSON.stringify(specs), cost, basis, source, String(body.costNote || '').slice(0, 300) || null, now, now);
+      return sendJson(res, 201, { id, createdAt: now });
+    }
+    if (req.method === 'DELETE' && parts.length === 4 && parts[0] === 'api' && parts[1] === 'accounts' && parts[3] === 'partner-ad-units'){
+      return sendJson(res, 400, { error: 'use DELETE /api/accounts/:id/partner-ad-units/:unitId' });
+    }
+    if (req.method === 'DELETE' && parts.length === 5 && parts[0] === 'api' && parts[1] === 'accounts' && parts[3] === 'partner-ad-units'){
+      const accountId = decodeURIComponent(parts[2]);
+      if (!requireAccount(req, res, accountId)) return;
+      const r = db.prepare('DELETE FROM partner_ad_units WHERE id = ? AND account_id = ?').run(decodeURIComponent(parts[4]), accountId);
+      if (!r || !r.changes) return sendJson(res, 404, { error: 'ad unit not found' });
+      return sendJson(res, 200, { deleted: true });
     }
 
     // DELETE /api/print-specs/:id — remove a custom entry this account
