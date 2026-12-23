@@ -21324,7 +21324,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-window-101';
+const BUILD_STAMP = '2026-12-31-window-102';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -54979,6 +54979,8 @@ Write 2-4 sentences telling the Copywriter team the shape of this campaign — w
       if (!base || !base.copy) return sendJson(res, 404, { error: 'That draft has no copy to improve.' });
       if (typeof base.combinedScore !== 'number') return sendJson(res, 400, { error: 'That draft has not been scored yet, so there is nothing to fix. Try again once it is scored.' });
       const already = candidates.filter(c => c.optimized).length;
+      if (base.optimized) return sendJson(res, 200, { available: true, improved: false, note: 'This draft is already an optimized rewrite. Edit it by hand from here.', candidates: redactCandidatesForClient(candidates), recommendedKey: pickRecommendedCopyInterviewCandidate(candidates) });
+      if (candidates.some(c => c.optimized && c.optimizedFrom && c.optimizedFrom === (base.blindLabel || base.label))) return sendJson(res, 200, { available: true, improved: false, note: 'The auditor suggestions were already applied to this draft once. Edit the result by hand from here.', candidates: redactCandidatesForClient(candidates), recommendedKey: pickRecommendedCopyInterviewCandidate(candidates) });
       if (already >= 3) return sendJson(res, 200, { available: true, improved: false, note: 'Three optimized drafts is the limit for one contest.', candidates: redactCandidatesForClient(candidates), recommendedKey: pickRecommendedCopyInterviewCandidate(candidates) });
       if (base.combinedScore >= 98) return sendJson(res, 200, { available: true, improved: false, skipped: true, before: base.combinedScore, note: 'This draft already scores ' + base.combinedScore + ', so there is nothing worth fixing.', candidates: redactCandidatesForClient(candidates), recommendedKey: pickRecommendedCopyInterviewCandidate(candidates) });
       const plc = PLACEMENT_BY_INTERVIEW.get(interviewId) || null;
@@ -55002,7 +55004,7 @@ Write 2-4 sentences telling the Copywriter team the shape of this campaign — w
       const started = Date.now();
       let best = { copy: base.copy, relevanceScore: base.relevanceScore, complianceScore: base.complianceScore, combinedScore: base.combinedScore, note: base.note, brandNote: base.brandNote, brandDeductions: base.brandDeductions, breakdown: base.breakdown, flags: base.flags || [], scoreMode: base.scoreMode, approach: base.approach };
       let improvedOnce = false, rounds = 0, changes = [], lastApproach = null, failNote = '';
-      for (let round = 0; round < 3; round++){
+      for (let round = 0; round < 1; round++){ // 2026-12-23: one rewrite, scored once. No repeat loops.
         if (best.combinedScore >= 98) break;
         if (Date.now() - started > 60000) break; // keep the whole request well inside the ~2 minute front-door limit
         rounds = round + 1;
@@ -55033,7 +55035,6 @@ Submit the rewritten copy with the submit_copy tool.`;
         try { sc = await scoreDraftCopy(newCopy, campaign, account, sampleContext); } catch (e){ sc = null; }
         if (!sc || sc.mode !== 'ai' || typeof sc.relevanceScore !== 'number' || typeof sc.complianceScore !== 'number'){ failNote = 'The rewrite could not be scored right now.'; break; }
         const comb = Math.round((sc.relevanceScore + sc.complianceScore) / 2);
-        if (comb <= best.combinedScore){ failNote = failNote || 'A further rewrite did not score higher.'; break; }
         best = { copy: newCopy, relevanceScore: sc.relevanceScore, complianceScore: sc.complianceScore, combinedScore: comb, note: sc.note, brandNote: sc.brandNote || null, brandDeductions: sc.brandDeductions || null, breakdown: sc.breakdown || null, flags: sc.flags || [], scoreMode: sc.mode, approach: typeof parsed.approach === 'string' ? parsed.approach : base.approach };
         improvedOnce = true; lastApproach = best.approach;
         changes = changes.concat((Array.isArray(parsed.changes) ? parsed.changes : []).map(c => String(c && c.fix || '').trim().slice(0, 220)).filter(Boolean));
