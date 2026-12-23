@@ -1580,7 +1580,24 @@ function ccDb(campaign){
 }
 ensureColumn('cx_ideas', 'headline_mode', "TEXT DEFAULT 'exact'");
 ensureColumn('cx_ideas', 'details_mode', "TEXT DEFAULT 'inspiration'");
-const AD_LIBRARY_CATEGORIES = ['Long format', 'Video script', 'Digital ad', 'Print'];
+// 2026-12-23: each saved asset maps to a broad category (the group) and an individual asset type, mirroring the Creative asset drop-downs (channel > asset type). Social also carries Organic or Paid.
+const AD_LIBRARY_CATALOG = [
+  { category: 'Long format', types: ['Long form copy'] },
+  { category: 'Video script', types: [':08 Script', ':15 Script', ':30 Script'] },
+  { category: 'Social', variants: { Organic: ['Feed post', 'Story / Reel', 'Carousel', 'Text / link post'], Paid: ['Feed post', 'Story / Reel', 'Carousel', 'Lead form ad', 'Click-to-message ad'] } },
+  { category: 'Digital ad', types: ['Standard banner', 'High-impact display', 'Native ad', 'Rich media', 'Sponsored product tile', 'Responsive search ad', 'Call-only ad', 'Dynamic product/offer ad', 'Static retargeting ad', 'Performance Max asset group'] },
+  { category: 'Print', types: ['Magazine: Full page', 'Magazine: Half page', 'Magazine: Two-page spread', 'Magazine: Inside cover', 'Newspaper: Full page', 'Newspaper: Half page', 'Postcard', 'Letter package', 'Self-mailer', 'Dimensional mailer', 'Catalog / booklet'] },
+  { category: 'Radio & Podcast', types: ['Radio :15 spot', 'Radio :30 spot', 'Podcast: Host-read spot', 'Podcast: Produced spot'] },
+  { category: 'Out-of-Home', types: ['Bulletin', 'Poster'] },
+  { category: 'Email', types: ['Standalone send', 'Newsletter placement'] },
+  { category: 'PR & Field', types: ['Media pitch', 'Press kit blurb', 'Invitation', 'On-site signage / collateral'] }
+];
+const AD_LIBRARY_CATEGORIES = AD_LIBRARY_CATALOG.map(c => c.category);
+function adLibraryTypesFor(category, variant){
+  const c = AD_LIBRARY_CATALOG.find(x => x.category === category); if (!c) return [];
+  if (c.variants) return variant && c.variants[variant] ? c.variants[variant] : [];
+  return c.types || [];
+}
 function ideaAsCampaign(row){
   if (!row) return null;
   const g = k => aliasVal(row, k);
@@ -1601,9 +1618,11 @@ function ideaOut(r){
   return { id: g('id'), name: g('name'), stage: g('stage') || '', audiences: g('audiences') || '', productGroups: g('product_groups') || '', creativeFocus: g('creative_focus') || '', primaryKpi: g('primary_kpi') || '',
     headline: g('headline') || '', headlineMode: g('headline_mode') === 'inspiration' ? 'inspiration' : 'exact', details: g('details') || '', detailsMode: g('details_mode') === 'exact' ? 'exact' : 'inspiration', channels: g('channels') || '', createdAt: g('created_at'), updatedAt: g('updated_at') || null, createdBy: g('created_by') || '' };
 }
+ensureColumn('cx_ad_library', 'asset_type', 'TEXT');
+ensureColumn('cx_ad_library', 'variant', 'TEXT');
 function libraryOut(r){
   const g = k => aliasVal(r, k);
-  return { id: g('id'), name: g('name'), category: g('category'), copy: g('copy_text'), sourceType: g('source_type') || '', sourceId: g('source_id') || '', sourceName: g('source_name') || '', stage: g('stage') || '',
+  return { id: g('id'), name: g('name'), category: g('category'), assetType: g('asset_type') || '', variant: g('variant') || '', copy: g('copy_text'), sourceType: g('source_type') || '', sourceId: g('source_id') || '', sourceName: g('source_name') || '', stage: g('stage') || '',
     audiences: g('audiences') || '', channels: g('channels') || '', creativeFocus: g('creative_focus') || '', notes: g('notes') || '', createdAt: g('created_at'), createdBy: g('created_by') || '' };
 }
 
@@ -21325,7 +21344,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-window-103';
+const BUILD_STAMP = '2026-12-31-window-104';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -64075,19 +64094,25 @@ Submit the rewritten copy with the submit_copy tool.`;
           const cat = qs.get('category');
           let rows = db.prepare('SELECT * FROM cx_ad_library WHERE account_id = ? AND archived_at IS NULL ORDER BY created_at DESC').all(accountId).map(libraryOut);
           if (cat && AD_LIBRARY_CATEGORIES.includes(cat)) rows = rows.filter(r => r.category === cat);
-          return sendJson(res, 200, { items: rows, categories: AD_LIBRARY_CATEGORIES });
+          return sendJson(res, 200, { items: rows, categories: AD_LIBRARY_CATEGORIES, catalog: AD_LIBRARY_CATALOG });
         }
         if (req.method === 'POST' && parts.length === 4){
           const body = (await readBody(req)) || {};
           const name = clip(body.name, 160), copy = String(body.copy == null ? '' : body.copy).trim().slice(0, 20000);
           if (!name) return sendJson(res, 400, { error: 'Give the asset a name.' });
           if (!AD_LIBRARY_CATEGORIES.includes(body.category)) return sendJson(res, 400, { error: 'Category must be one of: ' + AD_LIBRARY_CATEGORIES.join(', ') + '.' });
+          const lc = AD_LIBRARY_CATALOG.find(x => x.category === body.category);
+          let variant = clip(body.variant, 20), assetType = clip(body.assetType, 80);
+          if (lc.variants){ if (!lc.variants[variant]) return sendJson(res, 400, { error: 'Choose Organic or Paid for a Social asset.' }); } else variant = '';
+          const okTypes = adLibraryTypesFor(body.category, variant);
+          if (!assetType && okTypes.length === 1) assetType = okTypes[0];
+          if (!assetType || !okTypes.includes(assetType)) return sendJson(res, 400, { error: 'Choose the asset type for ' + body.category + (variant ? ' (' + variant + ')' : '') + '.' });
           if (!copy) return sendJson(res, 400, { error: 'There is no copy to save.' });
           let idea = null;
           if (/^IDEA-/.test(String(body.sourceId || ''))) idea = db.prepare('SELECT * FROM cx_ideas WHERE id = ? AND account_id = ?').get(String(body.sourceId), accountId);
           const id = generateId('ADL');
-          db.prepare('INSERT INTO cx_ad_library (id, account_id, name, category, copy_text, source_type, source_id, source_name, stage, audiences, channels, creative_focus, notes, created_by, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
-            .run(id, accountId, name, body.category, copy, clip(body.sourceType, 30) || (idea ? 'idea' : 'manual'), clip(body.sourceId, 80) || null,
+          db.prepare('INSERT INTO cx_ad_library (id, account_id, name, category, asset_type, variant, copy_text, source_type, source_id, source_name, stage, audiences, channels, creative_focus, notes, created_by, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
+            .run(id, accountId, name, body.category, assetType || null, variant || null, copy, clip(body.sourceType, 30) || (idea ? 'idea' : 'manual'), clip(body.sourceId, 80) || null,
               idea ? aliasVal(idea, 'name') : (clip(body.sourceName, 160) || null), idea ? aliasVal(idea, 'stage') : clip(body.stage, 60), idea ? aliasVal(idea, 'audiences') : clip(body.audiences, 600),
               idea ? aliasVal(idea, 'channels') : clip(body.channels, 600), idea ? aliasVal(idea, 'creative_focus') : clip(body.creativeFocus, 600), clip(body.notes, 1000) || null, who, now);
           return sendJson(res, 201, { item: libraryOut(db.prepare('SELECT * FROM cx_ad_library WHERE id = ?').get(id)) });
