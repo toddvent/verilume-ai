@@ -21158,7 +21158,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-window-95';
+const BUILD_STAMP = '2026-12-31-window-97';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -21375,6 +21375,7 @@ const DQ_DIMS = {
   bookingType: { label: 'Transaction type', col: 'bookingType', syn: ['transaction type', 'booking type', 'order type'] },
   bookingStatus: { label: 'Transaction status', col: 'bookingStatus', syn: ['transaction status', 'booking status', 'status'] },
   guestState: { label: 'Customer state', col: 'guestState', syn: ['customer state', 'guest state', 'state', 'states'] },
+  consortium: { label: 'Consortium', col: 'consortium', syn: ['consortium codes', 'consortium code', 'consortia', 'consortium', 'agency consortium', 'agency consortia', 'by consortium'] },
   guestCountry: { label: 'Customer country', col: 'guestCountry', syn: ['customer country', 'country', 'countries'] },
   ageBand: { label: 'Age band', col: 'ageBand', syn: ['age bands', 'age band', 'age ranges', 'age range', 'age brackets', 'age bracket', 'by age', 'ages'], fixed: ['Under 18', '18-34', '35-44', '45-54', '55-64', '65-74', '75 and over'] },
   generation: { label: 'Generation', col: 'generation', syn: ['generations', 'generation', 'age group', 'age groups', 'cohort'] },
@@ -21388,7 +21389,7 @@ const DQ_DIMS = {
   orderSizeGroup: { label: 'Order size group', derived: 'orderSize', syn: ['order size group', 'order size groups', 'order size bucket'], natural: true },
   leadDaysGroup: { label: 'Sale-to-service window', derived: 'leadDays', syn: ['lead time group', 'booking window group'], natural: true }
 };
-const DQ_FILTER_DIMS = ['productGroup', 'creativeFocus', 'promoType', 'bookingType', 'bookingStatus', 'guestState', 'guestCountry', 'generation', 'ageBand'];
+const DQ_FILTER_DIMS = ['productGroup', 'creativeFocus', 'promoType', 'bookingType', 'bookingStatus', 'consortium', 'guestState', 'guestCountry', 'generation', 'ageBand'];
 const DQ_AGG_LABEL = { avg: 'Average', sum: 'Total', median: 'Median', min: 'Lowest', max: 'Highest', count: 'Count of', ratio: '' };
 // Draft vocabulary for the order-size column by industry. The client's own label (from the upload mapping) always comes first.
 const DQ_ORDER_SIZE_VOCAB = {
@@ -21478,7 +21479,7 @@ function dqLoadTransactions(accountId){
       const bday = String(aliasVal(r0, 'bookingDay') || '').slice(0, 10); const bh = aliasVal(r0, 'bookingHour'); const dayStr = /^\d{4}-\d{2}-\d{2}$/.test(bday) ? bday : bd;
       t = { code, date: dayStr, hour: (bh === null || bh === undefined || bh === '' || !Number.isFinite(Number(bh))) ? null : String(Number(bh)).padStart(2, '0') + ':00', weekday: /^\d{4}-\d{2}-\d{2}$/.test(dayStr) ? ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][new Date(dayStr + 'T00:00:00Z').getUTCDay()] : null, year: Number(aliasVal(r0, 'year')) || (bd ? Number(bd.slice(0, 4)) : null), month: Number(aliasVal(r0, 'month')) || (bd ? Number(bd.slice(5, 7)) : null),
         productGroup: aliasVal(r0, 'productGroup'), creativeFocus: aliasVal(r0, 'creativeFocus'), promoType: aliasVal(r0, 'promoType'), bookingType: aliasVal(r0, 'bookingType'), bookingStatus: aliasVal(r0, 'bookingStatus'),
-        guestState: aliasVal(r0, 'guestState'), guestCountry: aliasVal(r0, 'guestCountry'), generation: aliasVal(r0, 'generation'), age: null, ageBand: null,
+        consortium: String(aliasVal(r0, 'agency_consortia') || '').trim() || null, guestState: aliasVal(r0, 'guestState'), guestCountry: aliasVal(r0, 'guestCountry'), generation: aliasVal(r0, 'generation'), age: null, ageBand: null,
         serviceDate: svc, serviceYear: svc ? Number(svc.slice(0, 4)) : null, serviceMonth: svc ? Number(svc.slice(5, 7)) : null,
         delivered: svc ? svc <= todayIso : null, deliveryStatus: svc ? (svc <= todayIso ? 'Delivered' : 'Not yet delivered') : '(no service date)',
         revenue: null, netRevenue: null, orderSize: null, daySum: null, leadDays: lead, customers: 0 };
@@ -22352,6 +22353,47 @@ const DQ_SETS = {
     dims: { productGroup: { label: 'Product group', syn: ['product group', 'product groups'], filter: true } }, dimsOk: ['year', 'quarter', 'month'],
     load(id){ return dqSelect('SELECT * FROM account_transactions_monthly WHERE accountId = ?', id).map(r => ({ year: dqNum(aliasVal(r, 'year')), month: dqNum(aliasVal(r, 'month')) || 0, productGroup: dqStr(aliasVal(r, 'productGroup')) || '(blank)', transactions: dqNum(aliasVal(r, 'transactions')), revenue: dqNum(aliasVal(r, 'revenue')) })); },
     note: 'The monthly roll-up is the transactions-by-month-and-product-group file (used when there is no customer-level file).'
+  },
+  // 2026-12-23: campaigns, creative work, planned placements and partner ad units are now answerable.
+  campaigns: {
+    label: 'Campaigns', table: 'campaigns', unit: 'month', need: 'campaigns built in Campaign Creation',
+    measures: {
+      campaignCount: { label: 'Campaigns', syn: ['campaigns', 'campaign count', 'number of campaigns', 'how many campaigns'], aggs: ['sum'], kind: 'int', field: 'n' },
+      campaignBudget: { label: 'Campaign budget', syn: ['campaign budget', 'campaign budgets', 'budget by campaign'], aggs: ['sum', 'avg'], kind: 'money', field: 'budget' }
+    },
+    dims: { campaign: { label: 'Campaign', syn: ['campaign', 'by campaign', 'each campaign'], filter: true }, campaignStatus: { label: 'Campaign stage', syn: ['campaign stage', 'campaign status', 'stage'], filter: true } }, dimsOk: ['year', 'quarter', 'month'],
+    load(id){ return dqSelect('SELECT * FROM campaigns WHERE accountId = ?', id).filter(c => !Number(aliasVal(c, 'isAdHoc')) && !Number(aliasVal(c, 'cancelled'))).map(c => { const d = String(aliasVal(c, 'startDate') || aliasVal(c, 'createdAt') || '').slice(0, 10); const y = Number(d.slice(0, 4)), m = Number(d.slice(5, 7)); return { year: y, month: m || 0, campaign: dqStr(aliasVal(c, 'name') || aliasVal(c, 'objective')) || '(untitled)', campaignStatus: dqStr(aliasVal(c, 'status')) || '(blank)', n: 1, budget: dqNum(aliasVal(c, 'budget')) }; }); },
+    note: 'Campaigns are counted in the month they start. Ad hoc and cancelled campaigns are left out.'
+  },
+  creativeJobs: {
+    label: 'Creative jobs', table: 'creative_jobs', unit: 'month', need: 'creative jobs sent to the creative team',
+    measures: {
+      creativeJobCount: { label: 'Creative jobs', syn: ['creative jobs', 'creative job count', 'assets due', 'creative assets due', 'deliverables due', 'deliverables', 'assets'], aggs: ['sum'], kind: 'int', field: 'n' }
+    },
+    dims: { campaign: { label: 'Campaign', syn: ['campaign', 'by campaign'], filter: true }, channel: { label: 'Channel', syn: ['channel', 'channels', 'by channel'], filter: true }, jobStatus: { label: 'Job status', syn: ['job status', 'creative status', 'status of creative'], filter: true } }, dimsOk: ['year', 'quarter', 'month'],
+    load(id){ const names = {}; dqSelect('SELECT id, name, objective FROM campaigns WHERE accountId = ?', id).forEach(c => { names[c.id] = c.name || c.objective || c.id; }); return dqSelect('SELECT * FROM creative_jobs WHERE accountId = ?', id).map(j => { const d = String(aliasVal(j, 'dueDate') || aliasVal(j, 'createdAt') || '').slice(0, 10); return { year: Number(d.slice(0, 4)), month: Number(d.slice(5, 7)) || 0, campaign: dqStr(names[aliasVal(j, 'campaignId')]) || '(unknown)', channel: dqStr(aliasVal(j, 'channel')) || '(blank)', jobStatus: dqStr(aliasVal(j, 'status')) || '(blank)', n: 1 }; }); },
+    note: 'Creative jobs are counted in the month they are due. Jobs with no due date use the month they were created.'
+  },
+  placements: {
+    label: 'Planned placements', table: 'channel_planning_details', unit: 'month', need: 'channel planning lines on campaigns',
+    measures: {
+      placementBudget: { label: 'Planned placement budget', syn: ['planned placement budget', 'placement budget', 'planned media by partner', 'planned spend by partner', 'planned partner spend'], aggs: ['sum', 'avg'], kind: 'money', field: 'budget' },
+      placementImpressions: { label: 'Planned impressions by placement', syn: ['placement impressions', 'planned partner impressions'], aggs: ['sum', 'avg'], kind: 'int', field: 'impressions' },
+      placementCpm: { label: 'Planned cost per thousand impressions', syn: ['planned cpm', 'placement cpm', 'partner cpm', 'planned cost per thousand'], aggs: ['ratio'], kind: 'money2', ratio: ['placementBudget', 'placementImpressions'], mult: 1000 }
+    },
+    dims: { partner: { label: 'Partner', syn: ['partner', 'partners', 'by partner', 'vendor', 'vendors', 'publication', 'publications'], filter: true }, channel: { label: 'Channel', syn: ['channel', 'channels', 'by channel'], filter: true }, mediaType: { label: 'Ad unit type', syn: ['ad unit', 'ad units', 'ad unit type', 'format', 'formats', 'media type'], filter: true } }, dimsOk: ['year', 'quarter', 'month'],
+    load(id){ return dqSelect('SELECT d.partner AS partner, d.channel AS channel, d.mediaType AS mediaType, d.budget AS budget, d.impressions AS impressions, d.dropDate AS dropDate, d.hitDate AS hitDate, c.startDate AS cStart FROM channel_planning_details d JOIN campaigns c ON c.id = d.campaignId WHERE c.accountId = ? AND COALESCE(c.isAdHoc, 0) = 0 AND COALESCE(c.cancelled, 0) = 0', id).map(r => { const d = String(r.dropDate || r.hitDate || r.cStart || '').slice(0, 10); return { year: Number(d.slice(0, 4)), month: Number(d.slice(5, 7)) || 0, partner: dqStr(r.partner) || '(no partner)', channel: dqStr(r.channel) || '(blank)', mediaType: dqStr(r.mediaType) || '(blank)', budget: dqNum(r.budget), impressions: dqNum(r.impressions) }; }); },
+    note: 'Placements are counted in the month of their drop date; lines with no drop date use the hit date, then the campaign start.'
+  },
+  partnerUnits: {
+    label: 'Partner ad units', table: 'partner_ad_units', unit: 'year', need: 'ad units added on External Partners',
+    measures: {
+      adUnitCount: { label: 'Partner ad units', syn: ['partner ad units', 'ad units on file', 'number of ad units'], aggs: ['sum'], kind: 'int', field: 'n' },
+      adUnitCost: { label: 'Default unit cost', syn: ['default unit cost', 'unit cost', 'ad unit cost', 'average unit cost', 'rate card cost'], aggs: ['avg', 'min', 'max'], kind: 'money2', field: 'cost' }
+    },
+    dims: { partner: { label: 'Partner', syn: ['partner', 'partners', 'by partner', 'vendor', 'vendors'], filter: true }, channel: { label: 'Channel', syn: ['channel', 'channels', 'by channel'], filter: true }, adUnit: { label: 'Ad unit', syn: ['ad unit', 'ad units', 'by ad unit'], filter: true } }, dimsOk: ['year'],
+    load(id){ return dqSelect("SELECT * FROM partner_ad_units WHERE account_id = ? AND cost_source NOT IN ('hidden', 'suggested')", id).map(u => ({ year: Number(String(u.created_at || '').slice(0, 4)) || new Date().getFullYear(), month: 0, partner: dqStr(u.partner) || '(blank)', channel: dqStr(u.channel) || '(blank)', adUnit: dqStr(u.unit_name) || '(blank)', n: 1, cost: u.research_unit_cost == null ? null : dqNum(u.research_unit_cost) })); },
+    note: 'These are the ad units and default unit costs listed under External Partners.'
   }
 };
 function dqSelect(sql, ...args){ try { return db.prepare(sql).all(...args); } catch (e){ return []; } }
@@ -22617,7 +22659,7 @@ function dqSetsCatalog(accountId){
 // A short inventory for the voice agent and Ask bar: what each loaded data set holds, by year, plus an exact answer when the question names one.
 function dqSetsContextBlock(accountId, question){
   const have = dqSetsWithData(accountId);
-  if (!have.length) return 'UPLOADED DATA SETS (Train the Brain): none of the uploaded data sets (website users, website engagement, leads, digital performance, annual plan, budget, GA4) are on file yet.';
+  if (!have.length) return 'UPLOADED DATA SETS (Train the Brain): none of the uploaded data sets (website users, website engagement, leads, digital performance, annual plan, budget, GA4, campaigns, creative jobs, planned placements, partner ad units) are on file yet.';
   const lines = ['UPLOADED DATA SETS (Train the Brain). These are the account\'s own uploads; answer from them.'];
   have.forEach(k => {
     const s = DQ_SETS[k], rows = dqSetLoad(accountId, k), dims = dqSetDims(k);
@@ -40085,7 +40127,7 @@ function handleRequest(req, res){
   const m = /^\/api\/accounts\/([^\/?#]+)/.exec(req.url || '');
   let accountId = null; try { accountId = m ? decodeURIComponent(m[1]) : null; } catch (e){}
   let cctx = null;
-  if (req.method === 'GET' && accountId){ try { const cq = new URL(req.url, 'http://x').searchParams.get('consortia'); if (cq) cctx = consMakeContext(accountId, cq); } catch (e){ cctx = null; } }
+  if ((req.method === 'GET' || /\/visualize\/(recommend|readout|refine|drivers)/.test(req.url || '')) && accountId){ try { const cq = new URL(req.url, 'http://x').searchParams.get('consortia'); if (cq) cctx = consMakeContext(accountId, cq); } catch (e){ cctx = null; } }
   return queueAccountStore.run({ accountId }, () => cctx ? _consALS.run(cctx, () => handleRequestInner(req, res)) : handleRequestInner(req, res));
 }
 async function handleRequestInner(req, res) {
