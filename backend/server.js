@@ -1522,6 +1522,66 @@ ensureColumn('accounts', 'marketingBudgetMaxUsd', 'REAL');
 ensureColumn('accounts', 'estimatedMarketingRevenueUsd', 'REAL');
 ensureColumn('accounts', 'inquiryEmailStatus', 'TEXT');
 
+// 2026-12-23 — Leads in the team console. leads.createdAt is the registration date and time; assessmentDataJson holds every company field and assessment choice.
+// leadstatus: Lead | Customer | Closed. A lead becomes a Customer when an account tied to the same email (contact or team member) is on a paid level.
+ensureColumn('leads', 'leadstatus', "TEXT DEFAULT 'Lead'");
+ensureColumn('leads', 'customersince', 'TEXT');
+ensureColumn('leads', 'customeraccountid', 'TEXT');
+ensureColumn('leads', 'customertier', 'TEXT');
+ensureColumn('leads', 'enhancedat', 'TEXT');
+ensureColumn('leads', 'statuschangedat', 'TEXT');
+ensureColumn('leads', 'statuschangedby', 'TEXT');
+ensureColumn('leads', 'leadnotes', 'TEXT');
+function leadPaidAccountFor(email){
+  const em = String(email || '').trim().toLowerCase();
+  if (!em) return null;
+  let rows = [];
+  try { rows = rows.concat(db.prepare("SELECT accountId, company, paidTier, paidTierActivatedAt FROM accounts WHERE lower(contactEmail) = ? AND archivedAt IS NULL").all(em)); } catch (e){}
+  try { rows = rows.concat(db.prepare("SELECT a.accountId, a.company, a.paidTier, a.paidTierActivatedAt FROM team_members m JOIN accounts a ON a.accountId = m.accountId WHERE lower(m.email) = ? AND a.archivedAt IS NULL").all(em)); } catch (e){}
+  let best = null;
+  rows.forEach(r => {
+    const tier = normTier(aliasVal(r, 'paidTier'));
+    if (!tier || tier === 'spark') return;
+    const at = aliasVal(r, 'paidTierActivatedAt') || '';
+    if (!best || String(at) < String(best.at || '~')) best = { accountId: aliasVal(r, 'accountId'), company: aliasVal(r, 'company'), tier, at };
+  });
+  return best;
+}
+// Moves leads to Customer when a paid account exists for their email. Closed leads stay Closed. A Customer whose account is no longer paid goes back to Lead.
+function leadsRefreshStatus(){
+  let changed = 0;
+  try {
+    const all = db.prepare('SELECT * FROM leads').all();
+    const now = new Date().toISOString();
+    all.forEach(l => {
+      const cur = aliasVal(l, 'leadstatus') || 'Lead';
+      if (cur === 'Closed') return;
+      const hit = leadPaidAccountFor(l.email);
+      if (hit && cur !== 'Customer'){
+        db.prepare("UPDATE leads SET leadstatus = 'Customer', customersince = ?, customeraccountid = ?, customertier = ?, statuschangedat = ?, statuschangedby = 'System' WHERE id = ?").run(hit.at || now, hit.accountId, hit.tier, now, l.id); changed++;
+      } else if (hit){
+        if (aliasVal(l, 'customertier') !== hit.tier || aliasVal(l, 'customeraccountid') !== hit.accountId) db.prepare('UPDATE leads SET customeraccountid = ?, customertier = ? WHERE id = ?').run(hit.accountId, hit.tier, l.id);
+      } else if (cur === 'Customer'){
+        db.prepare("UPDATE leads SET leadstatus = 'Lead', customersince = NULL, customeraccountid = NULL, customertier = NULL, statuschangedat = ?, statuschangedby = 'System' WHERE id = ?").run(now, l.id); changed++;
+      }
+    });
+  } catch (e){ console.warn('[leads] status refresh failed:', e.message); }
+  return changed;
+}
+function leadSummary(l){
+  let a = {}; try { a = JSON.parse(l.assessmentDataJson || '{}'); } catch (e){}
+  return {
+    id: l.id, registeredAt: aliasVal(l, 'createdAt'), updatedAt: aliasVal(l, 'enhancedat') || null,
+    firstName: l.firstName || aliasVal(l, 'firstName') || '', lastName: aliasVal(l, 'lastName') || '', email: l.email,
+    phone: ((aliasVal(l, 'phoneCountry') || '') + ' ' + (l.phone || '')).trim(), company: l.company || '', industry: l.industry || '',
+    footprint: l.footprint || '', buyerType: aliasVal(l, 'buyerType') || '', website: aliasVal(l, 'websiteUrl') || a.url || '',
+    quadrant: l.quadrant || '', mediaPct: aliasVal(l, 'mediaPct'), cxPct: aliasVal(l, 'cxPct'),
+    source: l.source || '', hubspotStatus: aliasVal(l, 'hubspotStatus') || '', hubspotContactUrl: hubspotContactUrl(aliasVal(l, 'hubspotContactId')),
+    status: aliasVal(l, 'leadstatus') || 'Lead', customerSince: aliasVal(l, 'customersince') || null, accountId: aliasVal(l, 'customeraccountid') || null,
+    tier: aliasVal(l, 'customertier') || null, notes: aliasVal(l, 'leadnotes') || ''
+  };
+}
+
 // Added 2026-08-19 — placeholder paid tiers, per direct instruction: final
 // names/pricing/inclusions are still TBD, but the login-facing plumbing
 // (select a tier -> land on the account page for it, either by creating a
@@ -21158,7 +21218,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-window-97';
+const BUILD_STAMP = '2026-12-31-window-98';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -40541,6 +40601,52 @@ async function handleRequestInner(req, res) {
         db.prepare('DELETE FROM platform_sessions WHERE token = ?').run(auth.session.token);
         return sendJson(res, 200, { ok: true });
       }
+      // GET /api/platform/leads — every registered assessment lead with status Lead / Customer / Closed; ?status=, ?q=, ?format=csv
+      // GET /api/platform/leads/:id — one lead with every company field and assessment choice, stamped with the registration date
+      // POST /api/platform/leads/:id — { status: 'Lead'|'Closed', notes } (Customer is set by the system when the email has a paid account)
+      if (sub === 'leads'){
+        if (req.method === 'GET' && parts.length === 3){
+          leadsRefreshStatus();
+          const qs = new URL(req.url, 'http://x').searchParams;
+          let list = db.prepare('SELECT * FROM leads ORDER BY createdAt DESC').all().map(leadSummary);
+          const counts = { Lead: 0, Customer: 0, Closed: 0, total: list.length };
+          list.forEach(x => { counts[x.status] = (counts[x.status] || 0) + 1; });
+          const st = qs.get('status'); if (st && st !== 'all') list = list.filter(x => x.status === st);
+          const q = String(qs.get('q') || '').toLowerCase().trim();
+          if (q) list = list.filter(x => [x.firstName, x.lastName, x.email, x.company, x.industry].join(' ').toLowerCase().includes(q));
+          if (qs.get('format') === 'csv'){
+            const cols = ['registeredAt', 'status', 'firstName', 'lastName', 'email', 'phone', 'company', 'industry', 'footprint', 'buyerType', 'website', 'quadrant', 'mediaPct', 'cxPct', 'tier', 'customerSince', 'hubspotStatus', 'source'];
+            const esc = v => { const s = v == null ? '' : String(v); return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; };
+            const csv = [cols.join(',')].concat(list.map(x => cols.map(c => esc(x[c])).join(','))).join('\n');
+            res.writeHead(200, { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': 'attachment; filename="verilume-leads-' + new Date().toISOString().slice(0, 10) + '.csv"', 'Cache-Control': 'no-store' });
+            return res.end(csv);
+          }
+          return sendJson(res, 200, { counts, leads: list });
+        }
+        if (parts.length === 4){
+          const id = decodeURIComponent(parts[3]);
+          const l = db.prepare('SELECT * FROM leads WHERE id = ?').get(id);
+          if (!l) return sendJson(res, 404, { error: 'lead not found' });
+          if (req.method === 'GET'){
+            let a = {}; try { a = JSON.parse(l.assessmentDataJson || '{}'); } catch (e){}
+            ['enhanceToken', 'enhanceToken'].forEach(k => delete a[k]);
+            return sendJson(res, 200, { lead: leadSummary(l), registeredAt: aliasVal(l, 'createdAt'), answers: a, assessment: (() => { try { return parseLeadAssessment(l); } catch (e){ return null; } })() });
+          }
+          if (req.method === 'POST'){
+            if (me.role === 'readonly') return sendJson(res, 403, { error: 'Read-only team members cannot change a lead.' });
+            const body = await readBody(req) || {};
+            const now = new Date().toISOString();
+            if (body.status !== undefined){
+              if (!['Lead', 'Closed'].includes(body.status)) return sendJson(res, 400, { error: 'Status can be set to Lead or Closed. Customer is set when the lead has a paid account.' });
+              db.prepare('UPDATE leads SET leadstatus = ?, statuschangedat = ?, statuschangedby = ? WHERE id = ?').run(body.status, now, me.name || 'Team', id);
+            }
+            if (body.notes !== undefined) db.prepare('UPDATE leads SET leadnotes = ? WHERE id = ?').run(String(body.notes || '').slice(0, 4000), id);
+            leadsRefreshStatus();
+            return sendJson(res, 200, { lead: leadSummary(db.prepare('SELECT * FROM leads WHERE id = ?').get(id)) });
+          }
+        }
+        return sendJson(res, 404, { error: 'not found' });
+      }
       // GET /api/platform/accounts — every client account
       if (req.method === 'GET' && parts.length === 3 && sub === 'accounts'){
         const rows = db.prepare('SELECT accountId, company, industry, createdAt, paidTier, paidTierActivatedAt, archivedAt, archivedBy, clientStatus, leadSource, naicsCode, footprint, contactFirstName, contactLastName, contactEmail, contactPhone, marketingBudgetMinUsd, marketingBudgetMaxUsd, estimatedMarketingRevenueUsd FROM accounts ORDER BY company ASC').all();
@@ -40967,6 +41073,7 @@ async function handleRequestInner(req, res) {
         db.prepare('UPDATE accounts SET paidTier = ?, paidTierActivatedAt = ? WHERE accountId = ?').run(tier, tier ? now : null, accountId);
         // A paid level makes a Prospect (or a Closed Opportunity that came back) an Active Client. Test and Inactive records are left for a person to change.
         if (tier && tier !== 'spark'){ try { db.prepare("UPDATE accounts SET clientStatus = 'Active Client', clientStatusChangedAt = ?, clientStatusChangedBy = ? WHERE accountId = ? AND (clientStatus IS NULL OR clientStatus IN ('Prospect', 'Closed Opportunity'))").run(now, me.name || 'Ops Console', accountId); } catch (e) {} }
+        try { leadsRefreshStatus(); } catch (e){}
         let salesNotified = false;
         const salesTo = process.env.SALES_NOTIFY_EMAIL || '';
         if (tier && salesTo){
@@ -63920,6 +64027,7 @@ Submit the rewritten copy with the submit_copy tool.`;
           sync.hubspotStatus, sync.hubspotContactId || existing.hubspotContactId || null,
           sync.hubspotError || null, JSON.stringify(merged), existing.id
         );
+      try { db.prepare('UPDATE leads SET enhancedat = ? WHERE id = ?').run(new Date().toISOString(), existing.id); } catch (e){}
       return sendJson(res, 200, {
         leadId: existing.id,
         hubspotStatus: sync.hubspotStatus,
