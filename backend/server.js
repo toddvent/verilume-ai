@@ -21347,7 +21347,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-window-107';
+const BUILD_STAMP = '2026-12-31-window-108';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -31085,7 +31085,7 @@ async function gscPull(accountId){
       const rs = await gscQuery(token, site, Object.assign({ rowLimit: limit }, body));
       const parsed = isDaily ? dailyOf(kind, rs) : rowsOf(kind, rs);
       if (!(isDaily ? parsed.daily.length : parsed.rows.length)){ notes.push(GSC_ALL_KINDS[kind] + ': Google returned no rows'); continue; }
-      gscStoreParsed(accountId, parsed, 'Google Search Console (connected)', 'google-connection', nowIso); stored += parsed.rowCount;
+      await gscStoreParsedY(accountId, parsed, 'Google Search Console (connected)', 'google-connection', nowIso); stored += parsed.rowCount;
       if (kind === 'queries') gotQueries = true;
     }
     for (const [kind, body, limit, isDaily] of aiJobs){
@@ -31093,7 +31093,7 @@ async function gscPull(accountId){
         const rs = await gscQuery(token, site, Object.assign({ rowLimit: limit }, body));
         const parsed = isDaily ? dailyOf(kind, rs) : rowsOf(kind, rs);
         if (!(isDaily ? parsed.daily.length : parsed.rows.length)){ notes.push(GSC_ALL_KINDS[kind] + ': no AI rows in this period'); continue; }
-        gscStoreParsed(accountId, parsed, 'Google Search Console (connected)', 'google-connection', nowIso); stored += parsed.rowCount;
+        await gscStoreParsedY(accountId, parsed, 'Google Search Console (connected)', 'google-connection', nowIso); stored += parsed.rowCount;
       } catch (e){ notes.push('Google AI report not available: ' + String(e.message).slice(0, 120)); break; }
     }
     const account = db.prepare('SELECT * FROM accounts WHERE accountId = ?').get(accountId);
@@ -34761,6 +34761,34 @@ function gscStoreParsed(accountId, parsed, fileName, actor, now){
   stmts.push({ sql: 'DELETE FROM gsc_uploads WHERE accountId = ? AND kind = ?', params: [accountId, parsed.kind] });
   stmts.push({ sql: 'INSERT INTO gsc_uploads (id, accountId, kind, fileName, rowCount, periodStart, periodEnd, uploadedAt, uploadedBy) VALUES (?,?,?,?,?,?,?,?,?)', params: [generateId('GSU'), accountId, parsed.kind, String(fileName || '').slice(0, 160), parsed.rowCount || parsed.rows.length, parsed.periodStart || null, parsed.periodEnd || null, now, actor || null] });
   db.batch(stmts, 120000); // one transaction: a failure leaves the existing Search Console data untouched (2026-12-05)
+}
+// Chunked save for the connected pulls (2026-12-31): 200 rows per statement and a pause between chunks, the same way the GA4 and Google Ads pulls save,
+// so a 5,000-row query list can no longer hit the 120 second limit that one row-per-statement transaction did.
+async function gscStoreParsedY(accountId, parsed, fileName, actor, now){
+  const pause = () => new Promise(r => setImmediate(r));
+  if (parsed.daily && parsed.daily.length){
+    const series = GSC_DAILY_KINDS[parsed.kind];
+    const days = parsed.daily.map(d => d.day).filter(Boolean).sort();
+    db.prepare('DELETE FROM gsc_daily WHERE accountId = ? AND series = ? AND day >= ? AND day <= ?').run(accountId, series, days[0], days[days.length - 1]);
+    for (let i = 0; i < parsed.daily.length; i += 200){
+      const seen = new Map(); parsed.daily.slice(i, i + 200).forEach(d => seen.set(d.day, d));
+      const list = Array.from(seen.values());
+      db.prepare('INSERT INTO gsc_daily (accountId, series, day, clicks, impressions, ctr, avgPosition, indexed, notIndexed) VALUES ' + list.map(() => '(?,?,?,?,?,?,?,?,?)').join(','))
+        .run(...[].concat(...list.map(d => [accountId, series, d.day, d.clicks ?? null, d.impressions ?? null, d.ctr ?? null, d.avgPosition ?? null, d.indexed ?? null, d.notIndexed ?? null])));
+      await pause();
+    }
+  } else {
+    db.prepare('DELETE FROM gsc_rows WHERE accountId = ? AND kind = ?').run(accountId, parsed.kind);
+    for (let i = 0; i < parsed.rows.length; i += 200){
+      const list = parsed.rows.slice(i, i + 200);
+      db.prepare('INSERT INTO gsc_rows (id, accountId, kind, dimKey, clicks, impressions, ctr, avgPosition, pages, extra, isBrand, updatedAt) VALUES ' + list.map(() => '(?,?,?,?,?,?,?,?,?,?,?,?)').join(','))
+        .run(...[].concat(...list.map(r => [generateId('GSR'), accountId, parsed.kind, r.dimKey, r.clicks ?? null, r.impressions ?? null, r.ctr ?? null, r.avgPosition ?? null, r.pages ?? null, r.extra ?? null, null, now])));
+      await pause();
+    }
+  }
+  db.prepare('DELETE FROM gsc_uploads WHERE accountId = ? AND kind = ?').run(accountId, parsed.kind);
+  db.prepare('INSERT INTO gsc_uploads (id, accountId, kind, fileName, rowCount, periodStart, periodEnd, uploadedAt, uploadedBy) VALUES (?,?,?,?,?,?,?,?,?)')
+    .run(generateId('GSU'), accountId, parsed.kind, String(fileName || '').slice(0, 160), parsed.rowCount || parsed.rows.length, parsed.periodStart || null, parsed.periodEnd || null, now, actor || null);
 }
 function gscStatus(accountId){
   const ups = db.prepare('SELECT kind, fileName, rowCount, periodStart, periodEnd, uploadedAt FROM gsc_uploads WHERE accountId = ?').all(accountId);
