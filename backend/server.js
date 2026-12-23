@@ -21347,7 +21347,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-window-108';
+const BUILD_STAMP = '2026-12-31-window-109';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -31039,10 +31039,10 @@ async function googleListGscSites(token){
   return (d.siteEntry || []).filter(x => x.siteUrl && x.permissionLevel !== 'siteUnverifiedUser')
     .map(x => ({ id: x.siteUrl, name: String(x.siteUrl).replace(/^sc-domain:/, '') + (/^sc-domain:/.test(x.siteUrl) ? ' (whole domain)' : ''), currency: null, timeZone: null, loginId: null }));
 }
-async function gscQuery(token, siteUrl, body){
+async function gscQuery(token, siteUrl, body, maxPages){
   const url = 'https://www.googleapis.com/webmasters/v3/sites/' + encodeURIComponent(siteUrl) + '/searchAnalytics/query';
   const rows = []; const limit = body.rowLimit || 1000; let start = 0;
-  for (let i = 0; i < 6; i++){
+  for (let i = 0; i < (maxPages || 6); i++){
     const d = await googleCall('POST', url, token, Object.assign({}, body, { rowLimit: limit, startRow: start }));
     const got = d.rows || []; got.forEach(r => rows.push(r)); if (got.length < limit) break; start += limit;
   }
@@ -31101,6 +31101,7 @@ async function gscPull(accountId){
     try { gscSyncPriorities(accountId); } catch (e){}
     db.prepare("UPDATE gsc_pull_runs SET status = 'ok', finishedat = ?, rowsstored = ?, message = ? WHERE id = ?").run(new Date().toISOString(), stored, notes.join('; ').slice(0, 500) || null, id);
     db.prepare("UPDATE account_google_connections SET lasterror = NULL, backfilldoneat = COALESCE(backfilldoneat, ?), updatedat = ? WHERE accountid = ? AND product = 'gsc'").run(nowIso, nowIso, accountId);
+    gscHistoryPull(accountId).catch(e => console.error('[gsc-history] start failed:', accountId, e && e.message));
     return { ok: true, rowsStored: stored, notes };
   } catch (e){
     const msg = e.googleInvalid ? 'Google login expired. Press Connect with Google again.' : (e.googleHttp === 403 ? 'This Google login cannot read that Search Console property.' : String(e.message || e).slice(0, 200));
@@ -31108,6 +31109,121 @@ async function gscPull(accountId){
     db.prepare("UPDATE account_google_connections SET lasterror = ?, updatedat = ? WHERE accountid = ? AND product = 'gsc'").run(msg, new Date().toISOString(), accountId);
     return { ok: false, message: msg };
   }
+}
+
+// ---- Search Console history (2026-12-31) ----
+// Google keeps 16 months. The daily pull above keeps the last 92 days of lists (queries, pages, countries, devices) as a snapshot; this loader adds one month at a time,
+// newest first, for every list Google offers, so month-by-month and year-over-year comparisons work. A finished past month is never pulled again; the current month is
+// refreshed on every daily pull. Each month and list is saved on its own, so a restart or a failure resumes where it stopped.
+createTableIfNeeded(`
+  CREATE TABLE IF NOT EXISTS gsc_monthly (
+    accountId TEXT NOT NULL,
+    month TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    dimKey TEXT NOT NULL,
+    clicks INTEGER,
+    impressions INTEGER,
+    ctr REAL,
+    avgPosition REAL
+  );
+`);
+try { db.exec('CREATE INDEX IF NOT EXISTS gsc_monthly_idx ON gsc_monthly (accountId, month, kind)'); } catch (e){ /* ok */ }
+createTableIfNeeded(`
+  CREATE TABLE IF NOT EXISTS gsc_history_state (
+    accountId TEXT NOT NULL,
+    month TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    status TEXT NOT NULL,
+    rowsstored INTEGER DEFAULT 0,
+    finishedat TEXT,
+    message TEXT,
+    PRIMARY KEY (accountId, month, kind)
+  );
+`);
+const GSC_HIST_MONTHS = 16;
+// [kind, label, dimensions, row limit per request, pages of that size, Google AI scope?]
+const GSC_HIST_SETS = [
+  ['queries', 'Search queries', ['query'], 25000, 4, false],
+  ['pages', 'Pages', ['page'], 25000, 2, false],
+  ['query_page', 'Query and page together (top 25,000)', ['query', 'page'], 25000, 1, false],
+  ['countries', 'Countries', ['country'], 250, 1, false],
+  ['devices', 'Devices', ['device'], 10, 1, false],
+  ['appearance', 'Search appearance', ['searchAppearance'], 100, 1, false],
+  ['ai_pages', 'Google AI by page', ['page'], 25000, 1, true],
+  ['ai_countries', 'Google AI by country', ['country'], 250, 1, true],
+  ['ai_devices', 'Google AI by device', ['device'], 10, 1, true]
+];
+const gscHistRunning = new Set();
+function gscHistMonths(){
+  const out = []; const now = new Date(); let y = now.getUTCFullYear(), m = now.getUTCMonth();
+  for (let i = 0; i < GSC_HIST_MONTHS; i++){
+    const first = new Date(Date.UTC(y, m, 1)); const last = new Date(Date.UTC(y, m + 1, 0));
+    const lim = new Date(Date.now() - 2 * 86400000);
+    out.push({ month: first.toISOString().slice(0, 7), from: gscApiDay(first), to: gscApiDay(last < lim ? last : lim), current: i === 0, valid: first <= lim });
+    m -= 1; if (m < 0){ m = 11; y -= 1; }
+  }
+  return out.filter(x => x.valid);
+}
+async function gscStoreMonthly(accountId, month, kind, rows){
+  db.prepare('DELETE FROM gsc_monthly WHERE accountId = ? AND month = ? AND kind = ?').run(accountId, month, kind);
+  for (let i = 0; i < rows.length; i += 200){
+    const list = rows.slice(i, i + 200);
+    db.prepare('INSERT INTO gsc_monthly (accountId, month, kind, dimKey, clicks, impressions, ctr, avgPosition) VALUES ' + list.map(() => '(?,?,?,?,?,?,?,?)').join(','))
+      .run(...[].concat(...list.map(r => [accountId, month, kind, String((r.keys || []).join(' | ')).slice(0, 700), gscInt(r.clicks), gscInt(r.impressions), r.ctr == null ? null : Number(r.ctr), r.position == null ? null : Number(r.position)])));
+    await new Promise(r => setImmediate(r));
+  }
+  return rows.length;
+}
+async function gscHistoryPull(accountId){
+  if (gscHistRunning.has(accountId)) return { ok: false, message: 'The history load is already running.' };
+  const conn = googleConn(accountId, 'gsc');
+  if (!conn || !conn.tokenenc || !conn.resourceid) return { ok: false, message: 'Search Console is not connected.' };
+  gscHistRunning.add(accountId);
+  const started = new Date().toISOString(); let stored = 0, doneSets = 0, failedSets = 0;
+  try {
+    const site = conn.resourceid;
+    const months = gscHistMonths();
+    const doneRows = db.prepare("SELECT month, kind FROM gsc_history_state WHERE accountId = ? AND status = 'ok'").all(accountId);
+    const done = new Set(doneRows.map(r => r.month + '|' + r.kind));
+    const aiFailed = new Set(db.prepare("SELECT month FROM gsc_history_state WHERE accountId = ? AND status = 'failed' AND kind LIKE 'ai_%'").all(accountId).map(r => r.month));
+    for (const mo of months){
+      let aiBroken = false;
+      for (const [kind, label, dims, limit, pages, ai] of GSC_HIST_SETS){
+        if (!mo.current && done.has(mo.month + '|' + kind)) { doneSets++; continue; }
+        if (ai && (aiBroken || (!mo.current && aiFailed.has(mo.month)))) continue; // Google AI reports are not offered for every site; a past month that failed is not retried each day
+        try {
+          const token = await googleAccessToken(conn);
+          const body = { startDate: mo.from, endDate: mo.to, dimensions: dims, type: 'web', dataState: 'final', rowLimit: limit };
+          if (ai) body.scope = 'generativeAi';
+          const rs = await gscQuery(token, site, body, pages);
+          const n = await gscStoreMonthly(accountId, mo.month, kind, rs);
+          db.prepare("INSERT INTO gsc_history_state (accountId, month, kind, status, rowsstored, finishedat, message) VALUES (?,?,?,'ok',?,?,?) ON CONFLICT(accountId, month, kind) DO UPDATE SET status='ok', rowsstored=excluded.rowsstored, finishedat=excluded.finishedat, message=excluded.message")
+            .run(accountId, mo.month, kind, n, new Date().toISOString(), n ? null : (ai ? 'no Google AI rows this month' : 'Google returned no rows'));
+          stored += n; doneSets++;
+        } catch (e){
+          failedSets++;
+          const msg = (e.googleInvalid ? 'Google login expired. Press Connect with Google again.' : String(e.message || e)).slice(0, 200);
+          db.prepare("INSERT INTO gsc_history_state (accountId, month, kind, status, rowsstored, finishedat, message) VALUES (?,?,?,'failed',0,?,?) ON CONFLICT(accountId, month, kind) DO UPDATE SET status='failed', finishedat=excluded.finishedat, message=excluded.message")
+            .run(accountId, mo.month, kind, new Date().toISOString(), msg);
+          if (ai) aiBroken = true; // Google AI reports are not offered for every site; skip the rest of them this month
+          if (e.googleInvalid) throw e;
+        }
+      }
+    }
+    return { ok: true, rowsStored: stored, setsDone: doneSets, setsFailed: failedSets, startedAt: started };
+  } catch (e){
+    console.error('[gsc-history]', accountId, e && e.message);
+    return { ok: false, message: String(e && e.message || e).slice(0, 200), rowsStored: stored };
+  } finally { gscHistRunning.delete(accountId); }
+}
+function gscHistoryView(accountId){
+  const months = gscHistMonths(); const total = months.length * GSC_HIST_SETS.length;
+  let st = [];
+  try { st = db.prepare('SELECT month, kind, status, rowsstored, message FROM gsc_history_state WHERE accountId = ?').all(accountId); } catch (e){}
+  const ok = st.filter(r => r.status === 'ok'); const failed = st.filter(r => r.status === 'failed');
+  const monthsDone = new Set(); months.forEach(m => { if (GSC_HIST_SETS.every(([k, l, d, li, pg, ai]) => ai || ok.some(r => r.month === m.month && r.kind === k))) monthsDone.add(m.month); });
+  let rows = 0; try { rows = (db.prepare('SELECT COUNT(*) AS n FROM gsc_monthly WHERE accountId = ?').get(accountId) || {}).n || 0; } catch (e){}
+  return { running: gscHistRunning.has(accountId), months: months.length, monthsDone: monthsDone.size, setsDone: ok.length, setsTotal: total, setsFailed: failed.length, rows, firstFailure: failed[0] ? failed[0].message : null };
 }
 async function gscTick(){
   const conns = db.prepare("SELECT accountid FROM account_google_connections WHERE product = 'gsc' AND status = 'connected' AND resourceid IS NOT NULL AND tokenenc IS NOT NULL").all();
@@ -31134,6 +31250,7 @@ function googleConnectionView(accountId, product){
   if (product === 'gsc'){
     view.lastRun = db.prepare('SELECT startedat, finishedat, status, fromday, today, rowsstored, message FROM gsc_pull_runs WHERE accountid = ? ORDER BY startedat DESC LIMIT 1').get(accountId) || null;
     view.coverage = db.prepare("SELECT MIN(day) AS first, MAX(day) AS last, COUNT(DISTINCT day) AS days FROM gsc_daily WHERE accountId = ? AND series = 'web'").get(accountId);
+    try { view.history = gscHistoryView(accountId); } catch (e){ view.history = null; }
   }
   if (product === 'ads'){
     view.lastRun = db.prepare('SELECT startedat, finishedat, status, fromday, today, rowsstored, message FROM gads_pull_runs WHERE accountid = ? ORDER BY startedat DESC LIMIT 1').get(accountId) || null;
@@ -47440,6 +47557,11 @@ Submit your response via the campaign_intake_turn tool.`;
         console.error('[google-oauth] callback failed:', e && e.message);
         return back('error');
       }
+    }
+    if (parts.length === 5 && parts[0] === 'api' && parts[1] === 'ops' && parts[2] === 'accounts' && parts[4] === 'gsc-history' && req.method === 'POST'){
+      if (!adminTokenOk(req)) return sendJson(res, 401, { error: 'unauthorized' });
+      const aid = decodeURIComponent(parts[3]); gscHistoryPull(aid).catch(e => console.error('[gsc-history]', aid, e && e.message));
+      return sendJson(res, 200, { started: true, history: gscHistoryView(aid) });
     }
     if (parts.length === 5 && parts[0] === 'api' && parts[1] === 'ops' && parts[2] === 'accounts' && parts[4] === 'gsc-pull' && req.method === 'POST'){
       if (!adminTokenOk(req)) return sendJson(res, 401, { error: 'unauthorized' });
