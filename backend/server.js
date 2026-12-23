@@ -1522,8 +1522,90 @@ ensureColumn('accounts', 'marketingBudgetMaxUsd', 'REAL');
 ensureColumn('accounts', 'estimatedMarketingRevenueUsd', 'REAL');
 ensureColumn('accounts', 'inquiryEmailStatus', 'TEXT');
 
+// 2026-12-23 — Customer Experience Inspiration. An idea (e.g. Black Friday) is a campaign-shaped brief with no campaign id, budget or dates. It runs through the same copy
+// contest routes as a campaign (the route resolver below accepts an IDEA- id). The Ad Library holds approved assets with a creation date, a name and a category.
+createTableIfNeeded(`CREATE TABLE IF NOT EXISTS cx_ideas (
+  id TEXT PRIMARY KEY,
+  account_id TEXT NOT NULL,
+  name TEXT NOT NULL,
+  stage TEXT,
+  audiences TEXT,
+  product_groups TEXT,
+  creative_focus TEXT,
+  primary_kpi TEXT,
+  headline TEXT,
+  details TEXT,
+  channels TEXT,
+  created_by TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT,
+  archived_at TEXT
+)`);
+createTableIfNeeded(`CREATE TABLE IF NOT EXISTS cx_ad_library (
+  id TEXT PRIMARY KEY,
+  account_id TEXT NOT NULL,
+  name TEXT NOT NULL,
+  category TEXT NOT NULL,
+  copy_text TEXT NOT NULL,
+  source_type TEXT,
+  source_id TEXT,
+  source_name TEXT,
+  stage TEXT,
+  audiences TEXT,
+  channels TEXT,
+  creative_focus TEXT,
+  notes TEXT,
+  created_by TEXT,
+  created_at TEXT NOT NULL,
+  archived_at TEXT
+)`);
+// Idea copy interviews live in their own table: campaign_copy_interviews has a foreign key to campaigns, and an idea is not a campaign.
+createTableIfNeeded(`CREATE TABLE IF NOT EXISTS cx_idea_copy_interviews (
+  id TEXT PRIMARY KEY,
+  campaignId TEXT NOT NULL,
+  accountId TEXT NOT NULL,
+  sourceKey TEXT NOT NULL,
+  requestedBy TEXT,
+  candidatesJson TEXT NOT NULL,
+  selectedCandidateKey TEXT,
+  selectedBy TEXT,
+  selectedAt TEXT,
+  createdAt TEXT NOT NULL,
+  audience TEXT
+)`);
+function ccDb(campaign){
+  if (!campaign || !campaign.__idea) return db;
+  return { prepare: sql => db.prepare(String(sql).replace(/campaign_copy_interviews/g, 'cx_idea_copy_interviews')) };
+}
+const AD_LIBRARY_CATEGORIES = ['Long format', 'Video script', 'Digital ad', 'Print'];
+function ideaAsCampaign(row){
+  if (!row) return null;
+  const g = k => aliasVal(row, k);
+  const headline = String(g('headline') || '').trim(), details = String(g('details') || '').trim();
+  return {
+    id: g('id'), accountId: g('account_id'), name: g('name'), __idea: true,
+    stage: g('stage') || '', segment: g('audiences') || '', productGroups: g('product_groups') || '', creativeFocusGroups: g('creative_focus') || '',
+    primaryKpi: g('primary_kpi') || '', keyMessage: [headline, details].filter(Boolean).join(headline && details ? '. ' : ''), keyMessageMode: headline ? 'exact' : 'descriptive',
+    channels: g('channels') || '', campaignType: '', businessInitiative: '', roleStyle: '', mandatoryPhrase: '', status: 'Idea'
+  };
+}
+function getCampaignOrIdea(id){
+  if (/^IDEA-/.test(String(id || ''))) return ideaAsCampaign(db.prepare('SELECT * FROM cx_ideas WHERE id = ? AND archived_at IS NULL').get(String(id)));
+  return db.prepare('SELECT * FROM campaigns WHERE id = ?').get(id);
+}
+function ideaOut(r){
+  const g = k => aliasVal(r, k);
+  return { id: g('id'), name: g('name'), stage: g('stage') || '', audiences: g('audiences') || '', productGroups: g('product_groups') || '', creativeFocus: g('creative_focus') || '', primaryKpi: g('primary_kpi') || '',
+    headline: g('headline') || '', details: g('details') || '', channels: g('channels') || '', createdAt: g('created_at'), updatedAt: g('updated_at') || null, createdBy: g('created_by') || '' };
+}
+function libraryOut(r){
+  const g = k => aliasVal(r, k);
+  return { id: g('id'), name: g('name'), category: g('category'), copy: g('copy_text'), sourceType: g('source_type') || '', sourceId: g('source_id') || '', sourceName: g('source_name') || '', stage: g('stage') || '',
+    audiences: g('audiences') || '', channels: g('channels') || '', creativeFocus: g('creative_focus') || '', notes: g('notes') || '', createdAt: g('created_at'), createdBy: g('created_by') || '' };
+}
+
 // 2026-12-23 — Leads in the team console. leads.createdAt is the registration date and time; assessmentDataJson holds every company field and assessment choice.
-// leadstatus: Lead | Customer | Closed. A lead becomes a Customer when an account tied to the same email (contact or team member) is on a paid level.
+// leadstatus: Lead | Customer | Closed | Test. A lead becomes a Customer when an account tied to the same email (contact or team member) is on a paid level.
 ensureColumn('leads', 'leadstatus', "TEXT DEFAULT 'Lead'");
 ensureColumn('leads', 'customersince', 'TEXT');
 ensureColumn('leads', 'customeraccountid', 'TEXT');
@@ -1532,6 +1614,8 @@ ensureColumn('leads', 'enhancedat', 'TEXT');
 ensureColumn('leads', 'statuschangedat', 'TEXT');
 ensureColumn('leads', 'statuschangedby', 'TEXT');
 ensureColumn('leads', 'leadnotes', 'TEXT');
+// One-time: every registration before launch (through 2026-12-23) was a test, so it is marked Test and left out of the default list and counts.
+try { db.prepare("UPDATE leads SET leadstatus = 'Test', statuschangedat = ?, statuschangedby = 'Backfill: pre-launch registrations were tests' WHERE statuschangedat IS NULL AND createdAt < '2026-12-24'").run(new Date().toISOString()); } catch (e){ console.warn('[leads] test backfill skipped:', e.message); }
 function leadPaidAccountFor(email){
   const em = String(email || '').trim().toLowerCase();
   if (!em) return null;
@@ -1555,7 +1639,7 @@ function leadsRefreshStatus(){
     const now = new Date().toISOString();
     all.forEach(l => {
       const cur = aliasVal(l, 'leadstatus') || 'Lead';
-      if (cur === 'Closed') return;
+      if (cur === 'Closed' || cur === 'Test') return;
       const hit = leadPaidAccountFor(l.email);
       if (hit && cur !== 'Customer'){
         db.prepare("UPDATE leads SET leadstatus = 'Customer', customersince = ?, customeraccountid = ?, customertier = ?, statuschangedat = ?, statuschangedby = 'System' WHERE id = ?").run(hit.at || now, hit.accountId, hit.tier, now, l.id); changed++;
@@ -21218,7 +21302,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-window-98';
+const BUILD_STAMP = '2026-12-31-window-99';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -40609,9 +40693,9 @@ async function handleRequestInner(req, res) {
           leadsRefreshStatus();
           const qs = new URL(req.url, 'http://x').searchParams;
           let list = db.prepare('SELECT * FROM leads ORDER BY createdAt DESC').all().map(leadSummary);
-          const counts = { Lead: 0, Customer: 0, Closed: 0, total: list.length };
-          list.forEach(x => { counts[x.status] = (counts[x.status] || 0) + 1; });
-          const st = qs.get('status'); if (st && st !== 'all') list = list.filter(x => x.status === st);
+          const counts = { Lead: 0, Customer: 0, Closed: 0, Test: 0, total: 0 };
+          list.forEach(x => { counts[x.status] = (counts[x.status] || 0) + 1; if (x.status !== 'Test') counts.total++; });
+          const st = qs.get('status'); if (st && st !== 'all') list = list.filter(x => x.status === st); else if (!st) list = list.filter(x => x.status !== 'Test');
           const q = String(qs.get('q') || '').toLowerCase().trim();
           if (q) list = list.filter(x => [x.firstName, x.lastName, x.email, x.company, x.industry].join(' ').toLowerCase().includes(q));
           if (qs.get('format') === 'csv'){
@@ -40637,7 +40721,7 @@ async function handleRequestInner(req, res) {
             const body = await readBody(req) || {};
             const now = new Date().toISOString();
             if (body.status !== undefined){
-              if (!['Lead', 'Closed'].includes(body.status)) return sendJson(res, 400, { error: 'Status can be set to Lead or Closed. Customer is set when the lead has a paid account.' });
+              if (!['Lead', 'Closed', 'Test'].includes(body.status)) return sendJson(res, 400, { error: 'Status can be set to Lead, Closed or Test. Customer is set when the lead has a paid account.' });
               db.prepare('UPDATE leads SET leadstatus = ?, statuschangedat = ?, statuschangedby = ? WHERE id = ?').run(body.status, now, me.name || 'Team', id);
             }
             if (body.notes !== undefined) db.prepare('UPDATE leads SET leadnotes = ? WHERE id = ?').run(String(body.notes || '').slice(0, 4000), id);
@@ -54572,7 +54656,7 @@ Write 2-4 sentences telling the Copywriter team the shape of this campaign — w
 
     if (req.method === 'POST' && parts.length === 4 && parts[0] === 'api' && parts[1] === 'campaigns' && parts[3] === 'copy-interview'){
       const campaignId = decodeURIComponent(parts[2]);
-      const campaign = db.prepare('SELECT * FROM campaigns WHERE id = ?').get(campaignId);
+      const campaign = getCampaignOrIdea(campaignId); const dbx = ccDb(campaign);
       if (!campaign) return sendJson(res, 404, { error: 'campaign not found' });
       if (!requireAccount(req, res, campaign.accountId)) return;
       const session = authenticate(req);
@@ -54621,10 +54705,10 @@ Write 2-4 sentences telling the Copywriter team the shape of this campaign — w
       // "campaign type and business initiative must be clear before we
       // recommend campaign copy" instruction.
       const missingForContest = [];
-      if (!campaign.campaignType || !CAMPAIGN_TYPE_REGISTRY[campaign.campaignType]) missingForContest.push('Campaign Experience Focus');
+      if (!campaign.__idea && (!campaign.campaignType || !CAMPAIGN_TYPE_REGISTRY[campaign.campaignType])) missingForContest.push('Campaign Experience Focus');
       // 2026-09-20 — same UI relabel as messaging-ai-draft above ('Campaign
       // Objective' is the businessInitiative field's display name only).
-      if (!campaign.businessInitiative || !BUSINESS_INITIATIVE_REGISTRY[campaign.businessInitiative]) missingForContest.push('Media Science Primary Focus');
+      if (!campaign.__idea && (!campaign.businessInitiative || !BUSINESS_INITIATIVE_REGISTRY[campaign.businessInitiative])) missingForContest.push('Media Science Primary Focus');
       if (missingForContest.length){
         return sendJson(res, 400, {
           error: `Set ${missingForContest.join(' and ')} for this campaign before running the copy contest — the AI Brain needs both to write on-strategy candidates.`,
@@ -54640,7 +54724,7 @@ Write 2-4 sentences telling the Copywriter team the shape of this campaign — w
       const now = new Date().toISOString();
       const interviewId = generateId('CCI');
       const requestedBy = session ? (session.memberId || `${session.accountId}:admin`) : staffLabel(req);
-      db.prepare(`INSERT INTO campaign_copy_interviews (id, campaignId, accountId, sourceKey, requestedBy, candidatesJson, createdAt, audience)
+      dbx.prepare(`INSERT INTO campaign_copy_interviews (id, campaignId, accountId, sourceKey, requestedBy, candidatesJson, createdAt, audience)
         VALUES (?,?,?,?,?,?,?,?)`)
         .run(interviewId, campaignId, campaign.accountId, body.sourceKey, requestedBy, JSON.stringify(result.candidates), now, audienceLabel);
       if (placementReq){ PLACEMENT_BY_INTERVIEW.set(interviewId, placementReq); if (PLACEMENT_BY_INTERVIEW.size > 500) PLACEMENT_BY_INTERVIEW.delete(PLACEMENT_BY_INTERVIEW.keys().next().value); }
@@ -54657,7 +54741,7 @@ Write 2-4 sentences telling the Copywriter team the shape of this campaign — w
     // { clear: true } removes it so the account-level mix applies again. Shares are percentages; each level must total about 100.
     if ((req.method === 'GET' || req.method === 'POST') && parts.length === 4 && parts[0] === 'api' && parts[1] === 'campaigns' && parts[3] === 'stage-mix'){
       const campaignId = decodeURIComponent(parts[2]);
-      const campaign = db.prepare('SELECT * FROM campaigns WHERE id = ?').get(campaignId);
+      const campaign = getCampaignOrIdea(campaignId); const dbx = ccDb(campaign);
       if (!campaign) return sendJson(res, 404, { error: 'campaign not found' });
       if (!requireAccount(req, res, campaign.accountId)) return;
       if (req.method === 'GET'){
@@ -54689,12 +54773,12 @@ Write 2-4 sentences telling the Copywriter team the shape of this campaign — w
     if (req.method === 'POST' && parts.length === 6 && parts[0] === 'api' && parts[1] === 'campaigns' && parts[3] === 'copy-interview' && parts[5] === 'contest'){
       const campaignId = decodeURIComponent(parts[2]);
       const interviewId = decodeURIComponent(parts[4]);
-      const campaign = db.prepare('SELECT * FROM campaigns WHERE id = ?').get(campaignId);
+      const campaign = getCampaignOrIdea(campaignId); const dbx = ccDb(campaign);
       if (!campaign) return sendJson(res, 404, { error: 'campaign not found' });
       if (!requireAccount(req, res, campaign.accountId)) return;
       const account = db.prepare('SELECT * FROM accounts WHERE accountId = ?').get(campaign.accountId);
       if (!account) return sendJson(res, 404, { error: 'account not found' });
-      const interview = db.prepare('SELECT * FROM campaign_copy_interviews WHERE id = ? AND campaignId = ?').get(interviewId, campaignId);
+      const interview = dbx.prepare('SELECT * FROM campaign_copy_interviews WHERE id = ? AND campaignId = ?').get(interviewId, campaignId);
       if (!interview) return sendJson(res, 404, { error: 'copy interview not found for this campaign' });
       let existing = []; try { existing = JSON.parse(interview.candidatesJson) || []; } catch (e){ existing = []; }
       const capCheck = checkInterviewWeeklyCap(campaign.accountId);
@@ -54704,7 +54788,7 @@ Write 2-4 sentences telling the Copywriter team the shape of this campaign — w
       const extPlacement = PLACEMENT_BY_INTERVIEW.get(interviewId) || sanitizePlacement(extBody.placement);
       const campaignExt = extPlacement ? Object.assign({}, campaign, { channels: extPlacement.channel, mediaMixJson: null, __placement: extPlacement }) : campaign;
       const all = await extendCandidateInterviewWithContest(campaignExt, account, audienceLabel, existing);
-      db.prepare('UPDATE campaign_copy_interviews SET candidatesJson = ? WHERE id = ?').run(JSON.stringify(all), interviewId);
+      dbx.prepare('UPDATE campaign_copy_interviews SET candidatesJson = ? WHERE id = ?').run(JSON.stringify(all), interviewId);
       logContestScore(campaign, audienceLabel, topScoredContestCandidate(all), 'contest');
       const live = all.filter(c => c.configured !== false && !c.pending);
       return sendJson(res, 200, { available: true, interviewId, recommendedKey: pickRecommendedCopyInterviewCandidate(all.filter(c => c.configured)), candidates: redactCandidatesForClient(all), audience: audienceLabel, allowance: allowanceForClient(campaign.accountId), liveCount: live.length });
@@ -54727,12 +54811,12 @@ Write 2-4 sentences telling the Copywriter team the shape of this campaign — w
     if (req.method === 'POST' && parts.length === 6 && parts[0] === 'api' && parts[1] === 'campaigns' && parts[3] === 'copy-interview' && parts[5] === 'retry-pending'){
       const campaignId = decodeURIComponent(parts[2]);
       const interviewId = decodeURIComponent(parts[4]);
-      const campaign = db.prepare('SELECT * FROM campaigns WHERE id = ?').get(campaignId);
+      const campaign = getCampaignOrIdea(campaignId); const dbx = ccDb(campaign);
       if (!campaign) return sendJson(res, 404, { error: 'campaign not found' });
       if (!requireAccount(req, res, campaign.accountId)) return;
       const account = db.prepare('SELECT * FROM accounts WHERE accountId = ?').get(campaign.accountId);
       if (!account) return sendJson(res, 404, { error: 'account not found' });
-      const interview = db.prepare('SELECT * FROM campaign_copy_interviews WHERE id = ? AND campaignId = ?').get(interviewId, campaignId);
+      const interview = dbx.prepare('SELECT * FROM campaign_copy_interviews WHERE id = ? AND campaignId = ?').get(interviewId, campaignId);
       if (!interview) return sendJson(res, 404, { error: 'copy contest not found for this campaign' });
       const rpPlacement = PLACEMENT_BY_INTERVIEW.get(interviewId) || null;
       const campaignRP = rpPlacement ? Object.assign({}, campaign, { channels: rpPlacement.channel, mediaMixJson: null, __placement: rpPlacement }) : campaign;
@@ -54750,7 +54834,7 @@ Write 2-4 sentences telling the Copywriter team the shape of this campaign — w
             c.combinedScore = (typeof c.relevanceScore === 'number' && typeof c.complianceScore === 'number') ? Math.round((c.relevanceScore + c.complianceScore) / 2) : null;
             c.note = score.note; c.brandNote = score.brandNote || null; c.brandDeductions = score.brandDeductions || null; c.breakdown = score.breakdown || null; c.flags = score.flags; c.scoreMode = score.mode;
           }));
-          db.prepare('UPDATE campaign_copy_interviews SET candidatesJson = ? WHERE id = ?').run(JSON.stringify(candidates), interviewId);
+          dbx.prepare('UPDATE campaign_copy_interviews SET candidatesJson = ? WHERE id = ?').run(JSON.stringify(candidates), interviewId);
         } catch (e){ console.warn('[copy contest] rescoring failed:', e && e.message); }
       }
       const pendingCandidates = candidates.filter(c => c.pending);
@@ -54791,7 +54875,7 @@ Write 2-4 sentences telling the Copywriter team the shape of this campaign — w
         // third pass.
         c.pending = false;
       }));
-      db.prepare('UPDATE campaign_copy_interviews SET candidatesJson = ? WHERE id = ?').run(JSON.stringify(candidates), interviewId);
+      dbx.prepare('UPDATE campaign_copy_interviews SET candidatesJson = ? WHERE id = ?').run(JSON.stringify(candidates), interviewId);
       return sendJson(res, 200, {
         interviewId, retried: true, candidates: redactCandidatesForClient(candidates), recommendedKey: pickRecommendedCopyInterviewCandidate(candidates)
       });
@@ -54812,12 +54896,12 @@ Write 2-4 sentences telling the Copywriter team the shape of this campaign — w
       const campaignId = decodeURIComponent(parts[2]);
       const interviewId = decodeURIComponent(parts[4]);
       const candidateKey = decodeURIComponent(parts[6]);
-      const campaign = db.prepare('SELECT * FROM campaigns WHERE id = ?').get(campaignId);
+      const campaign = getCampaignOrIdea(campaignId); const dbx = ccDb(campaign);
       if (!campaign) return sendJson(res, 404, { error: 'campaign not found' });
       if (!requireAccount(req, res, campaign.accountId)) return;
       const account = db.prepare('SELECT * FROM accounts WHERE accountId = ?').get(campaign.accountId);
       if (!account) return sendJson(res, 404, { error: 'account not found' });
-      const interview = db.prepare('SELECT * FROM campaign_copy_interviews WHERE id = ? AND campaignId = ?').get(interviewId, campaignId);
+      const interview = dbx.prepare('SELECT * FROM campaign_copy_interviews WHERE id = ? AND campaignId = ?').get(interviewId, campaignId);
       if (!interview) return sendJson(res, 404, { error: 'copy contest not found for this campaign' });
       let candidates = [];
       try { candidates = JSON.parse(interview.candidatesJson) || []; } catch (e){ candidates = []; }
@@ -54846,7 +54930,7 @@ Write 2-4 sentences telling the Copywriter team the shape of this campaign — w
       } catch (e){
         return sendJson(res, 502, { error: 'Long-form expansion failed: ' + e.message });
       }
-      db.prepare('UPDATE campaign_copy_interviews SET candidatesJson = ? WHERE id = ?').run(JSON.stringify(candidates), interviewId);
+      dbx.prepare('UPDATE campaign_copy_interviews SET candidatesJson = ? WHERE id = ?').run(JSON.stringify(candidates), interviewId);
       return sendJson(res, 200, { interviewId, candidate: redactCandidatesForClient([candidate])[0] });
     }
 
@@ -54858,12 +54942,12 @@ Write 2-4 sentences telling the Copywriter team the shape of this campaign — w
       const campaignId = decodeURIComponent(parts[2]);
       const interviewId = decodeURIComponent(parts[4]);
       const candidateKey = decodeURIComponent(parts[6]);
-      const campaign = db.prepare('SELECT * FROM campaigns WHERE id = ?').get(campaignId);
+      const campaign = getCampaignOrIdea(campaignId); const dbx = ccDb(campaign);
       if (!campaign) return sendJson(res, 404, { error: 'campaign not found' });
       if (!requireAccount(req, res, campaign.accountId)) return;
       const account = db.prepare('SELECT * FROM accounts WHERE accountId = ?').get(campaign.accountId);
       if (!account) return sendJson(res, 404, { error: 'account not found' });
-      const interview = db.prepare('SELECT * FROM campaign_copy_interviews WHERE id = ? AND campaignId = ?').get(interviewId, campaignId);
+      const interview = dbx.prepare('SELECT * FROM campaign_copy_interviews WHERE id = ? AND campaignId = ?').get(interviewId, campaignId);
       if (!interview) return sendJson(res, 404, { error: 'copy contest not found for this campaign' });
       if (interview.selectedCandidateKey) return sendJson(res, 409, { error: 'A draft is already chosen for this contest. Raise the scores before choosing one.' });
       if (!process.env.ANTHROPIC_API_KEY) return sendJson(res, 200, { available: false, note: 'Raising the scores needs ANTHROPIC_API_KEY to be configured.' });
@@ -54944,7 +55028,7 @@ Submit the rewritten copy with the submit_copy tool.`;
         note: best.note, brandNote: best.brandNote, brandDeductions: best.brandDeductions, breakdown: best.breakdown, flags: best.flags, scoreMode: best.scoreMode,
         longCopy: null, blindLabel: 'Option ' + (maxN + 1) + ' (optimized)', optimizedFrom: baseLabel, optimizedBefore: base.combinedScore, optimizedChanges: changes.slice(0, 8), optimizedRounds: rounds
       });
-      db.prepare('UPDATE campaign_copy_interviews SET candidatesJson = ? WHERE id = ?').run(JSON.stringify(candidates), interviewId);
+      dbx.prepare('UPDATE campaign_copy_interviews SET candidatesJson = ? WHERE id = ?').run(JSON.stringify(candidates), interviewId);
       return sendJson(res, 200, { available: true, improved: true, before: base.combinedScore, after: best.combinedScore, rounds, newKey: 'optimized-' + (already + 1), candidates: redactCandidatesForClient(candidates), recommendedKey: pickRecommendedCopyInterviewCandidate(candidates) });
     }
 
@@ -54957,10 +55041,10 @@ Submit the rewritten copy with the submit_copy tool.`;
     if (req.method === 'POST' && parts.length === 6 && parts[0] === 'api' && parts[1] === 'campaigns' && parts[3] === 'copy-interview' && parts[5] === 'entry'){
       const campaignId = decodeURIComponent(parts[2]);
       const interviewId = decodeURIComponent(parts[4]);
-      const campaign = db.prepare('SELECT * FROM campaigns WHERE id = ?').get(campaignId);
+      const campaign = getCampaignOrIdea(campaignId); const dbx = ccDb(campaign);
       if (!campaign) return sendJson(res, 404, { error: 'campaign not found' });
       if (!requireAccount(req, res, campaign.accountId)) return;
-      const interview = db.prepare('SELECT * FROM campaign_copy_interviews WHERE id = ? AND campaignId = ?').get(interviewId, campaignId);
+      const interview = dbx.prepare('SELECT * FROM campaign_copy_interviews WHERE id = ? AND campaignId = ?').get(interviewId, campaignId);
       if (!interview) return sendJson(res, 404, { error: 'interview not found for this campaign' });
       if (interview.selectedCandidateKey) return sendJson(res, 409, { error: 'A winner is already chosen for this contest, so entries are closed. Run a new contest to add another entry.' });
       const account = db.prepare('SELECT * FROM accounts WHERE accountId = ?').get(campaign.accountId);
@@ -54988,7 +55072,7 @@ Submit the rewritten copy with the submit_copy tool.`;
         addedBy: session ? (session.memberId || (session.accountId + ':admin')) : null, addedAt: new Date().toISOString()
       };
       candidates.push(entry);
-      db.prepare('UPDATE campaign_copy_interviews SET candidatesJson = ? WHERE id = ?').run(JSON.stringify(candidates), interviewId);
+      dbx.prepare('UPDATE campaign_copy_interviews SET candidatesJson = ? WHERE id = ?').run(JSON.stringify(candidates), interviewId);
       const recommendedKey = pickRecommendedCopyInterviewCandidate(candidates.filter(c => c.configured && c.copy));
       return sendJson(res, 200, { interviewId, recommendedKey, candidates: redactCandidatesForClient(candidates), entryLabel: entry.blindLabel });
     }
@@ -55001,10 +55085,10 @@ Submit the rewritten copy with the submit_copy tool.`;
     if (req.method === 'POST' && parts.length === 6 && parts[0] === 'api' && parts[1] === 'campaigns' && parts[3] === 'copy-interview' && parts[5] === 'select'){
       const campaignId = decodeURIComponent(parts[2]);
       const interviewId = decodeURIComponent(parts[4]);
-      const campaign = db.prepare('SELECT * FROM campaigns WHERE id = ?').get(campaignId);
+      const campaign = getCampaignOrIdea(campaignId); const dbx = ccDb(campaign);
       if (!campaign) return sendJson(res, 404, { error: 'campaign not found' });
       if (!requireAccount(req, res, campaign.accountId)) return;
-      const interview = db.prepare('SELECT * FROM campaign_copy_interviews WHERE id = ? AND campaignId = ?').get(interviewId, campaignId);
+      const interview = dbx.prepare('SELECT * FROM campaign_copy_interviews WHERE id = ? AND campaignId = ?').get(interviewId, campaignId);
       if (!interview) return sendJson(res, 404, { error: 'interview not found for this campaign' });
       const session = authenticate(req);
       const body = await readBody(req);
@@ -55019,7 +55103,7 @@ Submit the rewritten copy with the submit_copy tool.`;
       }
       const now = new Date().toISOString();
       const selectedBy = session ? (session.memberId || `${session.accountId}:admin`) : null;
-      db.prepare('UPDATE campaign_copy_interviews SET selectedCandidateKey = ?, selectedBy = ?, selectedAt = ? WHERE id = ?')
+      dbx.prepare('UPDATE campaign_copy_interviews SET selectedCandidateKey = ?, selectedBy = ?, selectedAt = ? WHERE id = ?')
         .run(body.candidateKey, selectedBy, now, interviewId);
       // 2026-09-22 — Step 1 (Select Winner & Apply): when this select comes
       // from a per-audience contest (interview.audience set, or an explicit
@@ -55087,13 +55171,13 @@ Submit the rewritten copy with the submit_copy tool.`;
     // history is still client-facing data, same redaction rules apply.
     if (req.method === 'GET' && parts.length === 4 && parts[0] === 'api' && parts[1] === 'campaigns' && parts[3] === 'copy-interviews'){
       const campaignId = decodeURIComponent(parts[2]);
-      const campaign = db.prepare('SELECT * FROM campaigns WHERE id = ?').get(campaignId);
+      const campaign = getCampaignOrIdea(campaignId); const dbx = ccDb(campaign);
       if (!campaign) return sendJson(res, 404, { error: 'campaign not found' });
       if (!requireAccount(req, res, campaign.accountId)) return;
       const sourceKey = url.searchParams.get('sourceKey');
       const rows = sourceKey
-        ? db.prepare('SELECT * FROM campaign_copy_interviews WHERE campaignId = ? AND sourceKey = ? ORDER BY createdAt DESC').all(campaignId, sourceKey)
-        : db.prepare('SELECT * FROM campaign_copy_interviews WHERE campaignId = ? ORDER BY createdAt DESC').all(campaignId);
+        ? dbx.prepare('SELECT * FROM campaign_copy_interviews WHERE campaignId = ? AND sourceKey = ? ORDER BY createdAt DESC').all(campaignId, sourceKey)
+        : dbx.prepare('SELECT * FROM campaign_copy_interviews WHERE campaignId = ? ORDER BY createdAt DESC').all(campaignId);
       return sendJson(res, 200, { interviews: rows.map(r => {
         let candidates = [];
         try { candidates = JSON.parse(r.candidatesJson) || []; } catch (e){ candidates = []; }
@@ -63918,6 +64002,75 @@ Submit the rewritten copy with the submit_copy tool.`;
       const r = db.prepare('DELETE FROM partner_ad_units WHERE id = ? AND account_id = ?').run(decodeURIComponent(parts[4]), accountId);
       if (!r || !r.changes) return sendJson(res, 404, { error: 'ad unit not found' });
       return sendJson(res, 200, { deleted: true });
+    }
+
+    // Customer Experience Inspiration (2026-12-23). Ideas: GET/POST /api/accounts/:id/ideas, DELETE .../ideas/:ideaId (archives).
+    // Ad Library: GET/POST /api/accounts/:id/ad-library, DELETE .../ad-library/:itemId (archives). Library items keep their creation date, a name and a category.
+    if (parts.length >= 4 && parts[0] === 'api' && parts[1] === 'accounts' && (parts[3] === 'ideas' || parts[3] === 'ad-library')){
+      const accountId = decodeURIComponent(parts[2]);
+      if (!requireAccount(req, res, accountId)) return;
+      const session = authenticate(req);
+      const who = session ? (session.name || session.memberId || (session.accountId + ':admin')) : staffLabel(req);
+      const clip = (v, n) => String(v == null ? '' : v).trim().slice(0, n);
+      const now = new Date().toISOString();
+      if (parts[3] === 'ideas'){
+        if (req.method === 'GET' && parts.length === 4){
+          const rows = db.prepare('SELECT * FROM cx_ideas WHERE account_id = ? AND archived_at IS NULL ORDER BY created_at DESC').all(accountId);
+          return sendJson(res, 200, { ideas: rows.map(ideaOut) });
+        }
+        if (req.method === 'POST' && parts.length === 4){
+          const body = (await readBody(req)) || {};
+          const name = clip(body.name, 160);
+          if (!name) return sendJson(res, 400, { error: 'Give the idea a name, for example Black Friday.' });
+          const f = { stage: clip(body.stage, 60), audiences: clip(body.audiences, 600), product_groups: clip(body.productGroups, 600), creative_focus: clip(body.creativeFocus, 600),
+            primary_kpi: clip(body.primaryKpi, 160), headline: clip(body.headline, 300), details: clip(body.details, 4000), channels: clip(body.channels, 600) };
+          if (body.id){
+            const ex = db.prepare('SELECT id FROM cx_ideas WHERE id = ? AND account_id = ? AND archived_at IS NULL').get(String(body.id), accountId);
+            if (!ex) return sendJson(res, 404, { error: 'idea not found' });
+            db.prepare('UPDATE cx_ideas SET name = ?, stage = ?, audiences = ?, product_groups = ?, creative_focus = ?, primary_kpi = ?, headline = ?, details = ?, channels = ?, updated_at = ? WHERE id = ?')
+              .run(name, f.stage, f.audiences, f.product_groups, f.creative_focus, f.primary_kpi, f.headline, f.details, f.channels, now, String(body.id));
+            return sendJson(res, 200, { idea: ideaOut(db.prepare('SELECT * FROM cx_ideas WHERE id = ?').get(String(body.id))) });
+          }
+          const id = 'IDEA-' + generateId('I').replace(/^I-?/, '');
+          db.prepare('INSERT INTO cx_ideas (id, account_id, name, stage, audiences, product_groups, creative_focus, primary_kpi, headline, details, channels, created_by, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
+            .run(id, accountId, name, f.stage, f.audiences, f.product_groups, f.creative_focus, f.primary_kpi, f.headline, f.details, f.channels, who, now, now);
+          return sendJson(res, 201, { idea: ideaOut(db.prepare('SELECT * FROM cx_ideas WHERE id = ?').get(id)) });
+        }
+        if (req.method === 'DELETE' && parts.length === 5){
+          const r = db.prepare('UPDATE cx_ideas SET archived_at = ? WHERE id = ? AND account_id = ? AND archived_at IS NULL').run(now, decodeURIComponent(parts[4]), accountId);
+          if (!r || !r.changes) return sendJson(res, 404, { error: 'idea not found' });
+          return sendJson(res, 200, { archived: true });
+        }
+      }
+      if (parts[3] === 'ad-library'){
+        if (req.method === 'GET' && parts.length === 4){
+          const qs = new URL(req.url, 'http://x').searchParams;
+          const cat = qs.get('category');
+          let rows = db.prepare('SELECT * FROM cx_ad_library WHERE account_id = ? AND archived_at IS NULL ORDER BY created_at DESC').all(accountId).map(libraryOut);
+          if (cat && AD_LIBRARY_CATEGORIES.includes(cat)) rows = rows.filter(r => r.category === cat);
+          return sendJson(res, 200, { items: rows, categories: AD_LIBRARY_CATEGORIES });
+        }
+        if (req.method === 'POST' && parts.length === 4){
+          const body = (await readBody(req)) || {};
+          const name = clip(body.name, 160), copy = String(body.copy == null ? '' : body.copy).trim().slice(0, 20000);
+          if (!name) return sendJson(res, 400, { error: 'Give the asset a name.' });
+          if (!AD_LIBRARY_CATEGORIES.includes(body.category)) return sendJson(res, 400, { error: 'Category must be one of: ' + AD_LIBRARY_CATEGORIES.join(', ') + '.' });
+          if (!copy) return sendJson(res, 400, { error: 'There is no copy to save.' });
+          let idea = null;
+          if (/^IDEA-/.test(String(body.sourceId || ''))) idea = db.prepare('SELECT * FROM cx_ideas WHERE id = ? AND account_id = ?').get(String(body.sourceId), accountId);
+          const id = generateId('ADL');
+          db.prepare('INSERT INTO cx_ad_library (id, account_id, name, category, copy_text, source_type, source_id, source_name, stage, audiences, channels, creative_focus, notes, created_by, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
+            .run(id, accountId, name, body.category, copy, clip(body.sourceType, 30) || (idea ? 'idea' : 'manual'), clip(body.sourceId, 80) || null,
+              idea ? aliasVal(idea, 'name') : (clip(body.sourceName, 160) || null), idea ? aliasVal(idea, 'stage') : clip(body.stage, 60), idea ? aliasVal(idea, 'audiences') : clip(body.audiences, 600),
+              idea ? aliasVal(idea, 'channels') : clip(body.channels, 600), idea ? aliasVal(idea, 'creative_focus') : clip(body.creativeFocus, 600), clip(body.notes, 1000) || null, who, now);
+          return sendJson(res, 201, { item: libraryOut(db.prepare('SELECT * FROM cx_ad_library WHERE id = ?').get(id)) });
+        }
+        if (req.method === 'DELETE' && parts.length === 5){
+          const r = db.prepare('UPDATE cx_ad_library SET archived_at = ? WHERE id = ? AND account_id = ? AND archived_at IS NULL').run(now, decodeURIComponent(parts[4]), accountId);
+          if (!r || !r.changes) return sendJson(res, 404, { error: 'library item not found' });
+          return sendJson(res, 200, { archived: true });
+        }
+      }
     }
 
     // DELETE /api/print-specs/:id — remove a custom entry this account
