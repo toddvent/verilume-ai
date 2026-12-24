@@ -21156,6 +21156,10 @@ const FD_REGISTRY = [
   { key: 'se-health', mount: 'se-health', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], tab: 'brand', tabLabel: 'Search Everywhere', title: 'Search health: index and site check', subjects: ['channel'], needs: ['list','number'], words: ['index','indexed pages','site check','site readiness','technical seo','search health','site scan'] },
   { key: 'se-ai-answers', mount: 'se-ai-answers', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], tab: 'brand', tabLabel: 'Search Everywhere', title: 'AI answers: your citations and competitors', subjects: ['channel'], needs: ['list','compare','number'], words: ['ai answers','citations','cited in ai','geo','aeo','competitors in ai answers','share of voice','chatgpt','perplexity'] },
   { key: 'se-lost-revenue', mount: 'se-lost-revenue', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], tab: 'brand', tabLabel: 'Search Everywhere', title: 'Search revenue at risk', subjects: ['channel'], needs: ['number','trend','compare'], words: ['lost revenue','revenue at risk','lost search revenue','search shift','ai search impact','traditional search decline'] },
+  { key: 'se-ai-trend', mount: 'se-ai-trend', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], tab: 'brand', tabLabel: 'Search Everywhere', title: 'AI answers: citation trend', subjects: ['channel'], needs: ['number','trend','compare'], words: ['ai citation trend','ai visibility trend','citations over time','geo trend','cited in ai answers over time'] },
+  { key: 'se-ai-accuracy', mount: 'se-ai-accuracy', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], tab: 'brand', tabLabel: 'Search Everywhere', title: 'AI answers checked against your facts', subjects: ['channel'], needs: ['number','trend','compare'], words: ['ai accuracy','wrong price in ai','ai misinformation','approved facts check','ai hallucination','aeo accuracy'] },
+  { key: 'se-mentions', mount: 'se-mentions', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], tab: 'brand', tabLabel: 'Search Everywhere', title: 'Third-party mentions and listings', subjects: ['channel'], needs: ['number','trend','compare'], words: ['third party mentions','listings','reviews listed','directory listings','tripadvisor listing','press mentions','geo listings'] },
+  { key: 'se-competitors', mount: 'se-competitors', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], tab: 'brand', tabLabel: 'Search Everywhere', title: 'Competitor AI readability', subjects: ['channel'], needs: ['number','trend','compare'], words: ['competitor readiness','competitor structured data','competitor robots','competitor ai crawl','ai readability'] },
   { key: 'creative-pipeline', mount: 'creative-pipeline', functions: ['Marketing','Creative'], roles: ['Marketer','Creative','Executive'], title: 'Creative pipeline', tab: 'brand', tabLabel: 'Brand Dashboard', subjects: ['campaign'], needs: ['list', 'number'], words: ['creative pipeline', 'assets due', 'assets past due', 'creative in qa', 'creative gate', 'creative due'] },
   { key: 'web-engagement', mount: 'web-engagement', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], title: 'Website engagement by channel group', tab: 'dataScientist', tabLabel: 'Website', subjects: ['channel'], needs: ['list', 'compare', 'number'], words: ['website engagement', 'engagement rate', 'sessions by channel', 'channel group', 'engaged sessions'] },
   { key: 'dp-search', mount: 'dp-search', functions: ['Performance Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], title: 'Paid Search: Google vs Bing, Brand vs Non-Brand', tab: 'dataScientist', tabLabel: 'Digital Performance', subjects: ['channel'], needs: ['list', 'compare', 'number'], words: ['paid search','search','google ads','search by publisher','brand search','non-brand search','google bing','search cost per lead','brand vs non-brand','sem'] },
@@ -21355,7 +21359,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-sedash-1';
+const BUILD_STAMP = '2026-12-31-sepack-1';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -35264,7 +35268,8 @@ const AIC_PROVIDERS = [
   { key: 'perplexity', label: 'Perplexity', envVar: 'PERPLEXITY_API_KEY' },
   { key: 'openai', label: 'ChatGPT (OpenAI)', envVar: 'OPENAI_API_KEY' },
   { key: 'anthropic', label: 'Claude', envVar: 'ANTHROPIC_API_KEY' },
-  { key: 'gemini', label: 'Gemini (Google AI)', envVar: 'GEMINI_API_KEY' }
+  { key: 'gemini', label: 'Gemini (Google AI)', envVar: 'GEMINI_API_KEY' },
+  { key: 'grok', label: 'Grok (xAI)', envVar: 'XAI_API_KEY' }
 ];
 const AIC_MAX_QUESTIONS = 20;
 const AIC_RECHECK_DAYS = 7;
@@ -35322,6 +35327,20 @@ async function aicAsk(providerKey, question){
       const u = /^[a-z0-9.-]+\.[a-z]{2,}$/i.test(title) ? 'https://' + title.toLowerCase() + '/' : w.uri;
       const url = repSafeUrl(u); if (!url) return; const k = repUrlKey(url); if (seen.has(k)) return; seen.add(k); cited.push({ url, title: title.slice(0, 160) });
     });
+    return { text, cited };
+  }
+  if (providerKey === 'grok'){
+    // xAI Responses API with web search. Sources are read from url_citation annotations and a top-level citations list; which of these Grok returns has not been confirmed on a live key, so a Grok answer with no sources still counts as named or absent.
+    const gm = (INTERVIEW_VENDOR_REGISTRY.find(v => v.key === 'xai-grok') || {}).model || 'grok-4.6';
+    const send = async (withSearch) => fetchWithTimeout('https://api.x.ai/v1/responses', { method: 'POST', headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${process.env.XAI_API_KEY}` }, body: JSON.stringify(Object.assign({ model: process.env.XAI_SEARCH_MODEL || gm, input: question }, withSearch ? { tools: [{ type: 'web_search' }] } : {})) }, 90000);
+    let resp = await send(true);
+    if (resp.status === 400 || resp.status === 422) resp = await send(false);
+    if (!resp.ok){ let b = ''; try { b = (await resp.text()).slice(0, 200); } catch (e2){} throw new Error('HTTP ' + resp.status + (b ? ': ' + b : '')); }
+    const data = await resp.json();
+    let text = typeof data.output_text === 'string' ? data.output_text : ''; const cited = []; const seen = new Set();
+    const add = (u, t) => { const url = repSafeUrl(u); if (!url) return; const k = repUrlKey(url); if (seen.has(k)) return; seen.add(k); cited.push({ url, title: t ? String(t).slice(0, 160) : null }); };
+    (Array.isArray(data.output) ? data.output : []).forEach(o => { if (o && o.type === 'message') (o.content || []).forEach(c => { if (!text && c && typeof c.text === 'string') text += c.text; (c && c.annotations || []).forEach(a => { if (a && a.type === 'url_citation') add(a.url, a.title); }); }); });
+    (Array.isArray(data.citations) ? data.citations : []).forEach(c => add(typeof c === 'string' ? c : (c && c.url), null));
     return { text, cited };
   }
   throw new Error('unknown provider');
@@ -35398,7 +35417,7 @@ function aicReleaseSummary(accountId, releaseId){
 }
 function aicStartRun(accountId, account, actor, onlyKey, qsOverride, recheckDays){
   if (aicRunning[accountId]) return { running: true };
-  const provs = aicProviders(); if (!provs.length) return { error: 'No AI assistant is set up yet. Add a PERPLEXITY_API_KEY or OPENAI_API_KEY to the server settings.' };
+  const provs = aicProviders(); if (!provs.length) return { error: 'No AI assistant is set up yet. Add a PERPLEXITY_API_KEY, OPENAI_API_KEY or XAI_API_KEY to the server settings.' };
   let qs = qsOverride ? qsOverride.slice() : gscQuestionList(accountId).filter(q => q.status !== 'skipped');
   if (onlyKey) qs = qs.filter(q => q.queryKey === onlyKey); else qs = qs.slice(0, AIC_MAX_QUESTIONS);
   if (!qs.length) return { error: onlyKey ? 'That question is not on the list.' : qsOverride ? 'There are no competitor questions to check yet. Add at least one named competitor first.' : 'There are no questions to check yet. Upload a Search Console queries file first.' };
@@ -35959,6 +35978,13 @@ function seContent(accountId, opp){
 }
 function seRecommend(accountId, account, d){
   const out = [];
+  try {
+    const ac = d.ins && d.ins.accuracy;
+    if (ac && ac.wrong > 0) out.push({ text: `${ac.wrong} AI answer${ac.wrong === 1 ? '' : 's'} state something that conflicts with your approved facts. Fix the source page, then recheck.`, go: 'searchOptimization' });
+    else if (ac && ac.facts > 0 && ac.pending > 0) out.push({ text: `${ac.pending} saved AI answer${ac.pending === 1 ? ' has' : 's have'} not been checked against your approved facts yet.`, go: 'searchOptimization' });
+    const cs = d.ins && d.ins.competitors;
+    if (cs && cs.monitored && !cs.rows.length) out.push({ text: 'Scan your monitored competitors for AI readability to see where they are ahead of you.', go: 'searchOptimization' });
+  } catch (e){}
   if (d.ai && d.ai.totals && !d.ai.totals.questions) out.push({ text: 'Run the first AI answer check. Without it the GEO card falls back to Google AI impressions.', go: 'searchOptimization' });
   if (d.opp && !d.opp.competitors.length) out.push({ text: 'Add monitored competitors. The competitor questions and the weekly competitor watch need at least one.', go: 'competitive' });
   if (d.lost && d.lost.today && d.lost.today.ctrEffectClicks > 0) out.push({ text: `Click rate is lower than last year on a similar number of impressions, about ${Math.round(d.lost.today.ctrEffectClicks).toLocaleString('en-US')} clicks over 90 days. Answer-first pages and cited FAQs are the usual response.`, go: 'searchOptimization' });
@@ -35992,10 +36018,189 @@ function seDashboard(req, accountId, account){
     out.projects = { open: open.length, inProgress: open.filter(p => p.status === 'In progress').length, blocked: open.filter(p => p.status === 'Blocked').length, done: pr.filter(p => p.status === 'Done').length, top: open.slice(0, 3).map(p => ({ name: p.name, status: p.status, score: p.score, owner: p.owner, delivery: p.delivery })) };
   } catch (e){ out.projects = null; }
   try { const f = db.prepare("SELECT COUNT(*) AS n FROM search_questions WHERE accountId = ? AND status = 'approved'").get(accountId); out.faqApproved = f ? Number(f.n) || 0 : 0; } catch (e){ out.faqApproved = 0; }
-  out.recommend = seRecommend(accountId, account, { ai: out.aiAnswers, opp: out.opportunity, lost: out.lostRevenue });
+  out.insights = seInsights(accountId, account);
+  out.recommend = seRecommend(accountId, account, { ai: out.aiAnswers, opp: out.opportunity, lost: out.lostRevenue, ins: out.insights });
   return out;
 }
 
+// ---- 2026-12-31: Search Everywhere insight pack. (1) citation trend, (2) AI answers checked against approved facts, (3) Grok as an answer engine (in AIC_PROVIDERS),
+// (4) briefs for questions where a competitor appears and the client does not, sent to the Search project board, (5) AI readability scan of monitored competitor sites,
+// (6) Perplexity check of third-party mentions and listings. Everything reads saved checks or runs on request; nothing here runs on a schedule. ----
+createTableIfNeeded(`
+  CREATE TABLE IF NOT EXISTS ai_accuracy_checks (
+    id TEXT PRIMARY KEY,
+    accountId TEXT NOT NULL,
+    checkId TEXT NOT NULL,
+    queryKey TEXT NOT NULL,
+    question TEXT NOT NULL,
+    providerKey TEXT NOT NULL,
+    answerRanAt TEXT NOT NULL,
+    checkedAt TEXT NOT NULL,
+    verdict TEXT NOT NULL,
+    issuesJson TEXT,
+    factCount INTEGER
+  );
+  CREATE TABLE IF NOT EXISTS ai_mention_checks (
+    id TEXT PRIMARY KEY,
+    accountId TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    ranAt TEXT NOT NULL,
+    ok INTEGER NOT NULL DEFAULT 0,
+    errorText TEXT,
+    answerText TEXT,
+    citedJson TEXT
+  );
+  CREATE TABLE IF NOT EXISTS competitor_readiness (
+    accountId TEXT NOT NULL,
+    competitorName TEXT NOT NULL,
+    siteUrl TEXT,
+    ranAt TEXT NOT NULL,
+    resultJson TEXT,
+    PRIMARY KEY (accountId, competitorName)
+  );
+`);
+const seJobs = {};
+function seJobState(accountId, kind){ const j = seJobs[accountId + ':' + kind]; return j ? { done: j.done, total: j.total } : null; }
+function seJobStart(accountId, kind, total, fn){
+  const k = accountId + ':' + kind; if (seJobs[k]) return { running: true };
+  const st = { done: 0, total }; seJobs[k] = st;
+  (async () => { try { await fn(st); } catch (e){ console.warn('[se-job] ' + kind + ' failed:', e && e.message); } delete seJobs[k]; })();
+  return { started: true, total };
+}
+function aicWeekStart(iso){ const d = new Date(iso); if (isNaN(d)) return null; const day = (d.getUTCDay() + 6) % 7; d.setUTCDate(d.getUTCDate() - day); return d.toISOString().slice(0, 10); }
+// (1) Trend: the saved checks, one answer per question and engine per week (the latest that week), cited / named / absent by week and by engine.
+function aicTrend(accountId){
+  const rows = db.prepare("SELECT queryKey, providerKey, ranAt, siteCited, brandMentioned FROM ai_citation_checks WHERE accountId = ? AND ok = 1 AND queryKey NOT LIKE 'cmp-%' ORDER BY ranAt").all(accountId);
+  const per = {};
+  rows.forEach(r => { const wk = aicWeekStart(r.ranAt); if (!wk) return; per[wk + '|' + r.queryKey + '|' + r.providerKey] = { wk, q: r.queryKey, p: r.providerKey, s: r.siteCited === 1 ? 'cited' : r.brandMentioned === 1 ? 'named' : 'absent' }; });
+  const byWk = {}; Object.values(per).forEach(x => {
+    const w = byWk[x.wk] = byWk[x.wk] || { week: x.wk, checks: 0, cited: 0, named: 0, absent: 0, byProvider: {} };
+    w.checks++; w[x.s]++;
+    const p = w.byProvider[x.p] = w.byProvider[x.p] || { checks: 0, cited: 0, named: 0, absent: 0 }; p.checks++; p[x.s]++;
+  });
+  const weeks = Object.values(byWk).sort((a, b) => a.week.localeCompare(b.week)).slice(-26);
+  weeks.forEach(w => { w.citedPct = w.checks ? w.cited / w.checks : 0; w.visiblePct = w.checks ? (w.cited + w.named) / w.checks : 0; });
+  let change = null;
+  if (weeks.length >= 2){
+    const first = weeks[0].week, last = weeks[weeks.length - 1].week;
+    const a = {}, b = {}; Object.values(per).forEach(x => { if (x.wk === first) a[x.q + '|' + x.p] = x.s; if (x.wk === last) b[x.q + '|' + x.p] = x.s; });
+    const same = Object.keys(a).filter(k => b[k]); const rate = (m, st) => same.length ? same.filter(k => m[k] === st).length / same.length : 0;
+    change = { from: first, to: last, likeForLike: same.length, citedFrom: rate(a, 'cited'), citedTo: rate(b, 'cited'), absentFrom: rate(a, 'absent'), absentTo: rate(b, 'absent'), moved: same.filter(k => a[k] !== b[k]).length };
+  }
+  const provs = {}; Object.values(per).forEach(x => { provs[x.p] = 1; });
+  return { weeks, providers: Object.keys(provs).map(k => ({ key: k, label: aicProviderLabel(k) })), change, thin: weeks.length < 2 };
+}
+// (2) Accuracy: each saved answer that names or cites the client is read against the approved facts. Only a direct conflict is flagged; missing detail is not.
+async function aiAccuracyRun(accountId, account, actor, st){
+  const facts = db.prepare("SELECT factText FROM brain_facts WHERE accountId = ? AND status = 'active'").all(accountId).map(f => String(aliasVal(f, 'factText') || '').trim()).filter(Boolean);
+  if (!facts.length) return;
+  const done = {}; db.prepare('SELECT checkId FROM ai_accuracy_checks WHERE accountId = ?').all(accountId).forEach(r => { done[aliasVal(r, 'checkId')] = 1; });
+  const todo = aicLatest(accountId).filter(r => r.ok === 1 && (r.siteCited === 1 || r.brandMentioned === 1) && r.answerText && !String(r.queryKey).startsWith('cmp-') && !done[r.id]).slice(0, 20);
+  st.total = todo.length;
+  const ins = db.prepare('INSERT INTO ai_accuracy_checks (id, accountId, checkId, queryKey, question, providerKey, answerRanAt, checkedAt, verdict, issuesJson, factCount) VALUES (?,?,?,?,?,?,?,?,?,?,?)');
+  const factsText = facts.map((f, i) => (i + 1) + '. ' + f).join('\n').slice(0, 6000);
+  for (const r of todo){
+    try {
+      const out = await callClaudeForJSON({
+        model: ANTHROPIC_STANDARD_MODEL, maxTokens: 900, toolName: 'submit_accuracy_check', toolDescription: 'Report whether the AI answer contradicts an approved fact.',
+        content: `You check an AI assistant's answer about a brand against the brand's approved facts.\n\nApproved facts:\n${factsText}\n\nQuestion asked: ${r.question}\n\nAI answer:\n${String(r.answerText).slice(0, 4500)}\n\nFlag a claim only when the answer states something about the brand (price, date, inclusion, policy, location, offer, claim) that directly conflicts with an approved fact. Do not flag detail the facts do not cover. Do not flag claims about other companies. verdict is "wrong" when at least one conflict exists, "accurate" when the answer states brand details that match the facts, and "unverifiable" when the answer says nothing the facts can confirm or contradict. Quote the claim and the fact briefly.`,
+        schema: { type: 'object', properties: { verdict: { type: 'string', enum: ['accurate', 'wrong', 'unverifiable'] }, issues: { type: 'array', items: { type: 'object', properties: { claim: { type: 'string' }, fact: { type: 'string' }, kind: { type: 'string', enum: ['price', 'date', 'inclusion', 'policy', 'other'] } }, required: ['claim', 'fact'] } } }, required: ['verdict', 'issues'] }
+      });
+      const issues = Array.isArray(out.issues) ? out.issues.slice(0, 5).map(i => ({ claim: String(i.claim || '').slice(0, 240), fact: String(i.fact || '').slice(0, 240), kind: String(i.kind || 'other') })) : [];
+      ins.run(generateId('AIA'), accountId, r.id, r.queryKey, r.question, r.providerKey, r.ranAt, new Date().toISOString(), out.verdict === 'wrong' && issues.length ? 'wrong' : out.verdict === 'accurate' ? 'accurate' : 'unverifiable', JSON.stringify(issues), facts.length);
+    } catch (e){ console.warn('[ai-accuracy] one answer skipped:', e && e.message); }
+    st.done++;
+  }
+}
+function aiAccuracySummary(accountId){
+  let facts = 0; try { facts = Number(db.prepare("SELECT COUNT(*) AS n FROM brain_facts WHERE accountId = ? AND status = 'active'").get(accountId).n) || 0; } catch (e){}
+  const latest = {}; db.prepare('SELECT * FROM ai_accuracy_checks WHERE accountId = ? ORDER BY checkedAt').all(accountId).forEach(r => { latest[aliasVal(r, 'queryKey') + '|' + aliasVal(r, 'providerKey')] = r; });
+  const rows = Object.values(latest);
+  const wrong = rows.filter(r => aliasVal(r, 'verdict') === 'wrong');
+  const pending = aicLatest(accountId).filter(r => r.ok === 1 && (r.siteCited === 1 || r.brandMentioned === 1) && r.answerText && !String(r.queryKey).startsWith('cmp-')).filter(r => { const k = db.prepare('SELECT 1 AS x FROM ai_accuracy_checks WHERE accountId = ? AND checkId = ?').get(accountId, r.id); return !k; }).length;
+  return { facts, checked: rows.length, accurate: rows.filter(r => aliasVal(r, 'verdict') === 'accurate').length, wrong: wrong.length, unverifiable: rows.filter(r => aliasVal(r, 'verdict') === 'unverifiable').length, pending,
+    issues: wrong.slice(0, 10).map(r => { let iss = []; try { iss = JSON.parse(aliasVal(r, 'issuesJson') || '[]'); } catch (e){} return { question: aliasVal(r, 'question'), engine: aicProviderLabel(aliasVal(r, 'providerKey')), checkedAt: aliasVal(r, 'checkedAt'), issues: iss }; }),
+    lastRun: rows.length ? rows.map(r => aliasVal(r, 'checkedAt')).sort().slice(-1)[0] : null, running: seJobState(accountId, 'accuracy') };
+}
+// (6) Third-party mentions and listings, asked of Perplexity (it returns its sources). Sources are sorted by type with the client's own site excluded.
+const SE_LISTING_SITES = [{ host: 'tripadvisor.com', label: 'Tripadvisor' }, { host: 'yelp.com', label: 'Yelp' }, { host: 'trustpilot.com', label: 'Trustpilot' }, { host: 'facebook.com', label: 'Facebook' }, { host: 'linkedin.com', label: 'LinkedIn' }, { host: 'wikipedia.org', label: 'Wikipedia' }];
+async function aiMentionsRun(accountId, account, st){
+  if (!process.env.PERPLEXITY_API_KEY) return;
+  const brand = String(account.company || '').trim() || aicSiteHost(account) || ''; const site = aicSiteHost(account);
+  if (!brand) return;
+  const qs = [{ kind: 'mentions', q: `Which independent websites, publications and review sites write about ${brand}${site ? ' (' + site + ')' : ''}? Name each source and what it says.` }, { kind: 'listings', q: `Where is ${brand}${site ? ' (' + site + ')' : ''} listed or reviewed online? Check Tripadvisor, Yelp, Trustpilot, Facebook, LinkedIn, Wikipedia and Google Business Profile.` }];
+  st.total = qs.length;
+  const ins = db.prepare('INSERT INTO ai_mention_checks (id, accountId, kind, ranAt, ok, errorText, answerText, citedJson) VALUES (?,?,?,?,?,?,?,?)');
+  for (const x of qs){
+    const ran = new Date().toISOString();
+    try { const r = await aicAsk('perplexity', x.q); ins.run(generateId('AIM'), accountId, x.kind, ran, 1, null, String(r.text || '').slice(0, 4000), JSON.stringify(r.cited)); }
+    catch (e){ ins.run(generateId('AIM'), accountId, x.kind, ran, 0, String(e && e.message || e).slice(0, 240), null, null); }
+    st.done++;
+  }
+}
+function aiMentionsSummary(accountId, account){
+  const siteHost = aicSiteHost(account); const comps = aicCompetitorList(accountId);
+  const latest = {}; db.prepare('SELECT * FROM ai_mention_checks WHERE accountId = ? ORDER BY ranAt').all(accountId).forEach(r => { latest[aliasVal(r, 'kind')] = r; });
+  const m = latest.mentions, l = latest.listings;
+  const parse = r => { try { return JSON.parse(r && aliasVal(r, 'citedJson') || '[]'); } catch (e){ return []; } };
+  const third = []; const seen = new Set();
+  parse(m).concat(parse(l)).forEach(c => { const h = repHost(c.url); if (!h || seen.has(h) || aicHostMatches(h, siteHost)) return; seen.add(h); const t = aicSourceType(h, siteHost, comps); if (t.type === 'competitor') return; third.push({ host: h, url: c.url, type: t.type, typeLabel: AIC_TYPE_LABEL[t.type] || 'Other' }); });
+  const hosts = [...seen];
+  const listings = SE_LISTING_SITES.map(s => ({ label: s.label, found: hosts.some(h => h === s.host || h.endsWith('.' + s.host)) }));
+  const byType = {}; third.forEach(x => { byType[x.typeLabel] = (byType[x.typeLabel] || 0) + 1; });
+  const ranAt = [m, l].filter(Boolean).map(r => aliasVal(r, 'ranAt')).sort().slice(-1)[0] || null;
+  const failed = [m, l].filter(r => r && Number(aliasVal(r, 'ok')) !== 1).map(r => aliasVal(r, 'errorText'))[0] || null;
+  return { configured: !!process.env.PERPLEXITY_API_KEY, ranAt, sources: third.slice(0, 12), total: third.length, byType, listings, error: failed, running: seJobState(accountId, 'mentions') };
+}
+// (4) Briefs: for each question where a competitor appears and the client is not cited, a short answer drafted from approved facts only, sent to the Search project board.
+async function seBriefsRun(accountId, account, actor, st){
+  const opp = aicOpportunity(accountId, account); const lost = (opp.lostQuestions || []).slice(0, 5);
+  const facts = db.prepare("SELECT factText FROM brain_facts WHERE accountId = ? AND status = 'active'").all(accountId).map(f => String(aliasVal(f, 'factText') || '').trim()).filter(Boolean);
+  const existing = {}; try { marketingProjectsFor(accountId).forEach(p => { if (p.sourceKey) existing[p.sourceKey] = 1; }); } catch (e){}
+  const todo = lost.filter(q => !existing['brief:' + gscNorm(q.question)]); st.total = todo.length;
+  const factsText = facts.map((f, i) => (i + 1) + '. ' + f).join('\n').slice(0, 5000);
+  const now = new Date().toISOString();
+  for (const q of todo){
+    try {
+      const out = await callClaudeForJSON({
+        model: ANTHROPIC_STANDARD_MODEL, maxTokens: 900, toolName: 'submit_brief', toolDescription: 'Submit a content brief for one question.',
+        content: `A buyer asks an AI assistant: "${q.question}". Competitors named or cited in the answers: ${q.competitors.map(c => c.name).join(', ') || 'none named'}. The brand is not cited.\n\nApproved facts about the brand:\n${factsText || '(none on file)'}\n\nDraft a short FAQ answer of 60 to 110 words that answers the question first, using only the approved facts. Do not invent any price, date, number or promise. If the facts do not cover something the answer needs, list it in missingFacts instead of writing it. No em dashes, no hype words. pageHint is the kind of page where it belongs (for example "FAQ block on the main trip page").`,
+        schema: { type: 'object', properties: { answer: { type: 'string' }, pageHint: { type: 'string' }, missingFacts: { type: 'array', items: { type: 'string' } } }, required: ['answer', 'pageHint', 'missingFacts'] }
+      });
+      const miss = (out.missingFacts || []).slice(0, 3).join('; ');
+      const notes = ('DRAFT, review before publishing. Where: ' + String(out.pageHint || '').slice(0, 80) + '. Answer: ' + String(out.answer || '').slice(0, 560) + (miss ? ' Facts needed: ' + miss.slice(0, 200) : '') + ' Competitors in the answer: ' + q.competitors.map(c => c.name).join(', ')).slice(0, 1000);
+      db.prepare('INSERT INTO marketing_projects (id, accountId, name, supports, assettypes, delivery, productgroup, creativegroup, impact, effort, urgency, status, owner, notes, createdby, created, updated, area, sourcekey) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+        .run(generateId('MPJ'), accountId, ('Answer this question: ' + q.question).slice(0, 120), 'AI answers', '', '', '', '', null, null, null, 'Backlog', '', notes, actor || 'Verilume', now, now, 'search', 'brief:' + gscNorm(q.question));
+    } catch (e){ console.warn('[se-briefs] one skipped:', e && e.message); }
+    st.done++;
+  }
+}
+// (5) Competitor readiness: the same home page and robots.txt read as the client site check, on each monitored competitor.
+async function seCompetitorScanRun(accountId, st){
+  const comps = aicCompetitorList(accountId).filter(c => c.host).slice(0, 8); st.total = comps.length;
+  for (const c of comps){
+    try { const r = await srAnalyzeSite('https://' + c.host); db.prepare('INSERT INTO competitor_readiness (accountId, competitorName, siteUrl, ranAt, resultJson) VALUES (?,?,?,?,?) ON CONFLICT (accountId, competitorName) DO UPDATE SET siteUrl = excluded.siteUrl, ranAt = excluded.ranAt, resultJson = excluded.resultJson').run(accountId, c.name, r.siteUrl, r.ranAt, JSON.stringify(r)); }
+    catch (e){ try { db.prepare('INSERT INTO competitor_readiness (accountId, competitorName, siteUrl, ranAt, resultJson) VALUES (?,?,?,?,?) ON CONFLICT (accountId, competitorName) DO UPDATE SET siteUrl = excluded.siteUrl, ranAt = excluded.ranAt, resultJson = excluded.resultJson').run(accountId, c.name, 'https://' + c.host, new Date().toISOString(), JSON.stringify({ error: String(e && e.message || e).slice(0, 160) })); } catch (e2){} }
+    st.done++;
+  }
+}
+function seCompetitorScanSummary(accountId){
+  const mine = getSiteReadiness(accountId);
+  const score = r => { if (!r || !r.findings) return null; const lv = { high: 3, medium: 2, low: 1 }; return r.findings.reduce((s, f) => s + (lv[f.level] || 0), 0); };
+  const rows = db.prepare('SELECT * FROM competitor_readiness WHERE accountId = ?').all(accountId).map(r => { let j = null; try { j = JSON.parse(aliasVal(r, 'resultJson') || 'null'); } catch (e){} const blocked = j && j.robots ? j.robots.bots.filter(b => b.state === 'blocked' && b.id !== 'CCBot').map(b => b.id) : []; return { name: aliasVal(r, 'competitorName'), site: aliasVal(r, 'siteUrl'), ranAt: aliasVal(r, 'ranAt'), error: j && j.error || null, gaps: score(j), structuredData: j && j.jsonld ? j.jsonld.types.length > 0 : null, pricesInText: j ? j.pricesInText > 0 : null, blocksAi: blocked, separateBooking: j && j.bookingHosts ? j.bookingHosts.length > 0 : null, findings: j && j.findings ? j.findings.filter(f => f.level !== 'ok').slice(0, 3).map(f => f.text) : [] }; }).sort((a, b) => (a.gaps == null) - (b.gaps == null) || (a.gaps || 0) - (b.gaps || 0));
+  const you = mine ? { gaps: score(mine), structuredData: mine.jsonld ? mine.jsonld.types.length > 0 : null, pricesInText: mine.pricesInText > 0, blocksAi: mine.robots ? mine.robots.bots.filter(b => b.state === 'blocked' && b.id !== 'CCBot').map(b => b.id) : [], separateBooking: (mine.bookingHosts || []).length > 0, ranAt: mine.ranAt } : null;
+  const comps = aicCompetitorList(accountId).filter(c => c.host);
+  return { you, rows, monitored: comps.length, running: seJobState(accountId, 'competitors') };
+}
+function seInsights(accountId, account){
+  const out = {};
+  try { out.trend = aicTrend(accountId); } catch (e){ out.trend = null; }
+  try { out.accuracy = aiAccuracySummary(accountId); } catch (e){ out.accuracy = null; }
+  try { out.mentions = aiMentionsSummary(accountId, account); } catch (e){ out.mentions = null; }
+  try { out.competitors = seCompetitorScanSummary(accountId); } catch (e){ out.competitors = null; }
+  try { out.briefs = { running: seJobState(accountId, 'briefs'), onBoard: marketingProjectsFor(accountId).filter(p => String(p.sourceKey || '').startsWith('brief:') && p.status !== 'Archived').length }; } catch (e){ out.briefs = null; }
+  return out;
+}
 // Search Everywhere card downloads (share icon): Excel, CSV and PDF built from the same payload the page shows.
 function gscCardExport(req, accountId, card){
   const account = db.prepare('SELECT * FROM accounts WHERE accountId = ?').get(accountId);
@@ -57685,6 +57890,17 @@ Submit the rewritten copy with the submit_copy tool.`;
           return sendJson(res, 400, { error: 'unknown action' });
         }
       }
+      if (sub === 'insights'){
+        if (req.method === 'GET' && parts.length === 5) return sendJson(res, 200, seInsights(accountId, account));
+        if (req.method === 'POST' && parts.length === 6){
+          const what = parts[5]; let r = null;
+          if (what === 'accuracy'){ r = seJobStart(accountId, 'accuracy', 0, st => aiAccuracyRun(accountId, account, actor, st)); }
+          else if (what === 'mentions'){ if (!process.env.PERPLEXITY_API_KEY) return sendJson(res, 400, { error: 'Add a PERPLEXITY_API_KEY to the server settings first.' }); r = seJobStart(accountId, 'mentions', 2, st => aiMentionsRun(accountId, account, st)); }
+          else if (what === 'briefs'){ r = seJobStart(accountId, 'briefs', 0, st => seBriefsRun(accountId, account, actor, st)); }
+          else if (what === 'competitors'){ r = seJobStart(accountId, 'competitors', 0, st => seCompetitorScanRun(accountId, st)); }
+          if (r) return sendJson(res, 200, r);
+        }
+      }
       if (sub === 'ai-citations'){
         if (req.method === 'GET' && parts.length === 5) return sendJson(res, 200, aicSummary(accountId, account));
         if (req.method === 'POST' && parts.length === 6 && parts[5] === 'run'){
@@ -65552,9 +65768,8 @@ function srJsonLdTypes(html){
   });
   return { types: [...types].slice(0, 20), offers, priced: prices };
 }
-async function runSiteReadiness(accountId){
-  const acct = db.prepare('SELECT websiteUrl FROM accounts WHERE accountId = ?').get(accountId);
-  let site = String(acct && aliasVal(acct, 'websiteUrl') || '').trim();
+async function srAnalyzeSite(site){
+  site = String(site || '').trim();
   if (!site) throw new Error('No website address is on file for this account yet.');
   if (!/^https?:\/\//i.test(site)) site = 'https://' + site;
   const u = new URL(site); const origin = u.origin;
@@ -65585,6 +65800,12 @@ async function runSiteReadiness(accountId){
   if (bookingHosts.length) findings.push({ level: 'medium', text: `Booking runs on a separate address (${bookingHosts.join(', ')}). Prices and dates there are often invisible to AI engines.`, fix: 'Mirror price, dates and availability on main-site trip pages.' });
   if (!findings.length) findings.push({ level: 'ok', text: 'No readiness gaps found on the home page and robots.txt.', fix: '' });
   const result = { siteUrl: origin, ranAt: new Date().toISOString(), robots, jsonld: ld, pricesInText: priceHits, bookingHosts, findings, scope: 'Home page and robots.txt only. Trip pages are not crawled.' };
+  return result;
+}
+async function runSiteReadiness(accountId){
+  const acct = db.prepare('SELECT websiteUrl FROM accounts WHERE accountId = ?').get(accountId);
+  const result = await srAnalyzeSite(acct && aliasVal(acct, 'websiteUrl'));
+  const origin = result.siteUrl;
   db.prepare('INSERT INTO site_readiness (accountId, ranAt, siteUrl, resultJson) VALUES (?,?,?,?) ON CONFLICT (accountId) DO UPDATE SET ranAt = excluded.ranAt, siteUrl = excluded.siteUrl, resultJson = excluded.resultJson').run(accountId, result.ranAt, origin, JSON.stringify(result));
   return result;
 }
