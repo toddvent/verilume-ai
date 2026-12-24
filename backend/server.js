@@ -21167,6 +21167,8 @@ const FD_REGISTRY = [
   { key: 'se-mentions', mount: 'se-mentions', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], tab: 'brand', tabLabel: 'Search Everywhere', title: 'Third-party mentions and listings', subjects: ['channel'], needs: ['number','trend','compare'], words: ['third party mentions','listings','reviews listed','directory listings','tripadvisor listing','press mentions','geo listings'] },
   { key: 'se-competitors', mount: 'se-competitors', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], tab: 'brand', tabLabel: 'Search Everywhere', title: 'Competitor AI readability', subjects: ['channel'], needs: ['number','trend','compare'], words: ['competitor readiness','competitor structured data','competitor robots','competitor ai crawl','ai readability'] },
   { key: 'se-reddit', mount: 'se-reddit', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], tab: 'brand', tabLabel: 'Search Everywhere', title: 'Reddit in AI answers', subjects: ['channel'], needs: ['number','trend','compare'], words: ['reddit','subreddit','reddit threads','reddit citations','reddit monitoring','community citations','reddit in ai answers'] },
+  { key: 'se-links', mount: 'se-links', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], tab: 'brand', tabLabel: 'Search Everywhere', title: 'Internal linking opportunities', subjects: ['channel'], needs: ['number','compare'], words: ['internal links','internal linking','link suggestions','orphan pages','anchor text','page relevance','striking distance'] },
+  { key: 'se-targets', mount: 'se-targets', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], tab: 'brand', tabLabel: 'Search Everywhere', title: 'Link and mention targets', subjects: ['channel'], needs: ['number','compare'], words: ['backlinks','link building','where to get links','link targets','mention targets','citation sources','digital pr'] },
   { key: 'creative-pipeline', mount: 'creative-pipeline', functions: ['Marketing','Creative'], roles: ['Marketer','Creative','Executive'], title: 'Creative pipeline', tab: 'brand', tabLabel: 'Brand Dashboard', subjects: ['campaign'], needs: ['list', 'number'], words: ['creative pipeline', 'assets due', 'assets past due', 'creative in qa', 'creative gate', 'creative due'] },
   { key: 'web-engagement', mount: 'web-engagement', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], title: 'Website engagement by channel group', tab: 'dataScientist', tabLabel: 'Website', subjects: ['channel'], needs: ['list', 'compare', 'number'], words: ['website engagement', 'engagement rate', 'sessions by channel', 'channel group', 'engaged sessions'] },
   { key: 'dp-search', mount: 'dp-search', functions: ['Performance Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], title: 'Paid Search: Google vs Bing, Brand vs Non-Brand', tab: 'dataScientist', tabLabel: 'Digital Performance', subjects: ['channel'], needs: ['list', 'compare', 'number'], words: ['paid search','search','google ads','search by publisher','brand search','non-brand search','google bing','search cost per lead','brand vs non-brand','sem'] },
@@ -21366,7 +21368,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-sepack-6';
+const BUILD_STAMP = '2026-12-31-sepack-7';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -34211,7 +34213,7 @@ Submit the post via the submit_copy tool (hashtags included in the copy text).`;
 // the text it changes appears verbatim in the draft, the new text has no number that is not already
 // in the draft, it contains no Negative term, and an SEO suggestion actually contains its keyword.
 const SRCH_MAX_KEYWORDS = 500;
-const SRCH_PAGE_CAP = 25;
+const SRCH_PAGE_CAP = 40;
 const SRCH_TAGS = ['SEO', 'AEO', 'GEO'];
 const SRCH_AI_BOTS = ['GPTBot', 'ChatGPT-User', 'OAI-SearchBot', 'PerplexityBot', 'ClaudeBot', 'Claude-Web', 'anthropic-ai', 'Google-Extended', 'CCBot', 'Applebot-Extended'];
 const SRCH_UA = 'Mozilla/5.0 (compatible; VerilumeSiteCheck/1.0; +https://verilume.ai)';
@@ -36331,6 +36333,54 @@ function seSerpSummary(accountId, aiThreadKeys){
   const err = rows.filter(r => Number(aliasVal(r, 'ok')) !== 1).map(r => aliasVal(r, 'errorText'))[0] || null;
   return { configured: serpConfigured(), checked: okRows.length, withReddit, threads: list.slice(0, 12), both: list.filter(t => t.aiCited).length, rankOnly: list.filter(t => !t.aiCited).length, ranAt: rows.length ? rows.map(r => aliasVal(r, 'ranAt')).sort().slice(-1)[0] : null, error: err, spend: Math.round(spend * 10000) / 10000, candidates: serpKeywords(accountId).length, source: serpGscKeywords(accountId).length ? 'search' : 'questions', max: SERP_MAX_PER_RUN, running: seJobState(accountId, 'serp') };
 }
+// ---- 2026-12-31: internal linking opportunities and link or mention targets. Both read saved data only (site scan, Search Console pages and searches, AI answer checks, mention check). ----
+const SE_STOP = new Set('the a an and or of to in on for with at by from is are was be it this that your you our we how what why when which who best top vs about into near new more most can do does'.split(' '));
+function seTopicTokens(text){ return [...new Set(gscTokens(text).filter(t => t.length > 2 && !SE_STOP.has(t)))]; }
+function seInternalLinks(accountId, account){
+  let audit = null; try { const a = db.prepare('SELECT auditJson, ranAt FROM website_audits WHERE accountId = ? ORDER BY ranAt DESC LIMIT 1').get(accountId); if (a){ audit = JSON.parse(aliasVal(a, 'auditJson')); audit.ranAt = audit.ranAt || aliasVal(a, 'ranAt'); } } catch (e){}
+  const pages = audit && Array.isArray(audit.pages) ? audit.pages.filter(p => p && p.status >= 200 && p.status < 300 && p.title) : [];
+  if (pages.length < 3) return { ready: false, reason: 'site-scan', scanned: pages.length, opportunities: [], orphans: [] };
+  const byKey = {}; pages.forEach(p => { byKey[gscUrlKey(p.finalUrl || p.url)] = p; });
+  const inlinks = {}; pages.forEach(p => { const me = gscUrlKey(p.finalUrl || p.url); (p.internalLinks || []).forEach(l => { const k = gscUrlKey(l); if (k !== me) (inlinks[k] = inlinks[k] || new Set()).add(me); }); });
+  const stats = {}; try { db.prepare("SELECT dimKey, clicks, impressions, avgPosition FROM gsc_rows WHERE accountId = ? AND kind = 'pages'").all(accountId).forEach(r => { const k = gscUrlKey(aliasVal(r, 'dimKey')); const o = stats[k] = stats[k] || { imp: 0, clicks: 0, posW: 0 }; const im = Number(aliasVal(r, 'impressions')) || 0; o.imp += im; o.clicks += Number(aliasVal(r, 'clicks')) || 0; o.posW += (Number(aliasVal(r, 'avgPosition')) || 0) * im; }); } catch (e){}
+  const queries = []; try { db.prepare("SELECT dimKey, SUM(impressions) AS imp FROM gsc_rows WHERE accountId = ? AND kind = 'queries' AND isBrand = 0 GROUP BY dimKey ORDER BY imp DESC LIMIT 300").all(accountId).forEach(r => { const q = String(aliasVal(r, 'dimKey') || ''); const w = q.split(/\s+/).length; if (w >= 2 && w <= 6) queries.push({ q, tokens: seTopicTokens(q), imp: Number(aliasVal(r, 'imp')) || 0 }); }); } catch (e){}
+  const home = (() => { try { return gscUrlKey(audit.origin || pages[0].url); } catch (e){ return ''; } })();
+  const topicOf = p => seTopicTokens([p.title, p.h1, p.metaDescription, (p.questionHeadings || []).join(' ')].filter(Boolean).join(' '));
+  const topics = {}; pages.forEach(p => { topics[gscUrlKey(p.finalUrl || p.url)] = topicOf(p); });
+  const hasGsc = Object.keys(stats).length > 0;
+  const targets = pages.map(p => { const k = gscUrlKey(p.finalUrl || p.url); const st = stats[k]; const pos = st && st.imp ? st.posW / st.imp : null; return { p, k, imp: st ? st.imp : 0, pos, n: inlinks[k] ? inlinks[k].size : 0 }; })
+    .filter(t => t.k !== home && (hasGsc ? (t.imp >= 100 && t.pos != null && t.pos >= 4 && t.pos <= 20) : t.n === 0))
+    .sort((a, b) => (hasGsc ? (b.imp / Math.max(1, b.pos)) - (a.imp / Math.max(1, a.pos)) : 0)).slice(0, 8);
+  const opportunities = targets.map(t => {
+    const tt = topics[t.k]; if (tt.length < 2) return null;
+    const cands = pages.filter(s => { const sk = gscUrlKey(s.finalUrl || s.url); return sk !== t.k && !(s.internalLinks || []).some(l => gscUrlKey(l) === t.k); })
+      .map(s => { const st = topics[gscUrlKey(s.finalUrl || s.url)]; const shared = tt.filter(x => st.includes(x)); return { s, shared }; }).filter(c => c.shared.length >= 2).sort((a, b) => b.shared.length - a.shared.length).slice(0, 3);
+    if (!cands.length) return null;
+    const bestQ = queries.map(q => ({ q, ov: q.tokens.filter(x => tt.includes(x)).length })).filter(x => x.ov >= 2).sort((a, b) => b.ov - a.ov || b.q.imp - a.q.imp)[0];
+    const anchor = bestQ ? bestQ.q.q : String(t.p.h1 || t.p.title).slice(0, 60);
+    return { target: { url: t.p.finalUrl || t.p.url, title: String(t.p.title).slice(0, 100), impressions: Math.round(t.imp), position: t.pos != null ? Math.round(t.pos * 10) / 10 : null, linksIn: t.n }, anchor, why: hasGsc ? `Ranks around position ${Math.round(t.pos)} with ${gscFmt(Math.round(t.imp))} impressions. A few internal links can move it onto page one.` : 'No scanned page links to it.', links: cands.map(c => ({ url: c.s.finalUrl || c.s.url, title: String(c.s.title).slice(0, 100), shared: c.shared.slice(0, 4) })) };
+  }).filter(Boolean);
+  const orphans = hasGsc ? pages.filter(p => { const k = gscUrlKey(p.finalUrl || p.url); return k !== home && !(inlinks[k] && inlinks[k].size); }).slice(0, 6).map(p => ({ url: p.finalUrl || p.url, title: String(p.title).slice(0, 100) })) : [];
+  const onBoard = (() => { try { return marketingProjectsFor(accountId).filter(p => String(p.sourceKey || '').startsWith('ilink:') && p.status !== 'Archived').length; } catch (e){ return 0; } })();
+  return { ready: true, scanned: pages.length, scanCap: SRCH_PAGE_CAP, scannedAt: audit.ranAt || null, hasSearchData: hasGsc, opportunities, orphans, onBoard };
+}
+function seLinkTargets(accountId, account){
+  const items = [];
+  try { (aicOpportunity(accountId, account).opportunities || []).forEach(o => items.push({ kind: 'source', name: o.host, type: o.typeLabel, why: `Cited in AI answers for ${o.questions} question${o.questions === 1 ? '' : 's'} where ${o.competitors.length ? o.competitors.slice(0, 2).join(', ') : 'a competitor'} appears and you do not.`, action: o.action, owner: o.owner, weight: o.questions * 3 })); } catch (e){}
+  try { const m = aiMentionsSummary(accountId, account); if (m.ranAt) m.listings.filter(l => !l.found).forEach(l => items.push({ kind: 'listing', name: l.label, type: 'Listing or profile', why: 'Perplexity did not return a listing for you here.', action: 'Check the site for an existing profile. If there is none, create and complete one with your approved facts.', owner: 'Marketing', weight: 2 })); } catch (e){}
+  try { const r = seReddit(accountId, account); r.threads.filter(t => t.priority && t.sub).slice(0, 4).forEach(t => items.push({ kind: 'community', name: 'r/' + t.sub, type: 'Reddit community', why: `A thread assistants cite (${t.engineCount} assistant${t.engineCount === 1 ? '' : 's'}) appears here.`, action: 'Read the thread, correct inaccuracies and reply openly as the brand.', owner: 'Marketing', url: t.url, weight: t.engineCount * 2 + (t.lost ? 2 : 0) })); } catch (e){}
+  const seen = new Set(); const out = items.sort((a, b) => b.weight - a.weight).filter(x => { const k = x.kind + '|' + x.name; if (seen.has(k)) return false; seen.add(k); return true; }).slice(0, 12);
+  const hasChecks = (() => { try { return aicLatest(accountId).some(r => r.ok === 1); } catch (e){ return false; } })();
+  const onBoard = (() => { try { return marketingProjectsFor(accountId).filter(p => String(p.sourceKey || '').startsWith('target:') && p.status !== 'Archived').length; } catch (e){ return 0; } })();
+  return { hasChecks, items: out, onBoard };
+}
+function seLinksBoard(accountId, account, actor, kind){
+  const now = new Date().toISOString(); const existing = {}; marketingProjectsFor(accountId).forEach(p => { if (p.sourceKey) existing[p.sourceKey] = 1; }); let added = 0;
+  const ins = (key, name, supports, notes) => { if (existing[key]) return; db.prepare('INSERT INTO marketing_projects (id, accountId, name, supports, assettypes, delivery, productgroup, creativegroup, impact, effort, urgency, status, owner, notes, createdby, created, updated, area, sourcekey) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').run(generateId('MPJ'), accountId, String(name).slice(0, 120), supports, '', '', '', '', null, null, null, 'Backlog', '', String(notes).slice(0, 1000), actor || 'Verilume', now, now, 'search', key); added++; };
+  if (kind === 'ilink'){ seInternalLinks(accountId, account).opportunities.slice(0, 5).forEach(o => ins('ilink:' + gscUrlKey(o.target.url), 'Add internal links to ' + o.target.title, 'SEO', `${o.why} Link to ${o.target.url} with anchor text "${o.anchor}" from: ${o.links.map(l => l.url).join(', ')}. Place each link in a sentence where it reads naturally.`)); }
+  else { seLinkTargets(accountId, account).items.slice(0, 5).forEach(t => ins('target:' + t.kind + ':' + t.name, (t.kind === 'listing' ? 'Complete listing on ' : t.kind === 'community' ? 'Engage in ' : 'Earn a mention on ') + t.name, 'GEO', `${t.why} ${t.action}${t.url ? ' ' + t.url : ''}`)); }
+  return { added };
+}
 function seInsights(accountId, account){
   const out = {};
   try { out.trend = aicTrend(accountId); } catch (e){ out.trend = null; }
@@ -36338,6 +36388,8 @@ function seInsights(accountId, account){
   try { out.mentions = aiMentionsSummary(accountId, account); } catch (e){ out.mentions = null; }
   try { out.competitors = seCompetitorScanSummary(accountId); } catch (e){ out.competitors = null; }
   try { out.reddit = seReddit(accountId, account); } catch (e){ console.warn('[se-reddit]', e && e.message); out.reddit = null; }
+  try { out.links = seInternalLinks(accountId, account); } catch (e){ console.warn('[se-links]', e && e.message); out.links = null; }
+  try { out.targets = seLinkTargets(accountId, account); } catch (e){ console.warn('[se-targets]', e && e.message); out.targets = null; }
   try { out.briefs = { running: seJobState(accountId, 'briefs'), onBoard: marketingProjectsFor(accountId).filter(p => String(p.sourceKey || '').startsWith('brief:') && p.status !== 'Archived').length }; } catch (e){ out.briefs = null; }
   return out;
 }
@@ -58037,6 +58089,7 @@ Submit the rewritten copy with the submit_copy tool.`;
           if (what === 'accuracy'){ r = seJobStart(accountId, 'accuracy', 0, st => aiAccuracyRun(accountId, account, actor, st)); }
           else if (what === 'mentions'){ if (!process.env.PERPLEXITY_API_KEY) return sendJson(res, 400, { error: 'Add a PERPLEXITY_API_KEY to the server settings first.' }); r = seJobStart(accountId, 'mentions', 3, st => aiMentionsRun(accountId, account, st)); }
           else if (what === 'serp'){ if (!serpConfigured()) return sendJson(res, 400, { error: 'Add DATAFORSEO_LOGIN and DATAFORSEO_PASSWORD to the server settings first.' }); r = seJobStart(accountId, 'serp', 0, st => seSerpRun(accountId, st)); }
+          else if (what === 'ilinkboard' || what === 'targetboard'){ return sendJson(res, 200, seLinksBoard(accountId, account, actor, what === 'ilinkboard' ? 'ilink' : 'target')); }
           else if (what === 'redditboard'){ return sendJson(res, 200, seRedditBoard(accountId, account, actor)); }
           else if (what === 'briefs'){ r = seJobStart(accountId, 'briefs', 0, st => seBriefsRun(accountId, account, actor, st)); }
           else if (what === 'competitors'){ r = seJobStart(accountId, 'competitors', 0, st => seCompetitorScanRun(accountId, st)); }
