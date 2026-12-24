@@ -21160,6 +21160,7 @@ const FD_REGISTRY = [
   { key: 'se-ai-accuracy', mount: 'se-ai-accuracy', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], tab: 'brand', tabLabel: 'Search Everywhere', title: 'AI answers checked against your facts', subjects: ['channel'], needs: ['number','trend','compare'], words: ['ai accuracy','wrong price in ai','ai misinformation','approved facts check','ai hallucination','aeo accuracy'] },
   { key: 'se-mentions', mount: 'se-mentions', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], tab: 'brand', tabLabel: 'Search Everywhere', title: 'Third-party mentions and listings', subjects: ['channel'], needs: ['number','trend','compare'], words: ['third party mentions','listings','reviews listed','directory listings','tripadvisor listing','press mentions','geo listings'] },
   { key: 'se-competitors', mount: 'se-competitors', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], tab: 'brand', tabLabel: 'Search Everywhere', title: 'Competitor AI readability', subjects: ['channel'], needs: ['number','trend','compare'], words: ['competitor readiness','competitor structured data','competitor robots','competitor ai crawl','ai readability'] },
+  { key: 'se-reddit', mount: 'se-reddit', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], tab: 'brand', tabLabel: 'Search Everywhere', title: 'Reddit in AI answers', subjects: ['channel'], needs: ['number','trend','compare'], words: ['reddit','subreddit','reddit threads','reddit citations','reddit monitoring','community citations','reddit in ai answers'] },
   { key: 'creative-pipeline', mount: 'creative-pipeline', functions: ['Marketing','Creative'], roles: ['Marketer','Creative','Executive'], title: 'Creative pipeline', tab: 'brand', tabLabel: 'Brand Dashboard', subjects: ['campaign'], needs: ['list', 'number'], words: ['creative pipeline', 'assets due', 'assets past due', 'creative in qa', 'creative gate', 'creative due'] },
   { key: 'web-engagement', mount: 'web-engagement', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], title: 'Website engagement by channel group', tab: 'dataScientist', tabLabel: 'Website', subjects: ['channel'], needs: ['list', 'compare', 'number'], words: ['website engagement', 'engagement rate', 'sessions by channel', 'channel group', 'engaged sessions'] },
   { key: 'dp-search', mount: 'dp-search', functions: ['Performance Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], title: 'Paid Search: Google vs Bing, Brand vs Non-Brand', tab: 'dataScientist', tabLabel: 'Digital Performance', subjects: ['channel'], needs: ['list', 'compare', 'number'], words: ['paid search','search','google ads','search by publisher','brand search','non-brand search','google bing','search cost per lead','brand vs non-brand','sem'] },
@@ -21359,7 +21360,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-sepack-1';
+const BUILD_STAMP = '2026-12-31-sepack-3';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -36129,6 +36130,7 @@ async function aiMentionsRun(accountId, account, st){
   const brand = String(account.company || '').trim() || aicSiteHost(account) || ''; const site = aicSiteHost(account);
   if (!brand) return;
   const qs = [{ kind: 'mentions', q: `Which independent websites, publications and review sites write about ${brand}${site ? ' (' + site + ')' : ''}? Name each source and what it says.` }, { kind: 'listings', q: `Where is ${brand}${site ? ' (' + site + ')' : ''} listed or reviewed online? Check Tripadvisor, Yelp, Trustpilot, Facebook, LinkedIn, Wikipedia and Google Business Profile.` }];
+  qs.push({ kind: 'reddit', q: `What do people on Reddit say about ${brand}${site ? ' (' + site + ')' : ''}? Name the subreddits and threads.` });
   st.total = qs.length;
   const ins = db.prepare('INSERT INTO ai_mention_checks (id, accountId, kind, ranAt, ok, errorText, answerText, citedJson) VALUES (?,?,?,?,?,?,?,?)');
   for (const x of qs){
@@ -36192,12 +36194,124 @@ function seCompetitorScanSummary(accountId){
   const comps = aicCompetitorList(accountId).filter(c => c.host);
   return { you, rows, monitored: comps.length, running: seJobState(accountId, 'competitors') };
 }
+// ---- 2026-12-31: Reddit view. Built only from what the AI answer checks already saved (the sources each assistant cited) plus one Perplexity question about Reddit. There is no Reddit feed here and no rank tracker, so this shows where Reddit appears in AI answers, not Reddit's own search rankings. ----
+const SE_REDDIT = /(^|\.)reddit\.com$/;
+function seRedditParse(url){
+  try { const u = new URL(url); const m = u.pathname.match(/^\/r\/([^/]+)(?:\/comments\/([a-z0-9]+)(?:\/([^/]+))?)?/i); if (!m) return { sub: null, id: null, key: u.hostname + u.pathname.replace(/\/$/, '') }; return { sub: m[1], id: m[2] || null, slug: m[3] || null, key: 'r/' + m[1].toLowerCase() + (m[2] ? '/' + m[2] : '') }; } catch (e){ return null; }
+}
+function seReddit(accountId, account){
+  const rows = aicLatest(accountId).filter(r => r.ok === 1);
+  const threads = {}; const subs = {}; const perEng = {}; let answers = 0, withReddit = 0;
+  const wk = {}; const byWk = {};
+  const lostQ = new Set(); try { (aicOpportunity(accountId, account).lostQuestions || []).forEach(q => lostQ.add(q.question)); } catch (e){}
+  rows.forEach(r => {
+    const own = !String(r.queryKey).startsWith('cmp-');
+    let cited = []; try { cited = JSON.parse(r.citedJson || '[]'); } catch (e){}
+    const reds = cited.filter(c => c && c.url && SE_REDDIT.test(repHost(c.url) || ''));
+    answers++; const pe = perEng[r.providerKey] = perEng[r.providerKey] || { checked: 0, withReddit: 0 }; pe.checked++;
+    const w = aicWeekStart(r.ranAt); if (w){ const b = byWk[w + '|' + r.queryKey + '|' + r.providerKey] = { w, hit: reds.length > 0 }; }
+    if (!reds.length) return;
+    withReddit++; pe.withReddit++;
+    let comps = []; try { comps = JSON.parse(r.competitorsJson || '[]'); } catch (e){}
+    const seenT = new Set();
+    reds.forEach(c => {
+      const p = seRedditParse(c.url); if (!p || seenT.has(p.key)) return; seenT.add(p.key);
+      const t = threads[p.key] = threads[p.key] || { key: p.key, url: c.url, sub: p.sub, title: null, engines: new Set(), questions: new Set(), answers: 0, youNamed: 0, competitors: new Set(), lost: false, own: false };
+      if (c.title && !t.title) t.title = String(c.title).slice(0, 140); if (p.slug && !t.title) t.title = p.slug.replace(/_/g, ' ');
+      t.engines.add(r.providerKey); t.questions.add(r.question); t.answers++; if (r.brandMentioned === 1) t.youNamed++;
+      comps.filter(x => x.named || x.cited).forEach(x => t.competitors.add(x.name)); if (lostQ.has(r.question)) t.lost = true; if (own) t.own = true;
+      if (p.sub){ const s = subs[p.sub.toLowerCase()] = subs[p.sub.toLowerCase()] || { sub: p.sub, threads: new Set(), answers: 0 }; s.threads.add(p.key); s.answers++; }
+    });
+  });
+  const wkAgg = {}; Object.values(byWk).forEach(x => { const a = wkAgg[x.w] = wkAgg[x.w] || { week: x.w, checks: 0, hits: 0 }; a.checks++; if (x.hit) a.hits++; });
+  const weeks = Object.values(wkAgg).sort((a, b) => a.week.localeCompare(b.week)).slice(-26).map(a => ({ week: a.week, checks: a.checks, hits: a.hits, pct: a.checks ? a.hits / a.checks : 0 }));
+  const list = Object.values(threads).map(t => ({ key: t.key, url: t.url, sub: t.sub, title: t.title, engines: [...t.engines].map(aicProviderLabel), engineCount: t.engines.size, questions: [...t.questions].slice(0, 3), questionCount: t.questions.size, answers: t.answers, youNamed: t.youNamed, competitors: [...t.competitors].slice(0, 4), lost: t.lost, priority: t.engines.size >= 2 || t.lost }))
+    .sort((a, b) => (b.priority - a.priority) || b.engineCount - a.engineCount || b.answers - a.answers);
+  let direct = null;
+  try {
+    const m = db.prepare("SELECT * FROM ai_mention_checks WHERE accountId = ? AND kind = 'reddit' ORDER BY ranAt DESC LIMIT 1").get(accountId);
+    if (m){ let c = []; try { c = JSON.parse(aliasVal(m, 'citedJson') || '[]'); } catch (e){} const reds = c.filter(x => SE_REDDIT.test(repHost(x.url) || '')); direct = { ranAt: aliasVal(m, 'ranAt'), ok: Number(aliasVal(m, 'ok')) === 1, error: aliasVal(m, 'errorText'), threads: reds.slice(0, 8).map(x => ({ url: x.url, title: x.title, sub: (seRedditParse(x.url) || {}).sub })), summary: String(aliasVal(m, 'answerText') || '').slice(0, 600) }; }
+  } catch (e){}
+  const onBoard = (() => { try { return marketingProjectsFor(accountId).filter(p => String(p.sourceKey || '').startsWith('reddit:') && p.status !== 'Archived').length; } catch (e){ return 0; } })();
+  return { answers, withReddit, share: answers ? withReddit / answers : 0, perEngine: Object.keys(perEng).map(k => ({ key: k, label: aicProviderLabel(k), checked: perEng[k].checked, withReddit: perEng[k].withReddit })), weeks,
+    subreddits: Object.values(subs).map(s => ({ sub: s.sub, threads: s.threads.size, answers: s.answers })).sort((a, b) => b.answers - a.answers).slice(0, 8),
+    threads: list.slice(0, 15), serp: seSerpSummary(accountId, new Set(list.map(t => t.key))), threadTotal: list.length, priorityCount: list.filter(t => t.priority).length, direct, onBoard, perplexity: !!process.env.PERPLEXITY_API_KEY, running: seJobState(accountId, 'mentions'), boardRunning: seJobState(accountId, 'redditboard') };
+}
+function seRedditBoard(accountId, account, actor){
+  const d = seReddit(accountId, account); const existing = {}; marketingProjectsFor(accountId).forEach(p => { if (p.sourceKey) existing[p.sourceKey] = 1; });
+  const now = new Date().toISOString(); let added = 0;
+  d.threads.filter(t => t.priority && t.sub && !existing['reddit:' + t.key]).slice(0, 5).forEach(t => {
+    const notes = (`Cited by ${t.engines.join(', ')} in ${t.questionCount} question${t.questionCount === 1 ? '' : 's'}. ${t.competitors.length ? 'Competitors in those answers: ' + t.competitors.join(', ') + '. ' : ''}Read the thread, correct anything inaccurate about the brand, and reply openly as the brand, following the subreddit rules. Do not post undisclosed promotion. ${t.url}`).slice(0, 1000);
+    db.prepare('INSERT INTO marketing_projects (id, accountId, name, supports, assettypes, delivery, productgroup, creativegroup, impact, effort, urgency, status, owner, notes, createdby, created, updated, area, sourcekey) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(generateId('MPJ'), accountId, ('Review Reddit thread in r/' + t.sub + (t.title ? ': ' + t.title : '')).slice(0, 120), 'AI answers', '', '', '', '', null, null, null, 'Backlog', '', notes, actor || 'Verilume', now, now, 'search', 'reddit:' + t.key);
+    added++;
+  });
+  return { added };
+}
+// ---- 2026-12-31: Google results check for Reddit (DataForSEO). Reads DATAFORSEO_LOGIN and DATAFORSEO_PASSWORD from the server settings. Manual, capped, one keyword per search. The request and response shapes follow DataForSEO's documented live Google organic endpoint and have not been run against a live account from here; the first run is the test. ----
+createTableIfNeeded(`
+  CREATE TABLE IF NOT EXISTS serp_checks (
+    id TEXT PRIMARY KEY,
+    accountId TEXT NOT NULL,
+    keyword TEXT NOT NULL,
+    locationCode INTEGER,
+    ranAt TEXT NOT NULL,
+    ok INTEGER NOT NULL DEFAULT 0,
+    errorText TEXT,
+    itemsJson TEXT,
+    cost REAL
+  );
+`);
+const SERP_MAX_PER_RUN = 25, SERP_RECHECK_DAYS = 7;
+const serpConfigured = () => !!(process.env.DATAFORSEO_LOGIN && process.env.DATAFORSEO_PASSWORD);
+async function serpAsk(keyword){
+  const auth = Buffer.from(process.env.DATAFORSEO_LOGIN + ':' + process.env.DATAFORSEO_PASSWORD).toString('base64');
+  const resp = await fetchWithTimeout('https://api.dataforseo.com/v3/serp/google/organic/live/advanced', { method: 'POST', headers: { 'Content-Type': 'application/json', 'Authorization': 'Basic ' + auth }, body: JSON.stringify([{ keyword, location_code: Number(process.env.DATAFORSEO_LOCATION_CODE || 2840), language_code: 'en', depth: 10 }]) }, 60000);
+  if (!resp.ok){ let b = ''; try { b = (await resp.text()).slice(0, 160); } catch (e2){} throw new Error('HTTP ' + resp.status + (b ? ': ' + b : '')); }
+  const data = await resp.json();
+  const task = data && data.tasks && data.tasks[0];
+  if (!task || task.status_code !== 20000) throw new Error('DataForSEO: ' + String(task && task.status_message || data && data.status_message || 'no result').slice(0, 160));
+  const res = task.result && task.result[0]; const items = ((res && res.items) || []).filter(i => i && i.type === 'organic' && i.url).map(i => ({ pos: i.rank_group || i.rank_absolute || null, url: i.url, domain: i.domain || null, title: i.title ? String(i.title).slice(0, 140) : null }));
+  return { items, cost: typeof task.cost === 'number' ? task.cost : null };
+}
+function serpKeywords(accountId){
+  try { return db.prepare("SELECT dimKey, SUM(impressions) AS imp FROM gsc_rows WHERE accountId = ? AND kind = 'queries' AND isBrand = 0 GROUP BY dimKey ORDER BY imp DESC LIMIT 60").all(accountId).map(r => String(aliasVal(r, 'dimKey') || '').trim()).filter(k => k.length >= 4); } catch (e){ return []; }
+}
+async function seSerpRun(accountId, st){
+  if (!serpConfigured()) return;
+  const cutoff = new Date(Date.now() - SERP_RECHECK_DAYS * 86400000).toISOString();
+  const recent = {}; db.prepare('SELECT keyword, ranAt, ok FROM serp_checks WHERE accountId = ?').all(accountId).forEach(r => { if (Number(aliasVal(r, 'ok')) === 1 && aliasVal(r, 'ranAt') > cutoff) recent[aliasVal(r, 'keyword')] = 1; });
+  const todo = serpKeywords(accountId).filter(k => !recent[k]).slice(0, SERP_MAX_PER_RUN); st.total = todo.length;
+  const ins = db.prepare('INSERT INTO serp_checks (id, accountId, keyword, locationCode, ranAt, ok, errorText, itemsJson, cost) VALUES (?,?,?,?,?,?,?,?,?)');
+  const loc = Number(process.env.DATAFORSEO_LOCATION_CODE || 2840); let fails = 0;
+  for (const k of todo){
+    try { const r = await serpAsk(k); ins.run(generateId('SRP'), accountId, k, loc, new Date().toISOString(), 1, null, JSON.stringify(r.items), r.cost); fails = 0; }
+    catch (e){ ins.run(generateId('SRP'), accountId, k, loc, new Date().toISOString(), 0, String(e && e.message || e).slice(0, 200), null, null); if (++fails >= 3) break; }
+    st.done++;
+  }
+}
+function seSerpSummary(accountId, aiThreadKeys){
+  const latest = {}; db.prepare('SELECT * FROM serp_checks WHERE accountId = ? ORDER BY ranAt').all(accountId).forEach(r => { latest[aliasVal(r, 'keyword')] = r; });
+  const rows = Object.values(latest); const okRows = rows.filter(r => Number(aliasVal(r, 'ok')) === 1);
+  const threads = {}; let withReddit = 0; let spend = 0;
+  rows.forEach(r => { const c = aliasVal(r, 'cost'); if (typeof c === 'number') spend += c; });
+  const keywordRows = okRows.map(r => {
+    let items = []; try { items = JSON.parse(aliasVal(r, 'itemsJson') || '[]'); } catch (e){}
+    const reds = items.filter(i => SE_REDDIT.test(repHost(i.url) || '')); if (reds.length) withReddit++;
+    reds.forEach(i => { const p = seRedditParse(i.url); if (!p) return; const t = threads[p.key] = threads[p.key] || { key: p.key, url: i.url, sub: p.sub, title: i.title, keywords: [], best: 99, aiCited: !!(aiThreadKeys && aiThreadKeys.has(p.key)) }; t.keywords.push(aliasVal(r, 'keyword')); if (i.pos && i.pos < t.best) t.best = i.pos; });
+    return { keyword: aliasVal(r, 'keyword'), reddit: reds.map(i => ({ pos: i.pos, url: i.url })) };
+  });
+  const list = Object.values(threads).map(t => ({ key: t.key, url: t.url, sub: t.sub, title: t.title, keywordCount: t.keywords.length, keywords: t.keywords.slice(0, 3), best: t.best === 99 ? null : t.best, aiCited: t.aiCited })).sort((a, b) => (b.aiCited - a.aiCited) || b.keywordCount - a.keywordCount || (a.best || 99) - (b.best || 99));
+  const err = rows.filter(r => Number(aliasVal(r, 'ok')) !== 1).map(r => aliasVal(r, 'errorText'))[0] || null;
+  return { configured: serpConfigured(), checked: okRows.length, withReddit, threads: list.slice(0, 12), both: list.filter(t => t.aiCited).length, rankOnly: list.filter(t => !t.aiCited).length, ranAt: rows.length ? rows.map(r => aliasVal(r, 'ranAt')).sort().slice(-1)[0] : null, error: err, spend: Math.round(spend * 10000) / 10000, candidates: serpKeywords(accountId).length, max: SERP_MAX_PER_RUN, running: seJobState(accountId, 'serp') };
+}
 function seInsights(accountId, account){
   const out = {};
   try { out.trend = aicTrend(accountId); } catch (e){ out.trend = null; }
   try { out.accuracy = aiAccuracySummary(accountId); } catch (e){ out.accuracy = null; }
   try { out.mentions = aiMentionsSummary(accountId, account); } catch (e){ out.mentions = null; }
   try { out.competitors = seCompetitorScanSummary(accountId); } catch (e){ out.competitors = null; }
+  try { out.reddit = seReddit(accountId, account); } catch (e){ console.warn('[se-reddit]', e && e.message); out.reddit = null; }
   try { out.briefs = { running: seJobState(accountId, 'briefs'), onBoard: marketingProjectsFor(accountId).filter(p => String(p.sourceKey || '').startsWith('brief:') && p.status !== 'Archived').length }; } catch (e){ out.briefs = null; }
   return out;
 }
@@ -57895,7 +58009,9 @@ Submit the rewritten copy with the submit_copy tool.`;
         if (req.method === 'POST' && parts.length === 6){
           const what = parts[5]; let r = null;
           if (what === 'accuracy'){ r = seJobStart(accountId, 'accuracy', 0, st => aiAccuracyRun(accountId, account, actor, st)); }
-          else if (what === 'mentions'){ if (!process.env.PERPLEXITY_API_KEY) return sendJson(res, 400, { error: 'Add a PERPLEXITY_API_KEY to the server settings first.' }); r = seJobStart(accountId, 'mentions', 2, st => aiMentionsRun(accountId, account, st)); }
+          else if (what === 'mentions'){ if (!process.env.PERPLEXITY_API_KEY) return sendJson(res, 400, { error: 'Add a PERPLEXITY_API_KEY to the server settings first.' }); r = seJobStart(accountId, 'mentions', 3, st => aiMentionsRun(accountId, account, st)); }
+          else if (what === 'serp'){ if (!serpConfigured()) return sendJson(res, 400, { error: 'Add DATAFORSEO_LOGIN and DATAFORSEO_PASSWORD to the server settings first.' }); r = seJobStart(accountId, 'serp', 0, st => seSerpRun(accountId, st)); }
+          else if (what === 'redditboard'){ return sendJson(res, 200, seRedditBoard(accountId, account, actor)); }
           else if (what === 'briefs'){ r = seJobStart(accountId, 'briefs', 0, st => seBriefsRun(accountId, account, actor, st)); }
           else if (what === 'competitors'){ r = seJobStart(accountId, 'competitors', 0, st => seCompetitorScanRun(accountId, st)); }
           if (r) return sendJson(res, 200, r);
