@@ -21366,7 +21366,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-sepack-5';
+const BUILD_STAMP = '2026-12-31-sepack-6';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -36066,6 +36066,14 @@ createTableIfNeeded(`
     PRIMARY KEY (accountId, competitorName)
   );
 `);
+ensureColumn('ai_mention_checks', 'analysisJson', 'TEXT');
+function seCleanText(t){ return String(t || '').replace(/#{1,6}\s*/g, ' ').replace(/\*\*/g, '').replace(/\[(\d+)\]/g, '').replace(/^\s*[-*]\s+/gm, ' ').replace(/\s+/g, ' ').trim(); }
+async function seRedditTone(accountId, brand, text){
+  const out = await callClaudeForJSON({ model: ANTHROPIC_STANDARD_MODEL, maxTokens: 700, toolName: 'submit_reddit_tone', toolDescription: 'Summarize how Reddit talks about the brand.',
+    content: `Below is a web-grounded summary of what people on Reddit say about the brand "${brand}".\n\n${String(text).slice(0, 3500)}\n\nReport the overall tone toward the brand (positive, mixed or critical), up to 4 recurring themes (each a short plain phrase such as "itinerary changes after booking"), and up to 2 things people praise. Use only what the summary says. No em dashes.`,
+    schema: { type: 'object', properties: { tone: { type: 'string', enum: ['positive', 'mixed', 'critical'] }, themes: { type: 'array', items: { type: 'string' } }, praise: { type: 'array', items: { type: 'string' } } }, required: ['tone', 'themes', 'praise'] } });
+  return { tone: out.tone, themes: (out.themes || []).slice(0, 4).map(x => String(x).slice(0, 120)), praise: (out.praise || []).slice(0, 2).map(x => String(x).slice(0, 120)) };
+}
 const seJobs = {};
 function seJobState(accountId, kind){ const j = seJobs[accountId + ':' + kind]; return j ? { done: j.done, total: j.total } : null; }
 function seJobStart(accountId, kind, total, fn){
@@ -36141,7 +36149,11 @@ async function aiMentionsRun(accountId, account, st){
   const ins = db.prepare('INSERT INTO ai_mention_checks (id, accountId, kind, ranAt, ok, errorText, answerText, citedJson) VALUES (?,?,?,?,?,?,?,?)');
   for (const x of qs){
     const ran = new Date().toISOString();
-    try { const r = await aicAsk('perplexity', x.q); ins.run(generateId('AIM'), accountId, x.kind, ran, 1, null, String(r.text || '').slice(0, 4000), JSON.stringify(r.cited)); }
+    try {
+      const r = await aicAsk('perplexity', x.q); const mid = generateId('AIM');
+      ins.run(mid, accountId, x.kind, ran, 1, null, String(r.text || '').slice(0, 4000), JSON.stringify(r.cited));
+      if (x.kind === 'reddit' && process.env.ANTHROPIC_API_KEY){ try { const a = await seRedditTone(accountId, brand, seCleanText(r.text)); db.prepare('UPDATE ai_mention_checks SET analysisJson = ? WHERE id = ?').run(JSON.stringify(a), mid); } catch (e2){ console.warn('[se-reddit] tone skipped:', e2 && e2.message); } }
+    }
     catch (e){ ins.run(generateId('AIM'), accountId, x.kind, ran, 0, String(e && e.message || e).slice(0, 240), null, null); }
     st.done++;
   }
@@ -36236,7 +36248,9 @@ function seReddit(accountId, account){
   let direct = null;
   try {
     const m = db.prepare("SELECT * FROM ai_mention_checks WHERE accountId = ? AND kind = 'reddit' ORDER BY ranAt DESC LIMIT 1").get(accountId);
-    if (m){ let c = []; try { c = JSON.parse(aliasVal(m, 'citedJson') || '[]'); } catch (e){} const reds = c.filter(x => SE_REDDIT.test(repHost(x.url) || '')); direct = { ranAt: aliasVal(m, 'ranAt'), ok: Number(aliasVal(m, 'ok')) === 1, error: aliasVal(m, 'errorText'), threads: reds.slice(0, 8).map(x => ({ url: x.url, title: x.title, sub: (seRedditParse(x.url) || {}).sub })), summary: String(aliasVal(m, 'answerText') || '').slice(0, 600) }; }
+    if (m){ let c = []; try { c = JSON.parse(aliasVal(m, 'citedJson') || '[]'); } catch (e){} const reds = c.filter(x => SE_REDDIT.test(repHost(x.url) || '')); let an = null; try { an = JSON.parse(aliasVal(m, 'analysisJson') || 'null'); } catch (e){}
+      const clean = seCleanText(aliasVal(m, 'answerText')); let sum = clean.slice(0, 420); if (clean.length > 420){ const e2 = Math.max(sum.lastIndexOf('. '), sum.lastIndexOf('! ')); sum = e2 > 120 ? sum.slice(0, e2 + 1) : sum.replace(/\s+\S*$/, '') + '...'; }
+      direct = { ranAt: aliasVal(m, 'ranAt'), ok: Number(aliasVal(m, 'ok')) === 1, error: aliasVal(m, 'errorText'), threads: reds.slice(0, 8).map(x => ({ url: x.url, title: x.title, sub: (seRedditParse(x.url) || {}).sub })), summary: sum, tone: an && an.tone || null, themes: an && an.themes || [], praise: an && an.praise || [] }; }
   } catch (e){}
   const onBoard = (() => { try { return marketingProjectsFor(accountId).filter(p => String(p.sourceKey || '').startsWith('reddit:') && p.status !== 'Archived').length; } catch (e){ return 0; } })();
   return { answers, withReddit, share: answers ? withReddit / answers : 0, perEngine: Object.keys(perEng).map(k => ({ key: k, label: aicProviderLabel(k), checked: perEng[k].checked, withReddit: perEng[k].withReddit })), weeks,
