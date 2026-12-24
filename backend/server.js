@@ -21148,6 +21148,14 @@ const FD_REGISTRY = [
   { key: 'ga4-device-location', mount: 'ga4-device-location', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], title: 'Website device and location', tab: 'dataScientist', tabLabel: 'Google Analytics (GA4)', subjects: ['channel'], needs: ['list', 'compare', 'number'], words: ['device and location', 'sessions by state', 'sessions by country', 'sessions by device'] },
   { key: 'ga4-search-ads', mount: 'ga4-search-ads', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], title: 'Google Ads search traffic on the website', tab: 'dataScientist', tabLabel: 'Google Analytics (GA4)', subjects: ['channel'], needs: ['list', 'compare', 'number'], words: ['google ads search', 'search keywords', 'ad group sessions', 'search ads'] },
   { key: 'ga4-city', mount: 'ga4-city', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], title: 'Website traffic by city and DMA', tab: 'dataScientist', tabLabel: 'Google Analytics (GA4)', subjects: ['channel'], needs: ['list', 'compare', 'number'], words: ['city', 'dma', 'market', 'sessions by city', 'sessions by dma'] },
+  { key: 'se-clicks', mount: 'se-clicks', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], tab: 'brand', tabLabel: 'Search Everywhere', title: 'Organic clicks by month', subjects: ['channel'], needs: ['trend','compare','number'], words: ['organic clicks','search clicks','seo clicks','search console','organic traffic','clicks by month','search everywhere'] },
+  { key: 'se-ctr', mount: 'se-ctr', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], tab: 'brand', tabLabel: 'Search Everywhere', title: 'Click rate by month', subjects: ['channel'], needs: ['trend','compare'], words: ['click rate','ctr','click through','search click rate','ai overviews click rate'] },
+  { key: 'se-brand', mount: 'se-brand', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], tab: 'brand', tabLabel: 'Search Everywhere', title: 'Brand and non-brand searches', subjects: ['channel'], needs: ['list','compare','number'], words: ['non-brand','non brand','brand searches','top searches','search queries','non-brand share'] },
+  { key: 'se-groups', mount: 'se-groups', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], tab: 'brand', tabLabel: 'Search Everywhere', title: 'Search by product group', subjects: ['channel'], needs: ['list','compare'], words: ['search by product group','search groups','product group searches','search by group'] },
+  { key: 'se-ai-google', mount: 'se-ai-google', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], tab: 'brand', tabLabel: 'Search Everywhere', title: 'Google AI impressions', subjects: ['channel'], needs: ['trend','number'], words: ['google ai','ai overviews','ai mode','ai impressions','ai features'] },
+  { key: 'se-health', mount: 'se-health', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], tab: 'brand', tabLabel: 'Search Everywhere', title: 'Search health: index and site check', subjects: ['channel'], needs: ['list','number'], words: ['index','indexed pages','site check','site readiness','technical seo','search health','site scan'] },
+  { key: 'se-ai-answers', mount: 'se-ai-answers', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], tab: 'brand', tabLabel: 'Search Everywhere', title: 'AI answers: your citations and competitors', subjects: ['channel'], needs: ['list','compare','number'], words: ['ai answers','citations','cited in ai','geo','aeo','competitors in ai answers','share of voice','chatgpt','perplexity'] },
+  { key: 'se-lost-revenue', mount: 'se-lost-revenue', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], tab: 'brand', tabLabel: 'Search Everywhere', title: 'Search revenue at risk', subjects: ['channel'], needs: ['number','trend','compare'], words: ['lost revenue','revenue at risk','lost search revenue','search shift','ai search impact','traditional search decline'] },
   { key: 'creative-pipeline', mount: 'creative-pipeline', functions: ['Marketing','Creative'], roles: ['Marketer','Creative','Executive'], title: 'Creative pipeline', tab: 'brand', tabLabel: 'Brand Dashboard', subjects: ['campaign'], needs: ['list', 'number'], words: ['creative pipeline', 'assets due', 'assets past due', 'creative in qa', 'creative gate', 'creative due'] },
   { key: 'web-engagement', mount: 'web-engagement', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], title: 'Website engagement by channel group', tab: 'dataScientist', tabLabel: 'Website', subjects: ['channel'], needs: ['list', 'compare', 'number'], words: ['website engagement', 'engagement rate', 'sessions by channel', 'channel group', 'engaged sessions'] },
   { key: 'dp-search', mount: 'dp-search', functions: ['Performance Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], title: 'Paid Search: Google vs Bing, Brand vs Non-Brand', tab: 'dataScientist', tabLabel: 'Digital Performance', subjects: ['channel'], needs: ['list', 'compare', 'number'], words: ['paid search','search','google ads','search by publisher','brand search','non-brand search','google bing','search cost per lead','brand vs non-brand','sem'] },
@@ -21347,7 +21355,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-window-110';
+const BUILD_STAMP = '2026-12-31-sedash-1';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -35791,6 +35799,202 @@ function gscPayload(req, accountId, account){
   return out;
 }
 
+
+// ---- Search Everywhere dashboard (2026-12-24): one payload for the dashboard and its Data Visualizer cards ----
+// Every figure is read from stored data. Nothing here calls a model. The lost revenue figures are estimates: the account's own conversion
+// numbers where they exist, and the market rates below, which are assumptions with their sources, not a forecast.
+const SE_MARKET = {
+  asOf: '2026-12-24',
+  // Share of Google searches that ended without a click fell from 60.45% (2024) to 68.01% (Jan to Apr 2026): click-sending searches went
+  // from 39.55% to 31.99% of searches, a relative fall of 19.1% in about two years, or about 10% a year compounded.
+  measuredPacePct: 10,
+  scenarios: [
+    { key: 'low', label: 'Slower', ratePct: 5, note: 'Half the measured pace' },
+    { key: 'base', label: 'Measured pace', ratePct: 10, note: 'The measured US trend, carried forward' },
+    { key: 'high', label: 'Faster', ratePct: 20, note: 'Twice the measured pace' }
+  ],
+  sources: [
+    { label: 'Share of Google searches with no click, US: 60.45% in 2024, 68.01% in Jan to Apr 2026 (SparkToro, Similarweb panel; reported by Search Engine Land)', url: 'https://searchengineland.com/google-zero-click-searches-2026-study-479717', date: '2026-06-09', tier: 'Vendor study' },
+    { label: 'AI Overviews correlate with 58% lower click rate for the top result (Ahrefs, 300,000 keywords, Dec 2025 against Dec 2023)', url: 'https://ahrefs.com/blog/ai-overviews-reduce-clicks-update/', date: '2026-02-04', tier: 'Vendor study' },
+    { label: 'AI Overviews on 43% of Google searches, up from 15% a year earlier (Similarweb, reported by TechCrunch)', url: 'https://techcrunch.com/2026/07/27/googles-ai-search-is-rapidly-becoming-the-default-new-data-shows/', date: '2026-07-27', tier: 'Vendor data' },
+    { label: 'Gartner predicted traditional search volume would fall 25% by 2026. A prediction, not a measurement, and disputed', url: 'https://www.gartner.com/en/newsroom/press-releases/2024-02-19-gartner-predicts-search-engine-volume-will-drop-25-percent-by-2026-due-to-ai-chatbots-and-other-virtual-agents', date: '2024-02-19', tier: 'Analyst prediction' }
+  ]
+};
+function seTechKeys(){ return new Set(['seo_gsc', 'seo_health', 'seo_titles', 'seo_vitals', 'seo_store_locator', 'aeo_local_schema', 'aeo_org_schema', 'aeo_product_schema', 'geo_crawl', 'geo_feeds']); }
+function seContentKeys(){ return new Set(['seo_pages', 'seo_content', 'seo_loc_pages', 'aeo_faq', 'aeo_facts', 'aeo_direct', 'aeo_approved', 'aeo_call_answers', 'aeo_loc_faq', 'geo_fresh', 'geo_third', 'ttb_facts', 'ttb_keywords', 'ttb_groups']); }
+function seValuePerClick(accountId){
+  const out = { convRate: null, leadToBooking: null, revenuePerBooking: null, valuePerClick: null, missing: [], basis: {} };
+  try {
+    const to = pdToday(); const from = pdAddDays(to, -90);
+    const r = db.prepare("SELECT SUM(sessions) AS s, SUM(keyevents) AS k FROM account_ga4_daily WHERE accountid = ? AND lower(channelgroup) = 'organic search' AND day >= ? AND day <= ?").get(accountId, from, to);
+    const s = Number(r && r.s) || 0, k = Number(r && r.k) || 0;
+    if (s >= 200 && k > 0){ out.convRate = k / s; out.basis.conv = `${Math.round(s).toLocaleString('en-US')} organic sessions and ${Math.round(k).toLocaleString('en-US')} key events, last 90 days of GA4`; }
+    else out.missing.push('GA4 organic sessions and key events');
+  } catch (e){ out.missing.push('GA4 organic sessions and key events'); }
+  try {
+    const d = buildMediaScience(accountId, { asOf: new Date(), months: 12 }); const l = d && d.core && d.core.leadToBooking;
+    if (l && l.ratePct != null && l.leads >= 30){ out.leadToBooking = l.ratePct / 100; out.basis.l2b = `${l.bookings} bookings from ${l.leads} leads, last 12 months`; }
+    else out.missing.push('lead to booking rate');
+  } catch (e){ out.missing.push('lead to booking rate'); }
+  try {
+    const now = new Date(); const cutoff = (now.getUTCFullYear() - 1) * 12 + now.getUTCMonth(); let t = 0, rv = 0;
+    txnMonthSums(accountId).forEach(x => { const idx = Number(x.year) * 12 + Number(x.month) - 1; if (idx > cutoff && idx <= now.getUTCFullYear() * 12 + now.getUTCMonth()){ t += Number(x.t) || 0; rv += Number(x.rv) || 0; } });
+    if (t >= 20 && rv > 0){ out.revenuePerBooking = rv / t; out.basis.rpb = `${Math.round(t).toLocaleString('en-US')} bookings and $${Math.round(rv).toLocaleString('en-US')} revenue, last 12 months`; }
+    else out.missing.push('revenue per booking');
+  } catch (e){ out.missing.push('revenue per booking'); }
+  if (out.convRate != null && out.leadToBooking != null && out.revenuePerBooking != null) out.valuePerClick = out.convRate * out.leadToBooking * out.revenuePerBooking;
+  return out;
+}
+function seLostRevenue(accountId, latestDay){
+  const res = { ready: false, vpc: seValuePerClick(accountId), assumptions: SE_MARKET, today: null, forward: [], notes: [] };
+  if (!latestDay) return res;
+  const spanDays = (a, b) => Math.round((dmParse(b) - dmParse(a)) / 864e5) + 1;
+  const from = dmIso(dmParse(latestDay) - 89 * 864e5); const pf = dmShiftYear(from, -1), pt = dmShiftYear(latestDay, -1);
+  const cur = gscWebSum(accountId, from, latestDay), prev = gscWebSum(accountId, pf, pt);
+  const vpc = res.vpc.valuePerClick;
+  const t = { from, through: latestDay, days: cur.days, clicks: cur.clicks, priorClicks: null, lostClicks: null, annualLostClicks: null, ctrEffectClicks: null, lostRevenue: null, annualLostRevenue: null };
+  if (prev.days >= Math.ceil(spanDays(pf, pt) * 0.9) && cur.days >= Math.ceil(spanDays(from, latestDay) * 0.9)){
+    t.priorClicks = prev.clicks; t.lostClicks = Math.max(0, prev.clicks - cur.clicks); t.annualLostClicks = Math.round(t.lostClicks * 365 / Math.max(1, spanDays(from, latestDay)));
+    t.changePct = prev.clicks ? Math.round(((cur.clicks - prev.clicks) / prev.clicks) * 1000) / 10 : null;
+    if (prev.ctr != null && cur.ctr != null && prev.ctr > cur.ctr) t.ctrEffectClicks = Math.round(cur.impressions * (prev.ctr - cur.ctr));
+    if (t.impressionsChangePct === undefined) t.impressionsChangePct = prev.impressions ? Math.round(((cur.impressions - prev.impressions) / prev.impressions) * 1000) / 10 : null;
+    if (vpc != null){ t.lostRevenue = Math.round(t.lostClicks * vpc); t.annualLostRevenue = Math.round(t.annualLostClicks * vpc); if (t.ctrEffectClicks != null) t.ctrEffectRevenue = Math.round(t.ctrEffectClicks * vpc * 365 / Math.max(1, spanDays(from, latestDay))); }
+  } else res.notes.push('The same dates last year are not fully on file, so the shortfall against last year is not shown.');
+  res.today = t;
+  // Baseline: the last 365 days of organic clicks (annualised when fewer days are on file).
+  const bFrom = dmIso(dmParse(latestDay) - 364 * 864e5); const b = gscWebSum(accountId, bFrom, latestDay);
+  if (b.days >= 60){
+    const baseClicks = b.days >= 330 ? b.clicks : Math.round(b.clicks * 365 / b.days);
+    res.baseClicks = baseClicks; res.baseDays = b.days; res.baseAnnualised = b.days < 330;
+    const cum = (rate, months) => { const m = Math.pow(1 - rate, 1 / 12); let s = 0; for (let k = 1; k <= months; k++) s += (1 - Math.pow(m, k)); return baseClicks / 12 * s; };
+    res.forward = SE_MARKET.scenarios.map(sc => { const r = sc.ratePct / 100; const c12 = Math.round(cum(r, 12)), c24 = Math.round(cum(r, 24));
+      return { key: sc.key, label: sc.label, ratePct: sc.ratePct, note: sc.note, exitClicks12: Math.round(baseClicks * (1 - r)), exitClicks24: Math.round(baseClicks * Math.pow(1 - r, 2)), lostClicks12: c12, lostClicks24: c24, lostRevenue12: vpc != null ? Math.round(c12 * vpc) : null, lostRevenue24: vpc != null ? Math.round(c24 * vpc) : null }; });
+  } else res.notes.push('Fewer than 60 days of organic clicks are on file, so the forward view is not shown.');
+  res.ready = vpc != null && !!(res.today && res.forward.length);
+  if (vpc == null) res.notes.push('Revenue per click needs: ' + res.vpc.missing.join(', ') + '. Clicks are shown without a dollar value until those are on file.');
+  return res;
+}
+function seWeek(accountId, account, latestDay, ai, opp){
+  const bullets = []; const add = (tone, text) => { if (text) bullets.push({ tone, text }); };
+  const fmt = n => Math.round(n).toLocaleString('en-US'); const pct = (a, b) => b ? Math.round(((a - b) / b) * 1000) / 10 : null;
+  const sgn = v => v == null ? '' : v === 0 ? 'flat' : (v > 0 ? 'up ' : 'down ') + Math.abs(v) + '%';
+  if (latestDay){
+    const e7 = latestDay, s7 = dmIso(dmParse(latestDay) - 6 * 864e5), pe = dmIso(dmParse(s7) - 864e5), ps = dmIso(dmParse(pe) - 6 * 864e5);
+    const c = gscWebSum(accountId, s7, e7), p = gscWebSum(accountId, ps, pe), ly = gscWebSum(accountId, dmShiftYear(s7, -1), dmShiftYear(e7, -1));
+    if (c.days >= 6 && p.days >= 6){
+      const dc = pct(c.clicks, p.clicks), di = pct(c.impressions, p.impressions);
+      const lyOk = ly.days >= 6 && ly.clicks > 0; const dly = lyOk ? pct(c.clicks, ly.clicks) : null;
+      add((dc != null && dc < -10) || (dly != null && dly < -10) ? 'watch' : dc != null && dc > 5 ? 'good' : 'neutral', `Organic clicks were ${fmt(c.clicks)} in the 7 days to ${dmFmt(e7)}, ${sgn(dc)} on the prior 7 days${dly != null ? ' and ' + sgn(dly) + ' on the same days last year' : ''}.`);
+      if (di != null && dc != null && p.ctr != null && c.ctr != null && Math.abs(di - dc) >= 8) add('watch', `Impressions were ${sgn(di)} while clicks were ${sgn(dc)}, so click rate moved from ${(p.ctr * 100).toFixed(1)}% to ${(c.ctr * 100).toFixed(1)}%.`);
+    } else add('neutral', 'The last 7 days of Search Console data are not complete yet, so the weekly click comparison is not shown.');
+    try {
+      const a = db.prepare("SELECT SUM(impressions) AS i, COUNT(*) AS n FROM gsc_daily WHERE accountId = ? AND series = 'ai' AND impressions IS NOT NULL AND day >= ? AND day <= ?"); const x = a.get(accountId, s7, e7), y = a.get(accountId, ps, pe);
+      if (x && y && x.n >= 5 && y.n >= 5 && y.i > 0) add('neutral', `Google AI features showed your pages ${fmt(x.i)} times in the 7 days, ${sgn(pct(x.i, y.i))} on the prior 7.`);
+    } catch (e){}
+    try {
+      const idx = db.prepare("SELECT day, indexed, notIndexed FROM gsc_daily WHERE accountId = ? AND series = 'index' AND indexed IS NOT NULL ORDER BY day DESC LIMIT 2").all(accountId);
+      if (idx.length === 2 && idx[0].notIndexed != null && idx[1].notIndexed != null && idx[0].notIndexed !== idx[1].notIndexed){ const d = idx[0].notIndexed - idx[1].notIndexed; add(d > 0 ? 'watch' : 'good', `${Math.abs(d)} page${Math.abs(d) === 1 ? '' : 's'} ${d > 0 ? 'moved to not indexed' : 'left the not indexed list'} since the previous index report.`); }
+    } catch (e){}
+  }
+  // AI answer checks and competitors
+  try {
+    const since = new Date(Date.now() - 7 * 864e5).toISOString();
+    const n = db.prepare("SELECT COUNT(*) AS n, SUM(siteCited) AS c FROM ai_citation_checks WHERE accountId = ? AND ok = 1 AND ranAt >= ? AND queryKey NOT LIKE 'cmp-%'").get(accountId, since);
+    if (n && n.n > 0) add('neutral', `${n.n} AI answer check${n.n === 1 ? '' : 's'} ran in the last 7 days; your site was cited in ${n.c || 0}.`);
+    else if (ai && ai.totals && ai.totals.questions) add('watch', 'No AI answer check ran in the last 7 days.');
+  } catch (e){}
+  if (opp && opp.totals && opp.totals.questions) add(opp.totals.lost > 0 ? 'watch' : 'good', opp.totals.lost > 0 ? `A competitor appears in AI answers to ${opp.totals.lost} of ${opp.totals.questions} competitor questions where your site is not cited.` : `Your site is cited wherever a competitor appears in the ${opp.totals.questions} competitor questions checked.`);
+  try {
+    const since = dmIso(Date.now() - 7 * 864e5);
+    const ev = db.prepare("SELECT cname, headline FROM competitor_events WHERE accountId = ? AND dismissed = 0 AND COALESCE(evdate, substr(seenat, 1, 10)) >= ? ORDER BY COALESCE(evdate, seenat) DESC").all(accountId, since);
+    if (ev.length){ const e0 = ev[0]; add('neutral', `${ev.length} competitor item${ev.length === 1 ? '' : 's'} in the last 7 days. Latest: ${aliasVal(e0, 'cname')}, ${String(aliasVal(e0, 'headline') || '').slice(0, 110)}.`); }
+  } catch (e){}
+  try {
+    const since = new Date(Date.now() - 7 * 864e5).toISOString();
+    const o = db.prepare("SELECT COUNT(*) AS n FROM search_priorities WHERE accountId = ? AND createdAt >= ? AND status NOT IN ('dismissed') AND sourceKey NOT LIKE 'bp:%'").get(accountId, since);
+    const d = db.prepare("SELECT COUNT(*) AS n FROM search_priorities WHERE accountId = ? AND status = 'done' AND doneAt >= ?").get(accountId, since);
+    if ((o && o.n) || (d && d.n)) add((d && d.n) ? 'good' : 'neutral', `${(o && o.n) || 0} new priorit${o && o.n === 1 ? 'y' : 'ies'} found and ${(d && d.n) || 0} finished in the last 7 days.`);
+  } catch (e){}
+  try { const sr = getSiteReadiness(accountId); if (sr && sr.ranAt){ const hi = (sr.findings || []).filter(f => f.level === 'high').length; add(hi ? 'watch' : 'good', `Site check ran ${String(sr.ranAt).slice(0, 10)}: ${hi ? hi + ' high priority gap' + (hi === 1 ? '' : 's') + ' for AI readability' : 'no high priority gaps for AI readability'}.`); } } catch (e){}
+  return bullets.slice(0, 7);
+}
+function seTechnical(accountId, health){
+  const items = [];
+  const lv = { high: 3, medium: 2, low: 1 };
+  try { const sr = getSiteReadiness(accountId); if (sr && sr.findings) sr.findings.filter(f => f.level && f.level !== 'ok').forEach(f => items.push({ title: f.text, action: f.fix || '', source: 'Site check, ' + String(sr.ranAt || '').slice(0, 10), level: f.level, score: lv[f.level] || 1, kind: 'site' })); } catch (e){}
+  try {
+    const a = db.prepare('SELECT ranAt, auditJson FROM website_audits WHERE accountId = ? ORDER BY ranAt DESC LIMIT 1').get(accountId);
+    if (a){ const j = JSON.parse(aliasVal(a, 'auditJson') || '{}'); const g = {};
+      (j.issues || []).forEach(i => { const k = (i.area || 'Site') + '|' + i.severity; const o = g[k] = g[k] || { area: i.area || 'Site', severity: i.severity, n: 0, first: i }; o.n++; });
+      Object.values(g).forEach(o => items.push({ title: `${o.area}: ${o.first.finding}${o.n > 1 ? ' (and ' + (o.n - 1) + ' more page' + (o.n === 2 ? '' : 's') + ')' : ''}`, action: o.first.recommendation || '', source: 'Site scan, ' + String(aliasVal(a, 'ranAt') || '').slice(0, 10), level: o.severity, score: (lv[o.severity] || 1) + Math.min(0.9, o.n / 50), kind: 'scan' })); }
+  } catch (e){}
+  ((health && health.issues) || []).filter(i => i.tier === 'fix' || i.tier === 'check').slice(0, 4).forEach(i => items.push({ title: `${i.pages} page${i.pages === 1 ? '' : 's'} not indexed: ${i.reason}`, action: i.tier === 'fix' ? 'Fix' : 'Check', source: 'Search Console index report', level: i.tier === 'fix' ? 'high' : 'medium', score: (i.tier === 'fix' ? 3 : 2) + Math.min(0.9, (i.pages || 0) / 200), kind: 'index' }));
+  const keys = seTechKeys();
+  try {
+    db.prepare("SELECT sourceKey, title, detail, status, priorityLevel FROM search_priorities WHERE accountId = ? AND status IN ('new','planned','in_progress') AND sourceKey LIKE 'bp:%'").all(accountId).forEach(r => {
+      const k = String(aliasVal(r, 'sourceKey')).slice(3); if (!keys.has(k)) return; const bp = GSC_BEST_PRACTICES.find(x => x.key === k); const w = bp ? bp.w : 1;
+      items.push({ title: String(aliasVal(r, 'title')).replace(/^(SEO|AEO|GEO): /, ''), action: bp ? bp.how : '', source: 'Best practice', level: w >= 3 ? 'high' : w === 2 ? 'medium' : 'low', score: w * 0.9 - 0.05, kind: 'bp', status: aliasVal(r, 'status') });
+    });
+  } catch (e){}
+  return items.sort((a, b) => b.score - a.score).slice(0, 5);
+}
+function seContent(accountId, opp){
+  const items = [];
+  const lv = { P1: 3.2, P2: 2.4, P3: 1.5 };
+  const keys = seContentKeys();
+  try {
+    gscPrioritiesList(accountId).filter(p => p.status !== 'done' && p.status !== 'dismissed').forEach(p => {
+      const r = db.prepare('SELECT sourceKey FROM search_priorities WHERE id = ?').get(p.id); const sk = String(r && aliasVal(r, 'sourceKey') || '');
+      let kind = null;
+      if (sk.startsWith('gap:')) kind = 'gap'; else if (sk.startsWith('window:')) kind = 'window';
+      else if (sk.startsWith('bp:') && keys.has(sk.slice(3))) kind = 'bp';
+      if (!kind) return;
+      const score = (lv[p.priority] || 1.5) + (p.window && p.window.days != null ? Math.max(0, (60 - p.window.days) / 60) : 0) + Math.min(1, (p.impactClicks || 0) / 500);
+      const bpx = kind === 'bp' ? GSC_BEST_PRACTICES.find(x => x.key === sk.slice(3)) : null;
+      items.push({ title: String(p.title || '').replace(/^(SEO|AEO|GEO): /, ''), action: bpx ? bpx.how : (p.impactLabel ? String(p.impactLabel) : ''), source: kind === 'gap' ? 'Search gap' : kind === 'window' ? 'Date-aware' + (p.window && p.window.label ? ', ' + p.window.label : '') : 'Best practice', level: p.priority === 'P1' ? 'high' : p.priority === 'P2' ? 'medium' : 'low', score, kind, status: p.status, clicks: p.impactClicks || null });
+    });
+  } catch (e){}
+  try { ((opp && opp.lostQuestions) || []).slice(0, 5).forEach((q, i) => items.push({ title: `Answer "${q.question}" on your site`, action: 'A competitor is named or cited in AI answers to this question and you are not.', source: 'AI answers', level: 'medium', score: 2.6 - i * 0.05, kind: 'ai' })); } catch (e){}
+  return items.sort((a, b) => b.score - a.score).slice(0, 5);
+}
+function seRecommend(accountId, account, d){
+  const out = [];
+  if (d.ai && d.ai.totals && !d.ai.totals.questions) out.push({ text: 'Run the first AI answer check. Without it the GEO card falls back to Google AI impressions.', go: 'searchOptimization' });
+  if (d.opp && !d.opp.competitors.length) out.push({ text: 'Add monitored competitors. The competitor questions and the weekly competitor watch need at least one.', go: 'competitive' });
+  if (d.lost && d.lost.today && d.lost.today.ctrEffectClicks > 0) out.push({ text: `Click rate is lower than last year on a similar number of impressions, about ${Math.round(d.lost.today.ctrEffectClicks).toLocaleString('en-US')} clicks over 90 days. Answer-first pages and cited FAQs are the usual response.`, go: 'searchOptimization' });
+  try { const sr = getSiteReadiness(accountId); if (!sr) out.push({ text: 'Run the site check so AI readability gaps appear in the technical list.', go: 'searchOptimization' }); else if (Date.now() - new Date(sr.ranAt).getTime() > 14 * 864e5) out.push({ text: 'The site check is more than 14 days old. Run it again after any site change.', go: 'searchOptimization' }); } catch (e){}
+  try { const h = db.prepare('SELECT COUNT(*) AS n FROM gsc_history_state WHERE accountid = ?').get(accountId); if (!h || !h.n) out.push({ text: 'Load the 16 month Search Console history so year over year views are complete.', go: 'searchOptimization' }); } catch (e){}
+  return out.slice(0, 4);
+}
+function seDashboard(req, accountId, account){
+  const status = gscStatus(accountId);
+  const out = { status, generatedAt: new Date().toISOString() };
+  if (!status.hasData){ out.empty = true; }
+  let page = null; try { page = gscPayload(req, accountId, account); } catch (e){ console.warn('[se-dashboard] page failed:', e.message); }
+  if (page && !page.empty){
+    out.page = { range: page.range, cards: page.cards, charts: page.charts, topNonBrand: page.topNonBrand, brandSplit: page.brandSplit, health: page.health, ai: page.ai, groups: page.groups, brand: { confirmedCount: page.brand && page.brand.confirmedCount }, reads: page.reads,
+      priorities: page.priorities ? { totalOpen: page.priorities.totalOpen, active: page.priorities.active, waiting: page.priorities.waiting, done: page.priorities.done, limit: page.priorities.limit } : null };
+  }
+  let ai = null, opp = null; try { ai = aicSummary(accountId, account); } catch (e){} try { opp = aicOpportunity(accountId, account); } catch (e){}
+  out.aiAnswers = ai ? { providers: ai.providers, totals: ai.totals, perProvider: ai.perProvider, lastRun: ai.lastRun, running: ai.running, competitorShare: ai.competitorShare, topHosts: (ai.topHosts || []).slice(0, 5) } : null;
+  out.opportunity = opp ? { configured: opp.configured, competitors: opp.competitors, totals: opp.totals, opportunities: (opp.opportunities || []).slice(0, 5), lostQuestions: (opp.lostQuestions || []).slice(0, 5), share: opp.share, lastRun: opp.lastRun, thin: opp.thin } : null;
+  out.week = seWeek(accountId, account, status.latestDay, ai, opp);
+  out.technical = seTechnical(accountId, page && page.health);
+  out.content = seContent(accountId, opp);
+  out.lostRevenue = seLostRevenue(accountId, status.latestDay);
+  try {
+    const wk = db.prepare('SELECT weekStart, externalJson FROM brain_dump_weeks WHERE accountId = ? ORDER BY weekStart DESC LIMIT 1').get(accountId);
+    const ext = wk && JSON.parse(aliasVal(wk, 'externalJson') || 'null'); const comp = ext && ext.competitors;
+    out.brainDump = comp ? { weekStart: aliasVal(wk, 'weekStart'), events: (comp.events || []).slice(0, 4).map(e => ({ competitor: e.competitor, date: e.date, category: e.category, headline: e.headline, url: e.url })), changes: (comp.changes || []).slice(0, 3).map(c => ({ competitor: c.competitor, line: c.line })), baseline: !!comp.baseline, watched: comp.monitored != null ? comp.monitored : null } : null;
+  } catch (e){ out.brainDump = null; }
+  try {
+    const pr = marketingProjectsFor(accountId).filter(p => p.area === 'search'); const open = pr.filter(p => p.status !== 'Done' && p.status !== 'Archived');
+    out.projects = { open: open.length, inProgress: open.filter(p => p.status === 'In progress').length, blocked: open.filter(p => p.status === 'Blocked').length, done: pr.filter(p => p.status === 'Done').length, top: open.slice(0, 3).map(p => ({ name: p.name, status: p.status, score: p.score, owner: p.owner, delivery: p.delivery })) };
+  } catch (e){ out.projects = null; }
+  try { const f = db.prepare("SELECT COUNT(*) AS n FROM search_questions WHERE accountId = ? AND status = 'approved'").get(accountId); out.faqApproved = f ? Number(f.n) || 0 : 0; } catch (e){ out.faqApproved = 0; }
+  out.recommend = seRecommend(accountId, account, { ai: out.aiAnswers, opp: out.opportunity, lost: out.lostRevenue });
+  return out;
+}
 
 // Search Everywhere card downloads (share icon): Excel, CSV and PDF built from the same payload the page shows.
 function gscCardExport(req, accountId, card){
@@ -57293,6 +57497,9 @@ Submit the rewritten copy with the submit_copy tool.`;
       }
 
       // ---- Search Console data, page payload, brand list, priorities (2026-10-04) ----
+      if (req.method === 'GET' && sub === 'dashboard' && parts.length === 5){
+        try { return sendJson(res, 200, seDashboard(req, accountId, account)); } catch (e){ console.warn('[search-everywhere/dashboard] failed:', e.message); return sendJson(res, 500, { error: 'Could not build the Search Everywhere dashboard.' }); }
+      }
       if (req.method === 'GET' && sub === 'page' && parts.length === 5){
         try { return sendJson(res, 200, gscPayload(req, accountId, account)); } catch (e){ console.warn('[search-everywhere/page] failed:', e.message); return sendJson(res, 500, { error: 'Could not build the Search Everywhere page.' }); }
       }
