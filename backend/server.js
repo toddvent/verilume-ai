@@ -21368,7 +21368,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-sepack-7';
+const BUILD_STAMP = '2026-12-31-sepack-8';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -34520,11 +34520,15 @@ function srchAnalyzePage(url, f, originHost){
   ld.forEach(m => { try { const walk = o => { if (Array.isArray(o)) return o.forEach(walk); if (o && typeof o === 'object'){ if (o['@type']) [].concat(o['@type']).forEach(t => schemaTypes.add(String(t))); if (o['@graph']) walk(o['@graph']); } }; walk(JSON.parse(m[1].trim())); } catch (e){} });
   const text = stripTags(body); const words = text.split(/\s+/).filter(Boolean).length;
   const questionHeads = heads.filter(h => h.level >= 2 && /\?$/.test(h.text)).length;
-  const links = [...body.matchAll(/<a\b[^>]*href\s*=\s*(["'])(.*?)\1/gi)].map(m => m[2]);
+  const linkItems = [...body.matchAll(/<a\b[^>]*href\s*=\s*(["'])(.*?)\1[^>]*>([\s\S]*?)<\/a>/gi)];
+  const links = linkItems.map(m => m[2]);
   info.title = title; info.titleLength = title.length; info.metaDescription = desc; info.metaLength = desc ? desc.length : 0; info.h1 = h1s[0] || null; info.wordCount = words; info.images = imgs.length; info.imagesMissingAlt = noAlt.length + emptyAlt.length; info.schemaTypes = [...schemaTypes]; info.canonical = canon; info.questionHeadings = questionHeads;
   const intLinks = new Set();
   links.forEach(h => { try { if (/^(#|mailto:|tel:|javascript:)/i.test(h)) return; const u = new URL(h, f.finalUrl || url); u.hash = ''; if (srchHostOk(u.toString(), originHost) && !/\.(jpe?g|png|gif|webp|svg|pdf|zip|css|js)$/i.test(u.pathname)) intLinks.add(u.toString()); } catch (e){} });
-  info.internalLinks = [...intLinks].slice(0, 20);
+  info.internalLinks = [...intLinks].slice(0, 60);
+  // 2026-12-31: every internal link with its visible text, for the link health check.
+  const anchors = []; linkItems.forEach(m => { try { const h = m[2]; if (/^(#|mailto:|tel:|javascript:)/i.test(h)) return; const u = new URL(h, f.finalUrl || url); u.hash = ''; if (!srchHostOk(u.toString(), originHost) || /\.(jpe?g|png|gif|webp|svg|pdf|zip|css|js)$/i.test(u.pathname)) return; let t = stripTags(String(m[3] || '')).replace(/\s+/g, ' ').trim(); if (!t){ const im = /<img[^>]*alt\s*=\s*(["'])(.*?)\1/i.exec(String(m[3] || '')); t = im ? 'image: ' + im[2].trim() : ''; } anchors.push({ to: u.toString(), text: t.slice(0, 80) }); } catch (e){} });
+  info.linkCount = anchors.length; info.anchors = anchors.slice(0, 150);
   // Titles and meta
   if (!title) add('Titles', 'high', 'The page has no title tag.', 'Add a title of about 50 to 60 characters that starts with the main topic and ends with the brand.');
   else { if (title.length > 65) add('Titles', 'medium', 'The title is ' + title.length + ' characters, so search results will likely cut it off.', 'Shorten it to about 60 characters and keep the main topic first.'); if (title.length < 25) add('Titles', 'low', 'The title is only ' + title.length + ' characters.', 'Use the space to name the topic and the brand clearly.'); }
@@ -36337,6 +36341,7 @@ function seSerpSummary(accountId, aiThreadKeys){
 const SE_STOP = new Set('the a an and or of to in on for with at by from is are was be it this that your you our we how what why when which who best top vs about into near new more most can do does'.split(' '));
 function seTopicTokens(text){ return [...new Set(gscTokens(text).filter(t => t.length > 2 && !SE_STOP.has(t)))]; }
 function seInternalLinks(accountId, account){
+  const health = (() => { try { return seLinkHealth(accountId); } catch (e){ return { heavy: new Set(), anchorCount: {} }; } })();
   let audit = null; try { const a = db.prepare('SELECT auditJson, ranAt FROM website_audits WHERE accountId = ? ORDER BY ranAt DESC LIMIT 1').get(accountId); if (a){ audit = JSON.parse(aliasVal(a, 'auditJson')); audit.ranAt = audit.ranAt || aliasVal(a, 'ranAt'); } } catch (e){}
   const pages = audit && Array.isArray(audit.pages) ? audit.pages.filter(p => p && p.status >= 200 && p.status < 300 && p.title) : [];
   if (pages.length < 3) return { ready: false, reason: 'site-scan', scanned: pages.length, opportunities: [], orphans: [] };
@@ -36354,11 +36359,14 @@ function seInternalLinks(accountId, account){
   const opportunities = targets.map(t => {
     const tt = topics[t.k]; if (tt.length < 2) return null;
     const cands = pages.filter(s => { const sk = gscUrlKey(s.finalUrl || s.url); return sk !== t.k && !(s.internalLinks || []).some(l => gscUrlKey(l) === t.k); })
+      .filter(s => !health.heavy.has(gscUrlKey(s.finalUrl || s.url)))
       .map(s => { const st = topics[gscUrlKey(s.finalUrl || s.url)]; const shared = tt.filter(x => st.includes(x)); return { s, shared }; }).filter(c => c.shared.length >= 2).sort((a, b) => b.shared.length - a.shared.length).slice(0, 3);
     if (!cands.length) return null;
     const bestQ = queries.map(q => ({ q, ov: q.tokens.filter(x => tt.includes(x)).length })).filter(x => x.ov >= 2).sort((a, b) => b.ov - a.ov || b.q.imp - a.q.imp)[0];
-    const anchor = bestQ ? bestQ.q.q : String(t.p.h1 || t.p.title).slice(0, 60);
-    return { target: { url: t.p.finalUrl || t.p.url, title: String(t.p.title).slice(0, 100), impressions: Math.round(t.imp), position: t.pos != null ? Math.round(t.pos * 10) / 10 : null, linksIn: t.n }, anchor, why: hasGsc ? `Ranks around position ${Math.round(t.pos)} with ${gscFmt(Math.round(t.imp))} impressions. A few internal links can move it onto page one.` : 'No scanned page links to it.', links: cands.map(c => ({ url: c.s.finalUrl || c.s.url, title: String(c.s.title).slice(0, 100), shared: c.shared.slice(0, 4) })) };
+    const heading = String(t.p.h1 || t.p.title).slice(0, 60); const used = q => (health.anchorCount[t.k + '|' + String(q).toLowerCase().trim()] || 0);
+    let anchor = bestQ ? bestQ.q.q : heading; let crowded = false;
+    if (bestQ && used(anchor) >= 3){ if (used(heading) < 3) anchor = heading; else crowded = true; }
+    return { target: { url: t.p.finalUrl || t.p.url, title: String(t.p.title).slice(0, 100), impressions: Math.round(t.imp), position: t.pos != null ? Math.round(t.pos * 10) / 10 : null, linksIn: t.n }, anchor, why: hasGsc ? `Ranks around position ${Math.round(t.pos)} with ${gscFmt(Math.round(t.imp))} impressions. A few internal links can move it onto page one.` : 'No scanned page links to it.', crowded, alt: bestQ && anchor !== heading ? heading : null, links: cands.map(c => ({ url: c.s.finalUrl || c.s.url, title: String(c.s.title).slice(0, 100), shared: c.shared.slice(0, 4) })) };
   }).filter(Boolean);
   const orphans = hasGsc ? pages.filter(p => { const k = gscUrlKey(p.finalUrl || p.url); return k !== home && !(inlinks[k] && inlinks[k].size); }).slice(0, 6).map(p => ({ url: p.finalUrl || p.url, title: String(p.title).slice(0, 100) })) : [];
   const onBoard = (() => { try { return marketingProjectsFor(accountId).filter(p => String(p.sourceKey || '').startsWith('ilink:') && p.status !== 'Archived').length; } catch (e){ return 0; } })();
@@ -36381,6 +36389,36 @@ function seLinksBoard(accountId, account, actor, kind){
   else { seLinkTargets(accountId, account).items.slice(0, 5).forEach(t => ins('target:' + t.kind + ':' + t.name, (t.kind === 'listing' ? 'Complete listing on ' : t.kind === 'community' ? 'Engage in ' : 'Earn a mention on ') + t.name, 'GEO', `${t.why} ${t.action}${t.url ? ' ' + t.url : ''}`)); }
   return { added };
 }
+// ---- 2026-12-31: link health. Reads the anchor text and link counts the site check now records. The limits below are Verilume guidelines for review, not rules from Google. ----
+const SE_LINK_LIMITS = { manyLinks: 40, manyLinksHigh: 100, wordsPerLink: 60, sameAnchorPages: 5, sameTargetOnPage: 3, anchorShare: 0.6, anchorShareMin: 5 };
+const SE_GENERIC_ANCHOR = /^(click here|here|read more|learn more|more|this|link|view|see more|details|find out more|continue)$/i;
+function seLinkHealth(accountId){
+  let audit = null; try { const a = db.prepare('SELECT auditJson FROM website_audits WHERE accountId = ? ORDER BY ranAt DESC LIMIT 1').get(accountId); if (a) audit = JSON.parse(aliasVal(a, 'auditJson')); } catch (e){}
+  const pages = audit && Array.isArray(audit.pages) ? audit.pages.filter(p => p && p.status >= 200 && p.status < 300) : [];
+  if (pages.length < 3) return { ready: false, reason: 'site-scan', heavy: new Set(), anchorCount: {} };
+  if (!pages.some(p => Array.isArray(p.anchors))) return { ready: false, reason: 'rescan', pagesChecked: pages.length, heavy: new Set(), anchorCount: {} };
+  const L = SE_LINK_LIMITS; const keyOf = p => gscUrlKey(p.finalUrl || p.url);
+  const withA = pages.filter(p => Array.isArray(p.anchors));
+  // Links that sit on at least 80% of the pages (when 8 or more were scanned) are navigation or footer links and are left out of the counts.
+  const targetPages = {}; withA.forEach(p => { new Set(p.anchors.map(a => gscUrlKey(a.to))).forEach(k => { targetPages[k] = (targetPages[k] || 0) + 1; }); });
+  const sitewide = new Set(withA.length >= 8 ? Object.keys(targetPages).filter(k => targetPages[k] >= withA.length * 0.8) : []);
+  const own = {}; withA.forEach(p => { const me = keyOf(p); own[me] = p.anchors.filter(a => { const k = gscUrlKey(a.to); return k !== me && !sitewide.has(k); }); });
+  const flags = []; const heavy = new Set(); const anchorCount = {}; const repeatPages = [];
+  withA.forEach(p => { const me = keyOf(p); const list = own[me]; const total = Number(p.linkCount) || list.length; const content = list.length;
+    if (content >= L.manyLinksHigh || (content >= L.manyLinks && p.wordCount && p.wordCount / content < L.wordsPerLink)){ heavy.add(me); flags.push({ level: content >= L.manyLinksHigh ? 'review' : 'watch', kind: 'many', title: `${content} in-content links on one page`, detail: `${p.wordCount ? 'About one link every ' + Math.max(1, Math.round(p.wordCount / content)) + ' words. ' : ''}Trim links that do not help the reader.`, pages: [p.finalUrl || p.url] }); }
+    const per = {}; list.forEach(a => { const k = gscUrlKey(a.to); per[k] = (per[k] || 0) + 1; });
+    const dup = Object.keys(per).filter(k => per[k] >= L.sameTargetOnPage); if (dup.length) repeatPages.push(p.finalUrl || p.url);
+  });
+  if (repeatPages.length) flags.push({ level: 'watch', kind: 'repeat-page', title: `${repeatPages.length} page${repeatPages.length === 1 ? '' : 's'} link to the same destination ${L.sameTargetOnPage} or more times`, detail: 'Keep one link to each destination in the body text.', pages: repeatPages.slice(0, 5) });
+  const byAnchor = {}; const byTarget = {};
+  withA.forEach(p => { const me = keyOf(p); own[me].forEach(a => { const t = String(a.text || '').toLowerCase().trim(); if (!t) return; const tk = gscUrlKey(a.to); const k = tk + '|' + t; anchorCount[k] = (anchorCount[k] || 0) + 1; const o = byAnchor[k] = byAnchor[k] || { to: a.to, text: a.text, pages: new Set() }; o.pages.add(p.finalUrl || p.url); const bt = byTarget[tk] = byTarget[tk] || { to: a.to, total: 0, texts: {} }; bt.total++; bt.texts[t] = (bt.texts[t] || 0) + 1; }); });
+  Object.values(byAnchor).filter(o => o.pages.size >= L.sameAnchorPages && !SE_GENERIC_ANCHOR.test(String(o.text).trim()) && String(o.text).trim().split(/\s+/).length >= 2).forEach(o => flags.push({ level: 'review', kind: 'same-anchor', title: `"${String(o.text).slice(0, 60)}" used as the link text from ${o.pages.size} pages`, detail: `All point to ${o.to}. Repeating one exact phrase looks manufactured. Vary the wording and link where it fits the sentence.`, pages: [...o.pages].slice(0, 5) }));
+  Object.values(byTarget).forEach(bt => { if (bt.total < L.anchorShareMin) return; const top = Object.entries(bt.texts).sort((a, b) => b[1] - a[1])[0]; if (top && top[1] / bt.total >= L.anchorShare && !SE_GENERIC_ANCHOR.test(top[0]) && top[0].split(/\s+/).length >= 2 && !flags.some(f => f.kind === 'same-anchor' && f.detail.includes(bt.to))) flags.push({ level: 'watch', kind: 'concentrated', title: `${Math.round(top[1] / bt.total * 100)}% of links to one page use the same text`, detail: `"${top[0].slice(0, 60)}" is ${top[1]} of ${bt.total} links to ${bt.to}. Mix in the page title, a brand name or a descriptive phrase.`, pages: [bt.to] }); });
+  let generic = 0; withA.forEach(p => { own[keyOf(p)].forEach(a => { if (SE_GENERIC_ANCHOR.test(String(a.text || '').trim())) generic++; }); });
+  if (generic >= 5) flags.push({ level: 'low', kind: 'generic', title: `${generic} links say "click here" or "read more"`, detail: 'Not spam, but the link text tells search engines nothing. Use the destination or a short description.', pages: [] });
+  const order = { review: 0, watch: 1, low: 2 }; flags.sort((a, b) => order[a.level] - order[b.level]);
+  return { ready: true, pagesChecked: withA.length, sitewideLinks: sitewide.size, flags: flags.slice(0, 12), flagTotal: flags.length, heavy, anchorCount, limits: L };
+}
 function seInsights(accountId, account){
   const out = {};
   try { out.trend = aicTrend(accountId); } catch (e){ out.trend = null; }
@@ -36389,6 +36427,7 @@ function seInsights(accountId, account){
   try { out.competitors = seCompetitorScanSummary(accountId); } catch (e){ out.competitors = null; }
   try { out.reddit = seReddit(accountId, account); } catch (e){ console.warn('[se-reddit]', e && e.message); out.reddit = null; }
   try { out.links = seInternalLinks(accountId, account); } catch (e){ console.warn('[se-links]', e && e.message); out.links = null; }
+  try { const h = seLinkHealth(accountId); delete h.heavy; delete h.anchorCount; out.linkHealth = h; } catch (e){ console.warn('[se-link-health]', e && e.message); out.linkHealth = null; }
   try { out.targets = seLinkTargets(accountId, account); } catch (e){ console.warn('[se-targets]', e && e.message); out.targets = null; }
   try { out.briefs = { running: seJobState(accountId, 'briefs'), onBoard: marketingProjectsFor(accountId).filter(p => String(p.sourceKey || '').startsWith('brief:') && p.status !== 'Archived').length }; } catch (e){ out.briefs = null; }
   return out;
