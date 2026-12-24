@@ -21169,6 +21169,9 @@ const FD_REGISTRY = [
   { key: 'se-reddit', mount: 'se-reddit', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], tab: 'brand', tabLabel: 'Search Everywhere', title: 'Reddit in AI answers', subjects: ['channel'], needs: ['number','trend','compare'], words: ['reddit','subreddit','reddit threads','reddit citations','reddit monitoring','community citations','reddit in ai answers'] },
   { key: 'se-links', mount: 'se-links', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], tab: 'brand', tabLabel: 'Search Everywhere', title: 'Internal linking opportunities', subjects: ['channel'], needs: ['number','compare'], words: ['internal links','internal linking','link suggestions','orphan pages','anchor text','page relevance','striking distance'] },
   { key: 'se-targets', mount: 'se-targets', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], tab: 'brand', tabLabel: 'Search Everywhere', title: 'Link and mention targets', subjects: ['channel'], needs: ['number','compare'], words: ['backlinks','link building','where to get links','link targets','mention targets','citation sources','digital pr'] },
+  { key: 'se-referrals', mount: 'se-referrals', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], tab: 'brand', tabLabel: 'Search Everywhere', title: 'Visits from AI assistants and websites', subjects: ['channel'], needs: ['number','compare'], words: ['referral traffic','ai referrals','chatgpt traffic','perplexity traffic','partner traffic'] },
+  { key: 'se-partners', mount: 'se-partners', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], tab: 'brand', tabLabel: 'Search Everywhere', title: 'Partner link check', subjects: ['channel'], needs: ['number','compare'], words: ['partner links','backlinks','who links to us','listing check'] },
+  { key: 'se-speed', mount: 'se-speed', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], tab: 'brand', tabLabel: 'Search Everywhere', title: 'Page speed', subjects: ['channel'], needs: ['number','compare'], words: ['page speed','site speed','core web vitals','slow pages'] },
   { key: 'creative-pipeline', mount: 'creative-pipeline', functions: ['Marketing','Creative'], roles: ['Marketer','Creative','Executive'], title: 'Creative pipeline', tab: 'brand', tabLabel: 'Brand Dashboard', subjects: ['campaign'], needs: ['list', 'number'], words: ['creative pipeline', 'assets due', 'assets past due', 'creative in qa', 'creative gate', 'creative due'] },
   { key: 'web-engagement', mount: 'web-engagement', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], title: 'Website engagement by channel group', tab: 'dataScientist', tabLabel: 'Website', subjects: ['channel'], needs: ['list', 'compare', 'number'], words: ['website engagement', 'engagement rate', 'sessions by channel', 'channel group', 'engaged sessions'] },
   { key: 'dp-search', mount: 'dp-search', functions: ['Performance Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], title: 'Paid Search: Google vs Bing, Brand vs Non-Brand', tab: 'dataScientist', tabLabel: 'Digital Performance', subjects: ['channel'], needs: ['list', 'compare', 'number'], words: ['paid search','search','google ads','search by publisher','brand search','non-brand search','google bing','search cost per lead','brand vs non-brand','sem'] },
@@ -21368,7 +21371,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-sepack-8';
+const BUILD_STAMP = '2026-12-31-sepack-9';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -35968,6 +35971,10 @@ function seTechnical(accountId, health){
       items.push({ title: String(aliasVal(r, 'title')).replace(/^(SEO|AEO|GEO): /, ''), action: bp ? bp.how : '', source: 'Best practice', level: w >= 3 ? 'high' : w === 2 ? 'medium' : 'low', score: w * 0.9 - 0.05, kind: 'bp', status: aliasVal(r, 'status') });
     });
   } catch (e){}
+  try {
+    const slow = db.prepare('SELECT ranat, resultjson FROM search_speed_checks WHERE accountid = ? AND ok = 1').all(accountId).map(r => ({ at: r.ranat, x: JSON.parse(r.resultjson) })).filter(r => r.x.score < 50);
+    if (slow.length) items.push({ title: `${slow.length} page${slow.length === 1 ? ' is' : 's are'} slow on a phone (speed score under 50)`, action: 'Open Page speed to see which pages and fix the slowest first.', source: 'Page speed, ' + String(slow[0].at).slice(0, 10), level: 'high', score: 2.9, kind: 'speed' });
+  } catch (e){}
   return items.sort((a, b) => b.score - a.score).slice(0, 5);
 }
 function seContent(accountId, opp){
@@ -36429,8 +36436,126 @@ function seInsights(accountId, account){
   try { out.links = seInternalLinks(accountId, account); } catch (e){ console.warn('[se-links]', e && e.message); out.links = null; }
   try { const h = seLinkHealth(accountId); delete h.heavy; delete h.anchorCount; out.linkHealth = h; } catch (e){ console.warn('[se-link-health]', e && e.message); out.linkHealth = null; }
   try { out.targets = seLinkTargets(accountId, account); } catch (e){ console.warn('[se-targets]', e && e.message); out.targets = null; }
+  try { out.referrals = seReferrals(accountId); } catch (e){ console.warn('[se-referrals]', e && e.message); out.referrals = null; }
+  try { out.partners = sePartners(accountId, account); } catch (e){ console.warn('[se-partners]', e && e.message); out.partners = null; }
+  try { out.speed = seSpeed(accountId, account); } catch (e){ console.warn('[se-speed]', e && e.message); out.speed = null; }
   try { out.briefs = { running: seJobState(accountId, 'briefs'), onBoard: marketingProjectsFor(accountId).filter(p => String(p.sourceKey || '').startsWith('brief:') && p.status !== 'Archived').length }; } catch (e){ out.briefs = null; }
   return out;
+}
+// ---- 2026-12-24: three gap fillers. (1) Visits from AI assistants and other websites, from the stored GA4 rows. (2) Partner link check on pages the team lists.
+// (3) Page speed from Google PageSpeed Insights. Lowercase columns only, so the Postgres bridge needs no identifier list change. ----
+createTableIfNeeded(`
+  CREATE TABLE IF NOT EXISTS search_partner_pages (
+    id TEXT PRIMARY KEY,
+    accountid TEXT NOT NULL,
+    url TEXT NOT NULL,
+    addedat TEXT NOT NULL,
+    checkedat TEXT,
+    resultjson TEXT
+  );
+  CREATE TABLE IF NOT EXISTS search_speed_checks (
+    accountid TEXT NOT NULL,
+    url TEXT NOT NULL,
+    ranat TEXT NOT NULL,
+    ok INTEGER NOT NULL DEFAULT 0,
+    resultjson TEXT,
+    PRIMARY KEY (accountid, url)
+  );
+`);
+CATALOG_EXEMPT.add('search_partner_pages'); CATALOG_EXEMPT.add('search_speed_checks');
+const SE_AI_SOURCES = [['ChatGPT', /(^|\.)(chatgpt\.com|chat\.openai\.com|openai\.com)$|^chatgpt$/], ['Perplexity', /(^|\.)perplexity(\.ai)?$/], ['Gemini', /(^|\.)gemini\.google\.com$/], ['Copilot', /(^|\.)copilot\.microsoft\.com$/], ['Claude', /(^|\.)claude\.ai$/], ['Grok', /(^|\.)(grok\.com|x\.ai)$/]];
+function seReferrals(accountId){
+  const last = db.prepare('SELECT MAX(day) AS d FROM account_ga4_daily WHERE accountid = ?').get(accountId);
+  if (!last || !last.d) return { ready: false };
+  const to = String(last.d).slice(0, 10), from = pdAddDays(to, -89), pTo = pdAddDays(from, -1), pFrom = pdAddDays(pTo, -89);
+  const q = db.prepare('SELECT sourcemedium AS sm, SUM(sessions) AS s, SUM(keyevents) AS k FROM account_ga4_daily WHERE accountid = ? AND day >= ? AND day <= ? GROUP BY sourcemedium');
+  const read = (a, b) => {
+    const ai = {}, ref = {}; let total = 0;
+    q.all(accountId, a, b).forEach(r => {
+      const parts = String(r.sm || '').toLowerCase().split(' / '); const src = parts[0].trim(), med = (parts[1] || '').trim();
+      const s = Number(r.s) || 0, k = Number(r.k) || 0; total += s;
+      const hit = SE_AI_SOURCES.find(x => x[1].test(src));
+      const bag = hit ? ai : med === 'referral' ? ref : null; if (!bag) return;
+      const name = hit ? hit[0] : src; const o = bag[name] = bag[name] || { name, sessions: 0, keyEvents: 0 }; o.sessions += s; o.keyEvents += k;
+    });
+    return { ai, ref, total };
+  };
+  const cur = read(from, to), prev = read(pFrom, pTo);
+  const list = (c, p, n) => Object.values(c).sort((a, b) => b.sessions - a.sessions).slice(0, n).map(o => ({ name: o.name, sessions: Math.round(o.sessions), keyEvents: Math.round(o.keyEvents), prior: p[o.name] ? Math.round(p[o.name].sessions) : 0 }));
+  const sum = o => Math.round(Object.values(o).reduce((t, x) => t + x.sessions, 0));
+  return { ready: true, from, to, total: Math.round(cur.total), ai: list(cur.ai, prev.ai, 8), aiSessions: sum(cur.ai), aiPrior: sum(prev.ai), sites: list(cur.ref, prev.ref, 15), siteSessions: sum(cur.ref), sitePrior: sum(prev.ref) };
+}
+const SE_PARTNER_MAX = 25;
+async function sePublicHost(hostname){
+  if (srPrivateHost(hostname)) return false;
+  try { const all = await require('dns').promises.lookup(hostname, { all: true }); return all.length > 0 && all.every(a => !srPrivateHost(a.address) && !/^(::1$|f[cd]|fe80|::ffff:)/i.test(a.address)); } catch (e){ return false; }
+}
+function seReadPartnerPage(html, pageUrl, siteHost, brand){
+  const links = []; const re = /<a\b([^>]*?)href\s*=\s*(?:"([^"]*)"|'([^']*)')([^>]*)>([\s\S]*?)<\/a>/gi; let m;
+  while ((m = re.exec(html)) && links.length < 5){
+    let u; try { u = new URL(m[2] != null ? m[2] : m[3], pageUrl); } catch (e){ continue; }
+    const h = u.hostname.replace(/^www\./, '').toLowerCase(); if (!siteHost || (h !== siteHost && !h.endsWith('.' + siteHost))) continue;
+    const rel = ((m[1] + m[4]).match(/rel\s*=\s*["']([^"']*)["']/i) || [])[1] || '';
+    links.push({ to: u.href.slice(0, 300), text: m[5].replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 120), follow: !/nofollow|sponsored|ugc/i.test(rel) });
+  }
+  const text = html.replace(/<(script|style)[\s\S]*?<\/\1>/gi, ' ').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').toLowerCase();
+  return { links, mentioned: !!brand && text.includes(brand.toLowerCase()) };
+}
+async function sePartnerRun(accountId, account, st){
+  const site = String(aicSiteHost(account) || '').toLowerCase(), brand = String(account.company || '').trim();
+  const rows = db.prepare('SELECT id, url FROM search_partner_pages WHERE accountid = ?').all(accountId); st.total = rows.length;
+  for (const r of rows){
+    let out;
+    try {
+      const host = new URL(r.url).hostname;
+      if (!(await sePublicHost(host))) out = { error: 'That address cannot be checked.' };
+      else { const f = await srFetch(r.url, 1500000); out = f.ok ? seReadPartnerPage(f.text, f.finalUrl || r.url, site, brand) : { error: f.error || ('The page answered with status ' + f.status + '.') }; }
+    } catch (e){ out = { error: 'The page could not be read.' }; }
+    db.prepare('UPDATE search_partner_pages SET checkedat = ?, resultjson = ? WHERE id = ? AND accountid = ?').run(new Date().toISOString(), JSON.stringify(out), r.id, accountId); st.done++;
+  }
+}
+function sePartners(accountId, account){
+  const rows = db.prepare('SELECT * FROM search_partner_pages WHERE accountid = ? ORDER BY addedat').all(accountId).map(r => { let x = null; try { x = r.resultjson ? JSON.parse(r.resultjson) : null; } catch (e){} return { id: r.id, url: r.url, checkedAt: r.checkedat || null, result: x }; });
+  return { rows, max: SE_PARTNER_MAX, site: aicSiteHost(account), linking: rows.filter(r => r.result && r.result.links && r.result.links.length).length, checked: rows.filter(r => r.result && !r.result.error).length, running: seJobState(accountId, 'partners') };
+}
+function sePartnerAdd(accountId, text){
+  const have = db.prepare('SELECT url FROM search_partner_pages WHERE accountid = ?').all(accountId).map(r => r.url);
+  let added = 0, bad = 0;
+  String(text || '').split(/[\s,]+/).filter(Boolean).forEach(raw => {
+    let u; try { u = new URL(/^https?:\/\//i.test(raw) ? raw : 'https://' + raw); } catch (e){ bad++; return; }
+    if (!/\./.test(u.hostname) || srPrivateHost(u.hostname) || u.href.length > 500){ bad++; return; }
+    if (have.includes(u.href) || have.length >= SE_PARTNER_MAX) return;
+    db.prepare('INSERT INTO search_partner_pages (id, accountid, url, addedat) VALUES (?,?,?,?)').run(generateId('SPP'), accountId, u.href, new Date().toISOString()); have.push(u.href); added++;
+  });
+  return { ok: true, added, bad, full: have.length >= SE_PARTNER_MAX };
+}
+const SE_SPEED_PAGES = 5;
+function seSpeedTargets(accountId, account){
+  const site = aicSiteHost(account); if (!site) return [];
+  const out = [new URL(/^https?:/i.test(account.websiteUrl) ? account.websiteUrl : 'https://' + account.websiteUrl).origin + '/'];
+  try { const a = db.prepare('SELECT auditJson FROM website_audits WHERE accountId = ? ORDER BY ranAt DESC LIMIT 1').get(accountId); const pages = a ? JSON.parse(aliasVal(a, 'auditJson')).pages || [] : [];
+    pages.filter(p => p && p.status >= 200 && p.status < 300).forEach(p => { const u = p.finalUrl || p.url; if (u && !out.includes(u) && out.length < SE_SPEED_PAGES) out.push(u); }); } catch (e){}
+  return out;
+}
+async function seSpeedRun(accountId, account, st){
+  const list = seSpeedTargets(accountId, account); st.total = list.length;
+  for (const url of list){
+    let ok = 0, out;
+    try {
+      const key = process.env.PAGESPEED_API_KEY ? '&key=' + encodeURIComponent(process.env.PAGESPEED_API_KEY) : '';
+      const r = await fetchWithTimeout('https://www.googleapis.com/pagespeedonline/v5/runPagespeed?strategy=mobile&category=performance&url=' + encodeURIComponent(url) + key, {}, 90000);
+      if (!r.ok) throw new Error(r.status === 429 ? 'Google limit reached. Add a PAGESPEED_API_KEY to the server settings.' : 'Google PageSpeed answered with status ' + r.status + '.');
+      const d = await r.json(); const l = d.lighthouseResult || {}; const sc = l.categories && l.categories.performance && l.categories.performance.score;
+      if (sc == null) throw new Error('Google returned no score for this page.');
+      const v = k => l.audits && l.audits[k] ? l.audits[k].numericValue : null;
+      ok = 1; out = { score: Math.round(sc * 100), lcp: v('largest-contentful-paint'), cls: v('cumulative-layout-shift'), tbt: v('total-blocking-time'), field: (d.loadingExperience && d.loadingExperience.overall_category) || null };
+    } catch (e){ out = { error: String(e && e.message || e).slice(0, 160) }; }
+    db.prepare('INSERT INTO search_speed_checks (accountid, url, ranat, ok, resultjson) VALUES (?,?,?,?,?) ON CONFLICT (accountid, url) DO UPDATE SET ranat = excluded.ranat, ok = excluded.ok, resultjson = excluded.resultjson').run(accountId, url, new Date().toISOString(), ok, JSON.stringify(out)); st.done++;
+  }
+}
+function seSpeed(accountId, account){
+  const rows = db.prepare('SELECT * FROM search_speed_checks WHERE accountid = ?').all(accountId).map(r => { let x = {}; try { x = JSON.parse(r.resultjson); } catch (e){} return Object.assign({ url: r.url, ranAt: r.ranat, ok: Number(r.ok) === 1 }, x); }).sort((a, b) => (a.score == null ? 999 : a.score) - (b.score == null ? 999 : b.score));
+  return { rows, targets: seSpeedTargets(accountId, account).length, ranAt: rows.length ? rows.map(r => r.ranAt).sort().slice(-1)[0] : null, running: seJobState(accountId, 'speed') };
 }
 // Search Everywhere card downloads (share icon): Excel, CSV and PDF built from the same payload the page shows.
 function gscCardExport(req, accountId, card){
@@ -58129,6 +58254,10 @@ Submit the rewritten copy with the submit_copy tool.`;
           else if (what === 'mentions'){ if (!process.env.PERPLEXITY_API_KEY) return sendJson(res, 400, { error: 'Add a PERPLEXITY_API_KEY to the server settings first.' }); r = seJobStart(accountId, 'mentions', 3, st => aiMentionsRun(accountId, account, st)); }
           else if (what === 'serp'){ if (!serpConfigured()) return sendJson(res, 400, { error: 'Add DATAFORSEO_LOGIN and DATAFORSEO_PASSWORD to the server settings first.' }); r = seJobStart(accountId, 'serp', 0, st => seSerpRun(accountId, st)); }
           else if (what === 'ilinkboard' || what === 'targetboard'){ return sendJson(res, 200, seLinksBoard(accountId, account, actor, what === 'ilinkboard' ? 'ilink' : 'target')); }
+          else if (what === 'speed'){ if (!aicSiteHost(account)) return sendJson(res, 400, { error: 'Add your website address to the company profile first.' }); r = seJobStart(accountId, 'speed', 0, st => seSpeedRun(accountId, account, st)); }
+          else if (what === 'partners'){ if (!aicSiteHost(account)) return sendJson(res, 400, { error: 'Add your website address to the company profile first.' }); r = seJobStart(accountId, 'partners', 0, st => sePartnerRun(accountId, account, st)); }
+          else if (what === 'partneradd'){ const b = (await readBody(req)) || {}; return sendJson(res, 200, sePartnerAdd(accountId, b.urls)); }
+          else if (what === 'partnerremove'){ const b = (await readBody(req)) || {}; db.prepare('DELETE FROM search_partner_pages WHERE id = ? AND accountid = ?').run(String(b.id || ''), accountId); return sendJson(res, 200, { ok: true }); }
           else if (what === 'redditboard'){ return sendJson(res, 200, seRedditBoard(accountId, account, actor)); }
           else if (what === 'briefs'){ r = seJobStart(accountId, 'briefs', 0, st => seBriefsRun(accountId, account, actor, st)); }
           else if (what === 'competitors'){ r = seJobStart(accountId, 'competitors', 0, st => seCompetitorScanRun(accountId, st)); }
