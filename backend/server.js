@@ -5494,13 +5494,19 @@ async function fetchWithTimeout(url, options, ms = 90000){
   if (_q) return withQueueSlot(_q, () => fetchWithTimeoutRaw(url, options, ms));
   return fetchWithTimeoutRaw(url, options, ms);
 }
-async function fetchWithTimeoutRaw(url, options, ms){
+const FETCH_RETRY_HOSTS = /^https:\/\/(api\.anthropic\.com|api\.openai\.com|api\.perplexity\.ai|api\.x\.ai|generativelanguage\.googleapis\.com|api\.dataforseo\.com)\//;
+const FETCH_RETRY_CODES = /^(UND_ERR_SOCKET|ECONNRESET|EAI_AGAIN|UND_ERR_CONNECT_TIMEOUT|ETIMEDOUT|EPIPE)$/;
+async function fetchWithTimeoutRaw(url, options, ms, _retried){
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), ms);
   try {
     return await fetch(url, { ...options, signal: controller.signal });
   } catch (e){
     if (e.name === 'AbortError') throw new Error(`Request to ${url} timed out after ${ms / 1000}s`);
+    // 2026-12-24: a dropped connection used to log only "fetch failed". The cause code is now kept, and a vendor call that failed before any reply is tried once more.
+    const code = e && e.cause && (e.cause.code || e.cause.name) ? String(e.cause.code || e.cause.name) : '';
+    if (!_retried && FETCH_RETRY_HOSTS.test(String(url)) && FETCH_RETRY_CODES.test(code)){ clearTimeout(timer); await new Promise(r => setTimeout(r, 500)); return fetchWithTimeoutRaw(url, options, ms, true); }
+    if (e && e.message === 'fetch failed' && code){ const e2 = new Error('fetch failed (' + code + (e.cause && e.cause.message ? ': ' + String(e.cause.message).slice(0, 100) : '') + ')'); e2.cause = e.cause; throw e2; }
     throw e;
   } finally {
     clearTimeout(timer);
@@ -21360,7 +21366,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-sepack-3';
+const BUILD_STAMP = '2026-12-31-sepack-5';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -36274,7 +36280,13 @@ async function serpAsk(keyword){
   const res = task.result && task.result[0]; const items = ((res && res.items) || []).filter(i => i && i.type === 'organic' && i.url).map(i => ({ pos: i.rank_group || i.rank_absolute || null, url: i.url, domain: i.domain || null, title: i.title ? String(i.title).slice(0, 140) : null }));
   return { items, cost: typeof task.cost === 'number' ? task.cost : null };
 }
+function serpQuestionKeywords(accountId){
+  try { const seen = new Set(); const out = []; db.prepare("SELECT question FROM ai_citation_checks WHERE accountId = ? AND queryKey NOT LIKE 'cmp-%' ORDER BY ranAt DESC").all(accountId).forEach(r => { const q = String(aliasVal(r, 'question') || '').trim().replace(/\?+$/, ''); const k = q.toLowerCase(); if (q.length >= 8 && !seen.has(k)){ seen.add(k); out.push(q); } }); return out.slice(0, 60); } catch (e){ return []; }
+}
 function serpKeywords(accountId){
+  const gsc = serpGscKeywords(accountId); return gsc.length ? gsc : serpQuestionKeywords(accountId);
+}
+function serpGscKeywords(accountId){
   try { return db.prepare("SELECT dimKey, SUM(impressions) AS imp FROM gsc_rows WHERE accountId = ? AND kind = 'queries' AND isBrand = 0 GROUP BY dimKey ORDER BY imp DESC LIMIT 60").all(accountId).map(r => String(aliasVal(r, 'dimKey') || '').trim()).filter(k => k.length >= 4); } catch (e){ return []; }
 }
 async function seSerpRun(accountId, st){
@@ -36303,7 +36315,7 @@ function seSerpSummary(accountId, aiThreadKeys){
   });
   const list = Object.values(threads).map(t => ({ key: t.key, url: t.url, sub: t.sub, title: t.title, keywordCount: t.keywords.length, keywords: t.keywords.slice(0, 3), best: t.best === 99 ? null : t.best, aiCited: t.aiCited })).sort((a, b) => (b.aiCited - a.aiCited) || b.keywordCount - a.keywordCount || (a.best || 99) - (b.best || 99));
   const err = rows.filter(r => Number(aliasVal(r, 'ok')) !== 1).map(r => aliasVal(r, 'errorText'))[0] || null;
-  return { configured: serpConfigured(), checked: okRows.length, withReddit, threads: list.slice(0, 12), both: list.filter(t => t.aiCited).length, rankOnly: list.filter(t => !t.aiCited).length, ranAt: rows.length ? rows.map(r => aliasVal(r, 'ranAt')).sort().slice(-1)[0] : null, error: err, spend: Math.round(spend * 10000) / 10000, candidates: serpKeywords(accountId).length, max: SERP_MAX_PER_RUN, running: seJobState(accountId, 'serp') };
+  return { configured: serpConfigured(), checked: okRows.length, withReddit, threads: list.slice(0, 12), both: list.filter(t => t.aiCited).length, rankOnly: list.filter(t => !t.aiCited).length, ranAt: rows.length ? rows.map(r => aliasVal(r, 'ranAt')).sort().slice(-1)[0] : null, error: err, spend: Math.round(spend * 10000) / 10000, candidates: serpKeywords(accountId).length, source: serpGscKeywords(accountId).length ? 'search' : 'questions', max: SERP_MAX_PER_RUN, running: seJobState(accountId, 'serp') };
 }
 function seInsights(accountId, account){
   const out = {};
