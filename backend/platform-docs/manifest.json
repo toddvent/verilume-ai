@@ -153,12 +153,12 @@
   {
     "id": "verilume-search-everywhere-training",
     "type": "file",
-    "file": "Verilume-Search-Everywhere-Training.pdf",
-    "title": "Search Everywhere training",
+    "file": "Verilume-Search-Everywhere-Guide.pdf",
+    "title": "Search Everywhere overview and training guide",
     "category": "Training",
-    "summary": "Organic visibility across Google, AI answers and communities. 22 pages.",
+    "summary": "What is built, reporting definitions against Search Console and Semrush, data and refresh timing, how recommendations reach the project board, and competitor monitoring in AI answers. 11 pages, edition 2.0.",
     "audience": "Staff and clients",
-    "updated": "2026-11-25"
+    "updated": "2026-12-23"
   },
   {
     "id": "verilume-utm-qr-tracking-training",
