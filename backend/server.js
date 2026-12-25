@@ -21373,7 +21373,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-sepack-21';
+const BUILD_STAMP = '2026-12-31-sepack-22';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -34592,6 +34592,7 @@ function srchPageSet(account, body){
   if (given && given.length){ set.clear(); given.slice(0, SRCH_PAGE_CAP).forEach(u => { try { const x = new URL(String(u).trim(), origin); x.hash = ''; x.search = ''; set.add(x.toString()); } catch (e){} }); }
   else {
     db.prepare(`SELECT path FROM brand_copy_website_examples WHERE accountId = ? AND scope = 'page' AND mode = 'include' AND status = 'active' ORDER BY createdAt LIMIT ?`).all(account.accountId, SRCH_PAGE_CAP).forEach(r => { try { set.add(new URL(r.path, origin).toString()); } catch (e){} });
+    try { const host = new URL(origin).hostname; db.prepare("SELECT dimKey FROM gsc_rows WHERE accountId = ? AND kind = 'pages' ORDER BY impressions DESC LIMIT 25").all(account.accountId).forEach(r => { const u = String(aliasVal(r, 'dimKey') || ''); if (set.size < SRCH_PAGE_CAP && srchHostOk(u, host)){ const x = new URL(u); x.hash = ''; x.search = ''; set.add(x.toString()); } }); } catch (e){}
   }
   return { origin, urls: [...set].slice(0, SRCH_PAGE_CAP) };
 }
@@ -35587,7 +35588,7 @@ function gscBrandCheckData(accountId, account, expanded){
       multi.forEach(t => { const w = t.split(' '); for (let i = 0; i + w.length <= tk.length; i++){ const win = tk.slice(i, i + w.length); if (win.join(' ') !== t && w.every((x, j) => gscTokenEq(win[j], x))){ items.push(mk('name', p.key + '|' + win.join(' '), p.url, `Uses "${win.join(' ')}", close to your confirmed name "${t}".`)); break; } } });
       let path = '/'; try { path = new URL(p.url).pathname; } catch (e){}
       if (path === '/' && terms.length && !terms.some(t => gscNorm(p.page.title).includes(t))) items.push(mk('name', p.key + '|home', p.url, 'The home page title does not include a confirmed brand name.')); });
-    finish('name', 'Name is used the same way', items, noAudit || !terms.length, 'Titles and descriptions use your confirmed brand names.', !terms.length ? 'Confirm your brand names first.' : 'Run the site check first.'); }
+    finish('name', 'Name is used the same way', items, noAudit || !terms.length, 'Titles and descriptions use your confirmed brand names.', !terms.length ? 'Confirm your brand names first.' : 'Waiting for the site check.'); }
   // 2. pages say what they are
   { const items = []; const byTitle = {};
     checked.forEach(p => { const t = gscNorm(p.page.title); if (t){ (byTitle[t] = byTitle[t] || []).push(p); } });
@@ -35595,14 +35596,14 @@ function gscBrandCheckData(accountId, account, expanded){
       if (!t) items.push(mk('identity', p.key + '|notitle', p.url, 'The page has no title.'));
       else { if (t.length < 12) items.push(mk('identity', p.key + '|short', p.url, `The title "${t}" is only ${t.length} characters.`)); const same = byTitle[gscNorm(t)] || []; if (same.length > 1) items.push(mk('identity', p.key + '|dup', p.url, `The title "${t}" is shared with ${same.length - 1} other checked page${same.length === 2 ? '' : 's'}.`)); }
       if (!String(p.page.metaDescription || '').trim()) items.push(mk('identity', p.key + '|nometa', p.url, 'The page has no description.')); });
-    finish('identity', 'Pages say what they are', items, noAudit, 'Each checked page has its own title and a description.', 'Run the site check first.'); }
+    finish('identity', 'Pages say what they are', items, noAudit, 'Each checked page has its own title and a description.', 'Waiting for the site check.'); }
   // 3. pages match voice and facts
   { const items = [];
     checked.forEach(p => { const raw = [p.page.title, p.page.metaDescription].filter(Boolean).join(' '); const text = gscNorm(raw);
       avoid.forEach(a => { if ((' ' + text + ' ').includes(' ' + a + ' ')) items.push(mk('voice', p.key + '|avoid|' + a, p.url, `Uses "${a}", which is on your avoided list.`)); });
       const m = raw.match(GSC_ANSWER_BANNED); if (m) items.push(mk('voice', p.key + '|claim|' + m[0].toLowerCase(), p.url, `Uses "${m[0]}", a promise, price or superlative that no approved fact supports.`));
       if (facts.length) srchNumbersIn(raw).filter(n => !/^(19|20)\d\d$/.test(n) && !factNums.has(n)).forEach(n => items.push(mk('voice', p.key + '|num|' + n, p.url, `Shows the number ${n}, which is not in your approved facts.`))); });
-    finish('voice', 'Pages match the voice and facts', items, noAudit, 'No avoided terms or unsupported claims in titles and descriptions.', 'Run the site check first.'); }
+    finish('voice', 'Pages match the voice and facts', items, noAudit, 'No avoided terms or unsupported claims in titles and descriptions.', 'Waiting for the site check.'); }
   // 4. what people add to the brand name
   const addons = []; { const items = [];
     const bq = db.prepare("SELECT dimKey, impressions FROM gsc_rows WHERE accountId = ? AND kind = 'queries' AND isBrand = 1").all(accountId);
@@ -35617,7 +35618,7 @@ function gscBrandCheckData(accountId, account, expanded){
       const kind = comp ? 'competitor' : (rep ? 'reputation' : null); const named = kind === 'competitor' ? true : (rep ? allText.split(' ').some(t => gscStem(t) === gscStem(rep)) : null);
       if (addons.length < 10) addons.push({ text: rem, impressions: n, kind, answered: named });
       if (kind === 'reputation' && !named) items.push(mk('addons', rem, null, `"${rem}" has ${gscFmt(n)} impressions. No checked page names "${rep}" in its title, description or headings.`)); });
-    finish('addons', 'What people add to your name', items, !terms.length || !bq.length || !audit, 'No reputation words are going unanswered.', !terms.length ? 'Confirm your brand names first.' : (!bq.length ? 'Needs Search Console brand searches.' : 'Run the site check first.')); }
+    finish('addons', 'What people add to your name', items, !terms.length || !bq.length || !audit, 'No reputation words are going unanswered.', !terms.length ? 'Confirm your brand names first.' : (!bq.length ? 'Needs Search Console brand searches.' : 'Waiting for the site check.')); }
   // 5. approved FAQs match current facts (change report)
   const faqChanges = [];
   { const items = []; const apr = db.prepare("SELECT id, queryKey, question, answer, factIds, approvedAt FROM search_questions WHERE accountId = ? AND status = 'approved'").all(accountId);
@@ -36124,7 +36125,8 @@ function seAutoRun(accountId, actor, force){
     else { const r = aicStartRun(accountId, account, actor || 'weekly', null, qs, force ? 1 / 24 : 6); if (r.started) out.checks = r.queued; else if (r.error) notes.push(r.error); }
   }
   try { if (process.env.ANTHROPIC_API_KEY && aicSiteHost(account) && (actor === 'activation' || seNamesDue(accountId))){ const r = seNamesStart(accountId, account); if (r.started) out.names = true; } } catch (e){ console.warn('[se-names]', e && e.message); }
-  out.started = out.scan || out.checks > 0 || !!out.names;
+  try { if (seSiteStart(accountId, account, force ? 3600000 : 6 * 86400000, actor || 'weekly').started) out.site = true; } catch (e){ console.warn('[se-site]', e && e.message); }
+  out.started = out.scan || out.checks > 0 || !!out.names || !!out.site;
   out.note = out.checks ? '' : notes.join(' ') || (out.started ? '' : 'Both checks are already current.'); // say why no answer check was queued, even when something else started
   return out;
 }
@@ -36144,6 +36146,27 @@ function seAutoTick(){
     }
   } catch (e){ console.warn('[se-weekly]', e && e.message); }
   finally { seAutoBusy = false; }
+}
+// One saved site check serves Brand checks, priorities and internal links. It runs in the background.
+const seSiteRuns = {}; const seSiteTried = {};
+function seSiteStart(accountId, account, maxAgeMs, actor){
+  if (seSiteRuns[accountId]) return { started: false, running: true };
+  if (!aicSiteHost(account)) return { started: false, note: 'Add your website address in Company Profile.' };
+  const last = db.prepare('SELECT ranAt FROM website_audits WHERE accountId = ? ORDER BY ranAt DESC LIMIT 1').get(accountId);
+  if (last && Date.now() - new Date(aliasVal(last, 'ranAt')).getTime() < maxAgeMs) return { started: false, current: true };
+  if (seSiteTried[accountId] && Date.now() - seSiteTried[accountId] < 5 * 60 * 1000) return { started: false, note: 'A site check ran a moment ago. Give it a few minutes.' };
+  seSiteTried[accountId] = Date.now(); seSiteRuns[accountId] = true;
+  (async () => {
+    try {
+      const r = await srchRunWebsiteAudit(account, {});
+      if (r.error) throw new Error(r.error);
+      if (!r.audit.pagesChecked) throw new Error('No pages could be read.');
+      db.prepare('INSERT INTO website_audits (id, accountId, ranAt, pageCount, auditJson, createdBy) VALUES (?,?,?,?,?,?)').run(generateId('WAU'), accountId, r.audit.ranAt, r.audit.pagesChecked, JSON.stringify(r.audit), actor || 'system');
+      sotInvalidate(accountId);
+    } catch (e){ console.warn('[se-site] ' + accountId + ':', e && e.message); }
+    finally { delete seSiteRuns[accountId]; }
+  })();
+  return { started: true, running: true };
 }
 function seBusy(accountId){ return !!aicRunning[accountId] || Object.keys(seJobs).some(k => k.startsWith(accountId + ':')); }
 function aicWeekStart(iso){ const d = new Date(iso); if (isNaN(d)) return null; const day = (d.getUTCDay() + 6) % 7; d.setUTCDate(d.getUTCDate() - day); return d.toISOString().slice(0, 10); }
@@ -58523,9 +58546,13 @@ Submit the rewritten copy with the submit_copy tool.`;
         }
       }
       if (sub === 'brand-checks'){
-        if (req.method === 'GET' && parts.length === 5) return sendJson(res, 200, gscBrandCheckData(accountId, account, new URL(req.url, 'http://x').searchParams.get('expand') === '1'));
+        if (req.method === 'GET' && parts.length === 5){
+          if (!db.prepare('SELECT 1 FROM website_audits WHERE accountId = ? LIMIT 1').get(accountId)) seSiteStart(accountId, account, 0, 'auto'); // first visit: run it rather than ask for it
+          return sendJson(res, 200, Object.assign(gscBrandCheckData(accountId, account, new URL(req.url, 'http://x').searchParams.get('expand') === '1'), { siteRunning: !!seSiteRuns[accountId] }));
+        }
         if (req.method === 'POST' && parts.length === 6){
           const body = await readBody(req); const act = parts[5];
+          if (act === 'sitecheck'){ const r = seSiteStart(accountId, account, 5 * 60 * 1000, 'user'); return sendJson(res, 200, r.running ? r : { error: r.note || 'The site check ran a moment ago. Give it a few minutes.' }); }
           if (act === 'fix'){
             const id = String(body.itemId || ''); if (!id) return sendJson(res, 400, { error: 'itemId required' });
             const ex = db.prepare('SELECT id FROM search_brand_checks WHERE accountId = ? AND itemKey = ?').get(accountId, id);
