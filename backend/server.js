@@ -21373,7 +21373,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-sepack-20';
+const BUILD_STAMP = '2026-12-31-sepack-21';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -36746,7 +36746,8 @@ function seCampaign(accountId){
     .map(r => ({ id: r.id, term: r.term, norm: String(aliasVal(r, 'normTerm')), status: r.status, source: String(aliasVal(r, 'termSource') || ''), tier: r.tier || null, s: blank() }));
   const account = db.prepare('SELECT * FROM accounts WHERE accountId = ?').get(accountId) || {};
   const company = gscNorm(seCleanCompany(account.company)), lead = company.split(' ')[0] || '';
-  brandRows.forEach(b => { b.ext = b.tier ? b.tier === 'ext' : /^Used in your searches/.test(b.source) || (!/^(Company name|Website name|Your product names)$/.test(b.source) && !!lead && b.norm !== company && b.norm.startsWith(lead + ' ')); });
+  const allThemes = db.prepare('SELECT term, variantsjson FROM search_themes WHERE accountid = ?').all(accountId);
+  brandRows.forEach(b => { b.ext = seBrandExt(b, account, allThemes); });
   const tiers = { core: blank(), ext: blank() }; const rest = [];
   const ordered = brandRows.slice().sort((a, b) => b.norm.length - a.norm.length); // the most specific name takes the search
   queries.forEach(q => { const hit = ordered.find(b => q.n.includes(' ' + b.norm + ' ')); if (hit){ add(hit.s, q); add(tiers[hit.ext ? 'ext' : 'core'], q); } else if (!gscIsBrandQuery(q.k, brandRows.map(b => b.norm))) rest.push(q); else add(tiers.core, q); });
@@ -36825,6 +36826,7 @@ function seOptimize(accountId){
   if (!list.length) return { ready: false, note: 'The Google Ads search data has no named keywords in it.' };
   const brandRows = db.prepare("SELECT normTerm, termSource, tier FROM search_brand_terms WHERE accountId = ? AND status IN ('confirmed', 'suggested')").all(accountId).map(r => ({ norm: String(aliasVal(r, 'normTerm')), source: String(aliasVal(r, 'termSource') || ''), tier: r.tier || null }));
   const brandNorms = brandRows.map(b => b.norm);
+  const account = db.prepare('SELECT * FROM accounts WHERE accountId = ?').get(accountId) || {};
   const themeRows = db.prepare('SELECT term, status, adset, variantsjson FROM search_themes WHERE accountid = ?').all(accountId);
   const jv = r => { try { return JSON.parse(r.variantsjson) || [r.term]; } catch (e){ return [r.term]; } };
   const themes = themeRows.filter(r => r.status === 'suggested' || r.status === 'approved').map(r => ({ term: r.term, adset: r.adset || 'Other themes', sets: jv(r).map(seWords).filter(v => v.length), bought: false }));
@@ -36835,7 +36837,7 @@ function seOptimize(accountId){
     o.negative = negatives.some(x => q.includes(x));
     if (brandNorms.length && gscIsBrandQuery(o.keyword, brandNorms)){
       const hit = brandRows.filter(b => q.includes(' ' + b.norm + ' ')).sort((a, b) => b.norm.length - a.norm.length)[0];
-      o.set = hit && (hit.tier ? hit.tier === 'ext' : /^Used in your searches/.test(hit.source)) ? 'Brand Extended' : 'Brand Core'; o.brand = true; return;
+      o.set = hit && seBrandExt(hit, account, themeRows) ? 'Brand Extended' : 'Brand Core'; o.brand = true; return;
     }
     if (comps.some(t => q.includes(' ' + t + ' '))){ o.set = 'Competitors'; return; }
     let best = null, size = 0; themes.forEach(t => t.sets.forEach(v => { if (v.every(x => words.has(x))){ t.bought = true; if (v.length > size){ best = t; size = v.length; } } }));
@@ -36874,6 +36876,16 @@ function seOptimize(accountId){
   } catch (e){}
   const tot = sum(list);
   return { ready: true, basis, events: basis === 'defined' ? def.events : [], source: w.source, from, to, sessions: Math.round(tot.sessions), leads: Math.round(tot.leads), rate: rate(tot), counts, adsets, add, cost };
+}
+// Brand Extended = the company's short name plus a content theme ("acme cruises"). A tier the team chose always wins.
+function seBrandExt(b, account, themeRows){
+  if (b.tier) return b.tier === 'ext';
+  if (/^Used in your searches/.test(b.source)) return true;
+  const company = gscNorm(seCleanCompany(account.company)), lead = company.split(' ')[0] || '';
+  if (!lead || b.norm === company || !b.norm.startsWith(lead + ' ')) return false;
+  if (!/^(Company name|Website name|Your product names)$/.test(b.source)) return true;
+  const cat = new Set(seWords([account.industry || ''].concat(themeRows.map(t => t.term + ' ' + (t.variantsjson || ''))).join(' ')).concat('cruise', 'tour', 'trip', 'travel', 'vacation', 'service', 'product', 'store', 'shop'));
+  return seWords(b.norm).slice(1).every(w => cat.has(w));
 }
 function seNamesDue(accountId){
   const m = wjRow('sched-names|' + accountId); if (!m) return true;
