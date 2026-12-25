@@ -21371,7 +21371,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-sepack-10';
+const BUILD_STAMP = '2026-12-31-sepack-11';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -36009,7 +36009,7 @@ function seRecommend(accountId, account, d){
   if (d.opp && !d.opp.competitors.length) out.push({ text: 'Add monitored competitors. The competitor questions and the weekly competitor watch need at least one.', go: 'competitive' });
   if (d.lost && d.lost.today && d.lost.today.ctrEffectClicks > 0) out.push({ text: `Click rate is lower than last year on a similar number of impressions, about ${Math.round(d.lost.today.ctrEffectClicks).toLocaleString('en-US')} clicks over 90 days. Answer-first pages and cited FAQs are the usual response.`, go: 'searchOptimization' });
   try { const sr = getSiteReadiness(accountId); if (!sr) out.push({ text: 'Run the site check so AI readability gaps appear in the technical list.', go: 'searchOptimization' }); else if (Date.now() - new Date(sr.ranAt).getTime() > 14 * 864e5) out.push({ text: 'The site check is more than 14 days old. Run it again after any site change.', go: 'searchOptimization' }); } catch (e){}
-  try { const h = db.prepare('SELECT COUNT(*) AS n FROM gsc_history_state WHERE accountid = ?').get(accountId); if (!h || !h.n) out.push({ text: 'Load the 16 month Search Console history so year over year views are complete.', go: 'searchOptimization' }); } catch (e){}
+  try { const h = db.prepare('SELECT COUNT(*) AS n FROM gsc_history_state WHERE accountId = ?').get(accountId); if (!h || !h.n) out.push({ text: 'Load the 16 month Search Console history so year over year views are complete.', go: 'searchOptimization' }); } catch (e){}
   return out.slice(0, 4);
 }
 function seDashboard(req, accountId, account){
