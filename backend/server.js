@@ -21373,7 +21373,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-sepack-23';
+const BUILD_STAMP = '2026-12-31-sepack-24';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -36901,7 +36901,7 @@ function seOptimize(accountId){
       const top = Object.values(g).sort((a, b) => b.spend - a.spend)[0]; return top && top.spend ? { channel: ch, spend: Math.round(top.spend), leads: Math.round(top.leads), cpl: top.leads ? Math.round(top.spend / top.leads) : null } : null; }).filter(Boolean);
   } catch (e){}
   const tot = sum(list);
-  return { ready: true, basis, events: basis === 'defined' ? def.events : [], source: w.source, from, to, sessions: Math.round(tot.sessions), leads: Math.round(tot.leads), rate: rate(tot), counts, adsets, add, cost };
+  return { ready: true, basis, events: basis === 'defined' ? def.events : [], source: w.source, from, to, sessions: Math.round(tot.sessions), leads: Math.round(tot.leads), rate: rate(tot), counts, adsets, add, cost, bench: { brand: rate(bench.brand), non: rate(bench.non) }, negatives: themeRows.filter(r => r.status === 'negative').map(r => r.term) };
 }
 // Brand Extended = the company's short name plus a content theme ("acme cruises"). A tier the team chose always wins.
 function seBrandExt(b, account, themeRows){
