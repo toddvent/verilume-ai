@@ -21373,7 +21373,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-sepack-22';
+const BUILD_STAMP = '2026-12-31-sepack-23';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -35558,6 +35558,8 @@ function startAicWeekly(){
 function gscQTitleServer(q){ const t = String(q || '').trim(); return t.charAt(0).toUpperCase() + t.slice(1) + (t.endsWith('?') ? '' : '?'); }
 
 // ---- brand profile checks ----
+// Starter ideas for watch words. Single words only: the check matches word by word. Any industry.
+const GSC_WORD_IDEAS = ['price', 'cost', 'fees', 'deals', 'discount', 'financing', 'worth', 'safety', 'insurance', 'warranty', 'returns', 'booking', 'contact', 'hours', 'careers'];
 const GSC_REPUTATION_WORDS = ['reviews', 'review', 'complaints', 'complaint', 'cancel', 'cancellation', 'refund', 'problems', 'problem', 'scam', 'login', 'lawsuit', 'legit'];
 function gscUrlKey(u){ try { const x = new URL(u); return x.hostname.replace(/^www\./, '') + x.pathname.replace(/\/+$/, '').toLowerCase(); } catch (e){ return String(u || '').toLowerCase().replace(/^https?:\/\/(www\.)?/, '').replace(/[?#].*$/, '').replace(/\/+$/, ''); } }
 function gscBrandCheckData(accountId, account, expanded){
@@ -35605,13 +35607,14 @@ function gscBrandCheckData(accountId, account, expanded){
       if (facts.length) srchNumbersIn(raw).filter(n => !/^(19|20)\d\d$/.test(n) && !factNums.has(n)).forEach(n => items.push(mk('voice', p.key + '|num|' + n, p.url, `Shows the number ${n}, which is not in your approved facts.`))); });
     finish('voice', 'Pages match the voice and facts', items, noAudit, 'No avoided terms or unsupported claims in titles and descriptions.', 'Waiting for the site check.'); }
   // 4. what people add to the brand name
-  const addons = []; { const items = [];
+  const addons = []; let ideas = []; { const items = [];
     const bq = db.prepare("SELECT dimKey, impressions FROM gsc_rows WHERE accountId = ? AND kind = 'queries' AND isBrand = 1").all(accountId);
     const words = db.prepare('SELECT word FROM search_brand_words WHERE accountId = ? ORDER BY createdAt').all(accountId).map(r => r.word);
     let comps = []; try { const c = account && account.competitorsJson ? JSON.parse(account.competitorsJson) : []; comps = (Array.isArray(c) ? c : []).map(x => gscNorm(x && x.name)).filter(Boolean); } catch (e){}
     const watch = new Set(GSC_REPUTATION_WORDS.map(gscStem).concat(words.map(w => gscStem(gscNorm(w)))));
     const sorted = terms.slice().sort((a, b) => b.length - a.length); const agg = {};
     bq.forEach(r => { const q = gscNorm(r.dimKey); const t = sorted.find(x => (' ' + q + ' ').includes(' ' + x + ' ')); if (!t) return; const rem = (' ' + q + ' ').replace(' ' + t + ' ', ' ').replace(/\s+/g, ' ').trim(); if (!rem) return; agg[rem] = (agg[rem] || 0) + (r.impressions || 0); });
+    ideas = GSC_WORD_IDEAS.filter(w => !watch.has(gscStem(w))).map(w => ({ word: w, impressions: Object.entries(agg).reduce((t, [rem, n]) => t + (rem.split(' ').some(x => gscStem(x) === gscStem(w)) ? n : 0), 0) })).sort((a, b) => b.impressions - a.impressions);
     const allText = gscNorm(aPages.map(p => [p.title, p.metaDescription].concat(Array.isArray(p.questionHeadings) ? p.questionHeadings : []).filter(Boolean).join(' ')).join(' '));
     Object.entries(agg).filter(([, n]) => n >= GSC_SETTINGS.addonMinImp).sort((a, b) => b[1] - a[1]).forEach(([rem, n]) => {
       const toks = rem.split(' '); const comp = comps.find(c => (' ' + rem + ' ').includes(' ' + c + ' ')); const rep = toks.find(t => watch.has(gscStem(t)));
@@ -35628,7 +35631,7 @@ function gscBrandCheckData(accountId, account, expanded){
         it.faq = { id: q.id, queryKey: q.queryKey, question: q.question, answer: q.answer, changeType: c.changeType, changedAt: c.changedAt, changedBy: c.changedBy, oldText: c.oldText, newText: c.newText }; items.push(it); }); });
     finish('faq', 'Approved FAQs match current facts', items, !apr.length, 'No fact behind an approved FAQ has changed.', 'Needs an approved FAQ first.'); }
   checks.forEach(c => { if (c.status === 'attention'){ const o = c.items.filter(i => !i.fixed); c.summary = c.key === 'faq' ? `${o.length} change${o.length === 1 ? '' : 's'} to facts used by approved FAQs. Review each FAQ.` : `${o.length} item${o.length === 1 ? '' : 's'} on ${new Set(o.map(i => i.page || i.id)).size} ${c.key === 'addons' ? 'search add-on' : 'page'}${new Set(o.map(i => i.page || i.id)).size === 1 ? '' : 's'}. ${o[0].detail}`; } });
-  return { checks, addons, words: db.prepare('SELECT id, word FROM search_brand_words WHERE accountId = ? ORDER BY createdAt').all(accountId), scope: { shown: pages.length, checked: checked.length, notChecked: pages.length - checked.length, expanded: !!expanded, top: GSC_SETTINGS.brandTopPages, totalChecked: aPages.length }, auditAt: ranAt, gscThrough: (db.prepare("SELECT MAX(day) AS d FROM gsc_daily WHERE accountId = ?").get(accountId) || {}).d || null };
+  return { checks, addons, ideas, words: db.prepare('SELECT id, word FROM search_brand_words WHERE accountId = ? ORDER BY createdAt').all(accountId), scope: { shown: pages.length, checked: checked.length, notChecked: pages.length - checked.length, expanded: !!expanded, top: GSC_SETTINGS.brandTopPages, totalChecked: aPages.length }, auditAt: ranAt, gscThrough: (db.prepare("SELECT MAX(day) AS d FROM gsc_daily WHERE accountId = ?").get(accountId) || {}).d || null };
 }
 const GSC_ANSWER_SCHEMA = { type: 'object', properties: { answer: { type: 'string' }, factIds: { type: 'array', items: { type: 'string' } } }, required: ['answer', 'factIds'] };
 const GSC_ANSWER_BANNED = /\b(guarantee[sd]?|best|cheapest|lowest|cheap|number one|world-class|unbeatable|always|never)\b|#1|\$|€|£/i;
