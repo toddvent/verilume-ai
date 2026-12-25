@@ -21371,7 +21371,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-sepack-9';
+const BUILD_STAMP = '2026-12-31-sepack-10';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -35460,7 +35460,7 @@ function aicStartRun(accountId, account, actor, onlyKey, qsOverride, recheckDays
       }
     };
     try { await Promise.all([worker(), worker()]); } catch (e){ console.warn('aic run failed', e && e.message); }
-    delete aicRunning[accountId];
+    delete aicRunning[accountId]; try { sotInvalidate(accountId); } catch (e){}
   })();
   return { started: true, queued: jobs.length };
 }
@@ -36003,9 +36003,9 @@ function seRecommend(accountId, account, d){
     if (ac && ac.wrong > 0) out.push({ text: `${ac.wrong} AI answer${ac.wrong === 1 ? '' : 's'} state something that conflicts with your approved facts. Fix the source page, then recheck.`, go: 'searchOptimization' });
     else if (ac && ac.facts > 0 && ac.pending > 0) out.push({ text: `${ac.pending} saved AI answer${ac.pending === 1 ? ' has' : 's have'} not been checked against your approved facts yet.`, go: 'searchOptimization' });
     const cs = d.ins && d.ins.competitors;
-    if (cs && cs.monitored && !cs.rows.length) out.push({ text: 'Scan your monitored competitors for AI readability to see where they are ahead of you.', go: 'searchOptimization' });
+    if (cs && cs.monitored && !cs.rows.length) out.push({ text: 'Competitor AI readability has not run yet. It runs on its own each week.', run: 'refresh', go: 'searchOptimization' });
   } catch (e){}
-  if (d.ai && d.ai.totals && !d.ai.totals.questions) out.push({ text: 'Run the first AI answer check. Without it the GEO card falls back to Google AI impressions.', go: 'searchOptimization' });
+  if (d.ai && d.ai.totals && !d.ai.totals.questions) out.push({ text: 'The first AI answer check has not run yet. It runs on its own each week.', run: 'refresh', go: 'searchOptimization' });
   if (d.opp && !d.opp.competitors.length) out.push({ text: 'Add monitored competitors. The competitor questions and the weekly competitor watch need at least one.', go: 'competitive' });
   if (d.lost && d.lost.today && d.lost.today.ctrEffectClicks > 0) out.push({ text: `Click rate is lower than last year on a similar number of impressions, about ${Math.round(d.lost.today.ctrEffectClicks).toLocaleString('en-US')} clicks over 90 days. Answer-first pages and cited FAQs are the usual response.`, go: 'searchOptimization' });
   try { const sr = getSiteReadiness(accountId); if (!sr) out.push({ text: 'Run the site check so AI readability gaps appear in the technical list.', go: 'searchOptimization' }); else if (Date.now() - new Date(sr.ranAt).getTime() > 14 * 864e5) out.push({ text: 'The site check is more than 14 days old. Run it again after any site change.', go: 'searchOptimization' }); } catch (e){}
@@ -36092,9 +36092,48 @@ function seJobState(accountId, kind){ const j = seJobs[accountId + ':' + kind]; 
 function seJobStart(accountId, kind, total, fn){
   const k = accountId + ':' + kind; if (seJobs[k]) return { running: true };
   const st = { done: 0, total }; seJobs[k] = st;
-  (async () => { try { await fn(st); } catch (e){ console.warn('[se-job] ' + kind + ' failed:', e && e.message); } delete seJobs[k]; })();
+  (async () => { try { await fn(st); } catch (e){ console.warn('[se-job] ' + kind + ' failed:', e && e.message); } delete seJobs[k]; try { sotInvalidate(accountId); } catch (e){} })();
   return { started: true, total };
 }
+// ---- 2026-12-25: AI answer check and competitor AI-readability scan run on their own: weekly for paid accounts, at paid activation, and on demand. ----
+// Freshness decides what runs (answers older than 6 days, scans older than 6 days), so repeat calls cost nothing. On demand refreshes anything older than 1 hour.
+function seAutoRun(accountId, actor, force){
+  const account = db.prepare('SELECT * FROM accounts WHERE accountId = ?').get(accountId); if (!account) return { started: false, note: 'Account not found.' };
+  const out = { started: false, scan: false, checks: 0, note: '' }; const notes = [];
+  const comps = aicCompetitorList(accountId).filter(c => c.host).slice(0, 8);
+  if (!comps.length) notes.push('Add competitors with websites to scan them.');
+  else {
+    const cutoff = new Date(Date.now() - (force ? 3600000 : 6 * 86400000)).toISOString();
+    const have = {}; db.prepare('SELECT competitorName, ranAt FROM competitor_readiness WHERE accountId = ?').all(accountId).forEach(r => { have[aliasVal(r, 'competitorName')] = aliasVal(r, 'ranAt'); });
+    if (comps.some(c => !have[c.name] || have[c.name] < cutoff)){ const r = seJobStart(accountId, 'competitors', 0, st => seCompetitorScanRun(accountId, st)); out.scan = !!r.started; }
+  }
+  if (!aicProviders().length) notes.push('No AI assistant is set up on the server.');
+  else {
+    const seen = new Set(), qs = [];
+    gscQuestionList(accountId).filter(q => q.status !== 'skipped').slice(0, AIC_MAX_QUESTIONS).concat(aicCompetitorQuestions(accountId, account)).forEach(q => { if (!seen.has(q.queryKey)){ seen.add(q.queryKey); qs.push(q); } });
+    if (!qs.length) notes.push('There are no questions to check yet. Upload Search Console queries or add competitors.');
+    else { const r = aicStartRun(accountId, account, actor || 'weekly', null, qs, force ? 1 / 24 : 6); if (r.started) out.checks = r.queued; else if (r.error) notes.push(r.error); }
+  }
+  out.started = out.scan || out.checks > 0;
+  out.note = out.started ? '' : notes.join(' ') || 'Both checks are already current.';
+  return out;
+}
+let seAutoBusy = false;
+function seAutoTick(){
+  if (seAutoBusy || String(process.env.AIC_WEEKLY || '') === '0') return; seAutoBusy = true;
+  try {
+    let ran = 0;
+    const ids = db.prepare("SELECT accountId FROM accounts WHERE paidTier IS NOT NULL AND paidTier <> 'spark' AND archivedAt IS NULL").all().map(a => aliasVal(a, 'accountId'));
+    for (const id of ids){
+      if (ran >= 2) break;
+      const mk = 'sched-se|' + id; const prev = wjRow(mk); if (prev && Date.now() - new Date(aliasVal(prev, 'ranAt')).getTime() < 24 * 3600000) continue;
+      try { const r = seAutoRun(id, 'weekly', false); if (r.started){ ran++; wjMark(mk, bdWeekStart(new Date()), 'ok', (r.scan ? 'scan ' : '') + r.checks + ' answer checks', 1); console.log('[se-weekly] ' + id + ': ' + (r.scan ? 'competitor scan, ' : '') + r.checks + ' answer checks'); } }
+      catch (e){ console.warn('[se-weekly] ' + id + ':', e && e.message); }
+    }
+  } catch (e){ console.warn('[se-weekly]', e && e.message); }
+  finally { seAutoBusy = false; }
+}
+function seBusy(accountId){ return !!aicRunning[accountId] || Object.keys(seJobs).some(k => k.startsWith(accountId + ':')); }
 function aicWeekStart(iso){ const d = new Date(iso); if (isNaN(d)) return null; const day = (d.getUTCDay() + 6) % 7; d.setUTCDate(d.getUTCDate() - day); return d.toISOString().slice(0, 10); }
 // (1) Trend: the saved checks, one answer per question and engine per week (the latest that week), cited / named / absent by week and by engine.
 function aicTrend(accountId){
@@ -41257,7 +41296,7 @@ async function handleRequestInner(req, res) {
     // route list and why it runs on 'finish' rather than before the write).
     // 2026-12-20 — stored report cache (Postgres, per account). Read-only account GETs are served from storage until a change under that
     // account clears them (sotInvalidate) or the 3 AM ET maintenance run rebuilds them. Access is re-checked on every hit.
-    if (req.method === 'GET' && parts[0] === 'api' && parts[1] === 'accounts' && parts[2] && parts[3] && !/(status|progress|job|pull|runs?|receipt|export|download|stream|events|session|login|logout|notification|voice|ask|chat|health|poll|queue|data-freshness)/i.test(url.pathname)){
+    if (req.method === 'GET' && parts[0] === 'api' && parts[1] === 'accounts' && parts[2] && parts[3] && !/(status|progress|job|pull|runs?|receipt|export|download|stream|events|session|login|logout|notification|voice|ask|chat|health|poll|queue|data-freshness)/i.test(url.pathname) && !(parts[3] === 'search-everywhere' && seBusy(decodeURIComponent(parts[2])))){
       const rcAcct = decodeURIComponent(parts[2]);
       const rcKey = require('crypto').createHash('sha1').update(BUILD_STAMP + '|' + String(req.headers.authorization || '') + '|' + String(req.headers.cookie || '') + '|' + String(req.headers['x-verilume-session'] || '') + '|' + url.pathname + url.search).digest('hex');
       let rcOk = false; try { const rcS = authenticate(req); rcOk = adminTokenOk(req) || !!(rcS && rcS.accountId === rcAcct); } catch (e){ rcOk = false; }
@@ -42110,6 +42149,8 @@ async function handleRequestInner(req, res) {
         }
         const now = nowIso();
         db.prepare('UPDATE accounts SET paidTier = ?, paidTierActivatedAt = ? WHERE accountId = ?').run(tier, tier ? now : null, accountId);
+        // Paid activation runs the first AI answer check and competitor scan right away.
+        if (tier && tier !== 'spark') setTimeout(() => { try { seAutoRun(accountId, 'activation', false); } catch (e){ console.warn('[se-activation]', e && e.message); } }, 3000);
         // A paid level makes a Prospect (or a Closed Opportunity that came back) an Active Client. Test and Inactive records are left for a person to change.
         if (tier && tier !== 'spark'){ try { db.prepare("UPDATE accounts SET clientStatus = 'Active Client', clientStatusChangedAt = ?, clientStatusChangedBy = ? WHERE accountId = ? AND (clientStatus IS NULL OR clientStatus IN ('Prospect', 'Closed Opportunity'))").run(now, me.name || 'Ops Console', accountId); } catch (e) {} }
         try { leadsRefreshStatus(); } catch (e){}
@@ -58254,6 +58295,7 @@ Submit the rewritten copy with the submit_copy tool.`;
           else if (what === 'mentions'){ if (!process.env.PERPLEXITY_API_KEY) return sendJson(res, 400, { error: 'Add a PERPLEXITY_API_KEY to the server settings first.' }); r = seJobStart(accountId, 'mentions', 3, st => aiMentionsRun(accountId, account, st)); }
           else if (what === 'serp'){ if (!serpConfigured()) return sendJson(res, 400, { error: 'Add DATAFORSEO_LOGIN and DATAFORSEO_PASSWORD to the server settings first.' }); r = seJobStart(accountId, 'serp', 0, st => seSerpRun(accountId, st)); }
           else if (what === 'ilinkboard' || what === 'targetboard'){ return sendJson(res, 200, seLinksBoard(accountId, account, actor, what === 'ilinkboard' ? 'ilink' : 'target')); }
+          else if (what === 'refresh'){ return sendJson(res, 200, seAutoRun(accountId, actor || 'user', true)); }
           else if (what === 'speed'){ if (!aicSiteHost(account)) return sendJson(res, 400, { error: 'Add your website address to the company profile first.' }); r = seJobStart(accountId, 'speed', 0, st => seSpeedRun(accountId, account, st)); }
           else if (what === 'partners'){ if (!aicSiteHost(account)) return sendJson(res, 400, { error: 'Add your website address to the company profile first.' }); r = seJobStart(accountId, 'partners', 0, st => sePartnerRun(accountId, account, st)); }
           else if (what === 'partneradd'){ const b = (await readBody(req)) || {}; return sendJson(res, 200, sePartnerAdd(accountId, b.urls)); }
@@ -65918,6 +65960,7 @@ async function weeklyJobsTick(){
 function startWeeklyJobs(){
   if (wjTimer || String(process.env.WEEKLY_JOBS_OFF || '') === '1') return;
   wjOn = true; setTimeout(() => weeklyJobsTick(), 90 * 1000); wjTimer = setInterval(() => weeklyJobsTick(), 15 * 60 * 1000); if (wjTimer.unref) wjTimer.unref();
+  setTimeout(seAutoTick, 150 * 1000); const seT = setInterval(seAutoTick, 15 * 60 * 1000); if (seT.unref) seT.unref();
   console.log('[weekly-jobs] scheduler on: news pull and Brain Dump every Monday from 13:00 UTC, with same-week catch-up');
 }
 // ===== end weekly jobs =====
