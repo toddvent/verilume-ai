@@ -21173,6 +21173,7 @@ const FD_REGISTRY = [
   { key: 'se-referrals', mount: 'se-referrals', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], tab: 'brand', tabLabel: 'Search Everywhere', title: 'Visits from AI assistants and websites', subjects: ['channel'], needs: ['number','compare'], words: ['referral traffic','ai referrals','chatgpt traffic','perplexity traffic','partner traffic'] },
   { key: 'se-partners', mount: 'se-partners', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], tab: 'brand', tabLabel: 'Search Everywhere', title: 'Partner link check', subjects: ['channel'], needs: ['number','compare'], words: ['partner links','backlinks','who links to us','listing check'] },
   { key: 'se-speed', mount: 'se-speed', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], tab: 'brand', tabLabel: 'Search Everywhere', title: 'Page speed', subjects: ['channel'], needs: ['number','compare'], words: ['page speed','site speed','core web vitals','slow pages'] },
+  { key: 'se-keyword-actions', mount: 'se-keyword-actions', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], tab: 'brand', tabLabel: 'Search Everywhere', title: 'Paid search: keyword and ad set actions', subjects: ['channel'], needs: ['number','compare'], words: ['keywords','ad sets','ad groups','paid search','optimize','negative keywords','campaign structure'] },
   { key: 'creative-pipeline', mount: 'creative-pipeline', functions: ['Marketing','Creative'], roles: ['Marketer','Creative','Executive'], title: 'Creative pipeline', tab: 'brand', tabLabel: 'Brand Dashboard', subjects: ['campaign'], needs: ['list', 'number'], words: ['creative pipeline', 'assets due', 'assets past due', 'creative in qa', 'creative gate', 'creative due'] },
   { key: 'web-engagement', mount: 'web-engagement', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], title: 'Website engagement by channel group', tab: 'dataScientist', tabLabel: 'Website', subjects: ['channel'], needs: ['list', 'compare', 'number'], words: ['website engagement', 'engagement rate', 'sessions by channel', 'channel group', 'engaged sessions'] },
   { key: 'dp-search', mount: 'dp-search', functions: ['Performance Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], title: 'Paid Search: Google vs Bing, Brand vs Non-Brand', tab: 'dataScientist', tabLabel: 'Digital Performance', subjects: ['channel'], needs: ['list', 'compare', 'number'], words: ['paid search','search','google ads','search by publisher','brand search','non-brand search','google bing','search cost per lead','brand vs non-brand','sem'] },
@@ -21372,7 +21373,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-sepack-19';
+const BUILD_STAMP = '2026-12-31-sepack-20';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -28955,6 +28956,7 @@ const GA4_DETAIL_SETS = {
     dims: ['deviceCategory', 'country', 'region'],
     metrics: ['sessions', 'engagedSessions', 'totalUsers', 'keyEvents'] },
   // 2026-12-21: location-crossed sets behind the GA4 Country and State filter. One switch ('geo_filter') pulls all of them. Outside the United States and Canada the state is not kept (country only), and rows with one session are folded into (other) to keep storage reasonable.
+  search_events: { internal: true, label: 'Lead events by paid keyword', dims: ['sessionGoogleAdsCampaignName', 'sessionGoogleAdsAdGroupName', 'sessionGoogleAdsKeyword', 'eventName'], metrics: ['keyEvents'] },
   geo_filter: { label: 'Location filter for the GA4 reports', help: 'Adds country, state and city to the GA4 reports so they can be filtered by location. Stores about 13 months and takes longer to load.',
     dims: [], metrics: [], virtual: true },
   geo_daily: { internal: true, geo: true, label: 'Daily totals by location', dims: ['country', 'region'], metrics: ['sessions', 'engagedSessions', 'totalUsers', 'keyEvents'] },
@@ -28972,9 +28974,10 @@ const GA4_DETAIL_SETS = {
 
 const GA4_GEO_KINDS = ['geo_daily', 'geo_channel', 'geo_campaign', 'geo_utm', 'geo_events', 'geo_landing', 'geo_search', 'geo_city'];
 const GA4_GEO_DAYS = 400;   // location-crossed sets keep about 13 months
-function ga4ExpandKinds(sets){ const out = []; (sets || []).forEach(k => { if (k === 'geo_filter') GA4_GEO_KINDS.forEach(g => out.push(g)); else out.push(k); }); return out; }
+function ga4ExpandKinds(sets){ const out = []; (sets || []).forEach(k => { if (k === 'geo_filter') GA4_GEO_KINDS.forEach(g => out.push(g)); else { out.push(k); if (k === 'search') out.push('search_events'); } }); return out; }
 // Fold a fetched geo set before it is stored: state kept only for the United States and Canada; one-session rows grouped into (other); rows that land on the same key are summed.
 function ga4GeoPrep(kind, rows){
+  if (kind === 'search_events') return rows.filter(r => Number(r.mets[0]) > 0 && r.dims[2] && r.dims[2] !== '(not set)'); // only events that counted, on a real keyword
   const set = GA4_DETAIL_SETS[kind]; if (!set || !set.geo) return rows;
   const nd = set.dims.length, thresh = kind === 'geo_events' ? 2 : 1; const keep = { 'United States': 1, 'Canada': 1 }; const m = new Map();
   rows.forEach(r => {
@@ -29125,7 +29128,7 @@ async function pdPullGa4Account(account, forceBackfill){
   const id = crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random();
   const today = pdToday(); const toDay = pdAddDays(today, -1);
   const settings = pdHistorySettings(account.accountId);
-  const ORDER = ['base', 'utm', 'engagement', 'landing', 'device_geo', 'events', 'ecommerce'].concat(GA4_GEO_KINDS);
+  const ORDER = ['base', 'utm', 'engagement', 'landing', 'device_geo', 'events', 'ecommerce', 'search_events'].concat(GA4_GEO_KINDS);
   const kinds = ['base'].concat(ga4ExpandKinds(settings.sets)).sort((x, y) => ORDER.indexOf(x) - ORDER.indexOf(y));
   db.prepare('INSERT INTO ga4_pull_runs (id, accountid, startedat, status, fromday, today) VALUES (?,?,?,?,?,?)').run(id, account.accountId, new Date().toISOString(), 'running', pdAddDays(today, -settings.historyDays), toDay);
   try { db.prepare('DELETE FROM ga4_pull_log WHERE at < ?').run(new Date(Date.now() - 14 * 86400000).toISOString()); } catch (e){}
@@ -29141,7 +29144,7 @@ async function pdPullGa4Account(account, forceBackfill){
       let kindRows = 0, kindTrunc = false, badChunks = 0, lastErr = '';
       // Newest 90 days first, then older history behind it.
       // Busy reports use smaller windows so each request answers in time.
-      const span = kind === 'base' ? 3 : kind === 'geo_daily' ? 30 : (kind === 'geo_campaign' || kind === 'geo_utm' || kind === 'geo_events' || kind === 'geo_landing' || kind === 'geo_search' || kind === 'geo_city') ? 3 : (kind === 'utm' || kind === 'engagement') ? 30 : 7;
+      const span = kind === 'base' ? 3 : kind === 'geo_daily' ? 30 : (kind === 'geo_campaign' || kind === 'geo_utm' || kind === 'geo_events' || kind === 'geo_landing' || kind === 'geo_search' || kind === 'geo_city' || kind === 'search_events') ? 3 : (kind === 'utm' || kind === 'engagement') ? 30 : 7;
       let b = toDay;
       while (b >= startDay){
         const a = pdAddDays(b, -(span - 1)) > startDay ? pdAddDays(b, -(span - 1)) : startDay;
@@ -29251,7 +29254,7 @@ function pdQueueGa4Account(account, forceBackfill){
   const runId = crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random();
   const today = pdToday(); const toDay = pdAddDays(today, -1);
   const settings = pdHistorySettings(account.accountId);
-  const ORDER = ['base', 'utm', 'engagement', 'landing', 'device_geo', 'events', 'ecommerce'].concat(GA4_GEO_KINDS);
+  const ORDER = ['base', 'utm', 'engagement', 'landing', 'device_geo', 'events', 'ecommerce', 'search_events'].concat(GA4_GEO_KINDS);
   const kinds = ['base'].concat(ga4ExpandKinds(settings.sets)).sort((x, y) => ORDER.indexOf(x) - ORDER.indexOf(y));
   const now = new Date().toISOString();
   db.prepare('INSERT INTO ga4_pull_runs (id, accountid, startedat, status, fromday, today, message) VALUES (?,?,?,?,?,?,?)')
@@ -29311,7 +29314,7 @@ async function pdRunJob(jobId){
     db.prepare("UPDATE ga4_jobs SET status='queued', claimedby=NULL WHERE id=?").run(job.id);
   };
   if (kind === 'base' && !Number(job.rowsstored) && job.nextday === toDay && !failed.length) pdProbe(account, job.runid, toDay).catch(() => {});
-  const span = kind === 'base' ? 3 : kind === 'geo_daily' ? 30 : (kind === 'geo_campaign' || kind === 'geo_utm' || kind === 'geo_events' || kind === 'geo_landing' || kind === 'geo_search' || kind === 'geo_city') ? 3 : (kind === 'utm' || kind === 'engagement') ? 30 : 7;
+  const span = kind === 'base' ? 3 : kind === 'geo_daily' ? 30 : (kind === 'geo_campaign' || kind === 'geo_utm' || kind === 'geo_events' || kind === 'geo_landing' || kind === 'geo_search' || kind === 'geo_city' || kind === 'search_events') ? 3 : (kind === 'utm' || kind === 'engagement') ? 30 : 7;
   let b = job.nextday;
   while (b >= job.startday){
     if (vlStopping) return release(b);
@@ -35763,6 +35766,7 @@ function gscPayload(req, accountId, account){
   const brandReady = terms.confirmed.length > 0;
   if (brandReady && db.prepare("SELECT 1 FROM gsc_rows WHERE accountId = ? AND kind = 'queries' AND isBrand IS NULL LIMIT 1").get(accountId)) gscReclassify(accountId);
   try { if (aicSiteHost(account) && seNamesDue(accountId)) seNamesStart(accountId, account); } catch (e){ console.warn('[se-names] page start:', e && e.message); } // opening the page builds the list when none exists yet
+  try { out.optimize = seOptimize(accountId); } catch (e){ console.warn('[se-optimize]', e && e.message); }
   try { out.themes = seThemes(accountId); out.campaign = seCampaign(accountId); } catch (e){ console.warn('[se-names] themes:', e && e.message); }
   gscSyncPriorities(accountId);
   try { gscSeedBestPractices(accountId); } catch (e){ console.warn('[search] best practices not seeded:', e.message); }
@@ -36476,6 +36480,7 @@ function seLinkHealth(accountId){
 function seInsights(accountId, account){
   const out = {};
   try { out.trend = aicTrend(accountId); } catch (e){ out.trend = null; }
+  try { out.keywords = seOptimize(accountId); } catch (e){ console.warn('[se-optimize]', e && e.message); out.keywords = null; }
   try { out.accuracy = aiAccuracySummary(accountId); } catch (e){ out.accuracy = null; }
   try { out.mentions = aiMentionsSummary(accountId, account); } catch (e){ out.mentions = null; }
   try { out.competitors = seCompetitorScanSummary(accountId); } catch (e){ out.competitors = null; }
@@ -36792,6 +36797,83 @@ function seMap(accountId, b){
   }
   gscReclassify(accountId); gscSyncPriorities(accountId);
   return { ok: true };
+}
+// Paid keyword actions: GA4 Google Ads visits and lead events by keyword, sorted into the campaign structure. GA4 carries no cost per keyword.
+function seOptimize(accountId){
+  const w = ga4Weekly(accountId, 'search'); if (!w.rows.length) return { ready: false, note: 'No paid keyword data yet. Turn on the Google Ads search set in the Google Analytics connection, or upload the Google Ads search file in Train the Brain.' };
+  const n = v => Number(v) || 0; const key = (c, g, k) => [c, g, k].map(x => String(x || '').toLowerCase().trim()).join('\u0001');
+  const def = r1KeyEventDef(accountId); const wanted = new Set(def.events.map(e => e.toLowerCase()));
+  let rows = null, basis = 'all', from = null, to = null;
+  if (wanted.size){ // lead events the account defined, counted per keyword over the days both sets cover
+    const since = pdAddDays(pdToday(), -182);
+    const ev = db.prepare("SELECT day, d1, d2, d3, d4, m1 FROM account_ga4_detail WHERE accountid = ? AND kind = 'search_events' AND day >= ?").all(accountId, since);
+    if (ev.length){
+      from = ev.reduce((a, r) => !a || r.day < a ? r.day : a, null); to = ev.reduce((a, r) => !a || r.day > a ? r.day : a, null);
+      const leads = {}; ev.forEach(r => { if (wanted.has(String(r.d4).toLowerCase())){ const k = key(r.d1, r.d2, r.d3); leads[k] = (leads[k] || 0) + n(r.m1); } });
+      rows = db.prepare("SELECT d1, d2, d3, m1 FROM account_ga4_detail WHERE accountid = ? AND kind = 'search' AND day >= ? AND day <= ?").all(accountId, from, to).map(r => ({ c: r.d1, g: r.d2, k: r.d3, sessions: n(r.m1), leads: 0 }));
+      basis = 'defined'; rows.leads = leads;
+    }
+  }
+  if (!rows){
+    const weeks = Array.from(new Set(w.rows.map(r => n(r.year) * 100 + n(r.week)))).sort((a, b) => b - a).slice(0, 26); const keep = new Set(weeks);
+    rows = w.rows.filter(r => keep.has(n(r.year) * 100 + n(r.week))).map(r => ({ c: r.adcampaign, g: r.adgroup, k: r.keyword, sessions: n(r.sessions), leads: n(r.keyevents) }));
+  }
+  const agg = new Map();
+  rows.forEach(r => { const kw = String(r.k || '').trim(); if (!kw || /^\((not set|not provided|other)\)$/i.test(kw)) return; const k = key(r.c, r.g, kw); let o = agg.get(k); if (!o){ o = { campaign: r.c || '', adgroup: r.g || '', keyword: kw, sessions: 0, leads: 0, k }; agg.set(k, o); } o.sessions += r.sessions; o.leads += r.leads; });
+  if (basis === 'defined') agg.forEach(o => { o.leads = rows.leads[o.k] || 0; });
+  const list = Array.from(agg.values()).filter(o => o.sessions > 0);
+  if (!list.length) return { ready: false, note: 'The Google Ads search data has no named keywords in it.' };
+  const brandRows = db.prepare("SELECT normTerm, termSource, tier FROM search_brand_terms WHERE accountId = ? AND status IN ('confirmed', 'suggested')").all(accountId).map(r => ({ norm: String(aliasVal(r, 'normTerm')), source: String(aliasVal(r, 'termSource') || ''), tier: r.tier || null }));
+  const brandNorms = brandRows.map(b => b.norm);
+  const themeRows = db.prepare('SELECT term, status, adset, variantsjson FROM search_themes WHERE accountid = ?').all(accountId);
+  const jv = r => { try { return JSON.parse(r.variantsjson) || [r.term]; } catch (e){ return [r.term]; } };
+  const themes = themeRows.filter(r => r.status === 'suggested' || r.status === 'approved').map(r => ({ term: r.term, adset: r.adset || 'Other themes', sets: jv(r).map(seWords).filter(v => v.length), bought: false }));
+  const negatives = themeRows.filter(r => r.status === 'negative').map(r => ' ' + gscNorm(r.term) + ' ');
+  const comps = aicCompetitorList(accountId).flatMap(c => c.terms.map(gscNorm)).filter(Boolean);
+  list.forEach(o => {
+    const q = ' ' + gscNorm(o.keyword) + ' ', words = new Set(seWords(o.keyword));
+    o.negative = negatives.some(x => q.includes(x));
+    if (brandNorms.length && gscIsBrandQuery(o.keyword, brandNorms)){
+      const hit = brandRows.filter(b => q.includes(' ' + b.norm + ' ')).sort((a, b) => b.norm.length - a.norm.length)[0];
+      o.set = hit && (hit.tier ? hit.tier === 'ext' : /^Used in your searches/.test(hit.source)) ? 'Brand Extended' : 'Brand Core'; o.brand = true; return;
+    }
+    if (comps.some(t => q.includes(' ' + t + ' '))){ o.set = 'Competitors'; return; }
+    let best = null, size = 0; themes.forEach(t => t.sets.forEach(v => { if (v.every(x => words.has(x))){ t.bought = true; if (v.length > size){ best = t; size = v.length; } } }));
+    o.set = best ? best.adset : null;
+  });
+  const sum = a => a.reduce((t, o) => (t.sessions += o.sessions, t.leads += o.leads, t), { sessions: 0, leads: 0 });
+  const rate = t => t.sessions ? Math.round(t.leads / t.sessions * 1000) / 10 : null;
+  const bench = { brand: sum(list.filter(o => o.brand)), non: sum(list.filter(o => !o.brand)) };
+  const tidy = x => gscNorm(x).split(' ').map(seStem).sort().join(' ');
+  list.forEach(o => {
+    const b = bench[o.brand ? 'brand' : 'non']; const avg = b.sessions ? b.leads / b.sessions : 0; const r = o.leads / o.sessions;
+    o.rate = rate(o);
+    if (o.negative) o.action = 'Exclude';
+    else if (o.sessions < 100) o.action = 'Watch';
+    else if (!o.leads) o.action = 'Pause';
+    else if (r >= avg * 1.3) o.action = 'Increase';
+    else if (r <= avg * 0.5) o.action = 'Reduce';
+    else o.action = 'Keep';
+    o.move = o.set && !o.brand && tidy(o.set) !== tidy(o.adgroup) ? o.set : null;
+  });
+  const sets = {}; list.forEach(o => { (sets[o.set || 'Not in the structure'] = sets[o.set || 'Not in the structure'] || []).push(o); });
+  const order = ['Brand Core', 'Brand Extended'];
+  const adsets = Object.entries(sets).map(([name, a]) => { const t = sum(a); const isBrand = order.includes(name); const b = bench[isBrand ? 'brand' : 'non']; const avg = b.sessions ? b.leads / b.sessions : 0; const r = t.sessions ? t.leads / t.sessions : 0;
+    const advice = name === 'Not in the structure' ? 'Paid keywords that match no ad set. Place each one or exclude it.' : t.sessions < 100 ? 'Too few paid visits to judge.' : !t.leads ? 'No leads. Pause and check the landing page before spending more.' : r >= avg * 1.3 ? 'Converts well above average. Move budget here first.' : r <= avg * 0.5 ? 'Converts well below average. Lower bids and fix the landing page.' : 'Near average. Hold budget and test ads and landing pages.';
+    return { name, sessions: t.sessions, leads: t.leads, rate: rate(t), advice, count: a.length, keywords: a.sort((x, y) => y.sessions - x.sessions).slice(0, 200).map(o => ({ keyword: o.keyword, campaign: o.campaign, adgroup: o.adgroup, sessions: Math.round(o.sessions), leads: Math.round(o.leads), rate: o.rate, action: o.action, move: o.move })) };
+  }).sort((a, b) => (order.indexOf(a.name) + 1 || 9) - (order.indexOf(b.name) + 1 || 9) || b.sessions - a.sessions);
+  const add = themes.filter(t => !t.bought).map(t => ({ term: t.term, adset: t.adset }));
+  const counts = {}; list.forEach(o => { counts[o.action] = (counts[o.action] || 0) + 1; });
+  // Brand against non-brand cost per lead from the digital performance upload: one grain per channel so spend is not counted twice.
+  let cost = [];
+  try {
+    const dp = db.prepare("SELECT year, month, grain, channel, spend, leads FROM account_digital_performance WHERE accountId = ? AND channel IN ('Brand Search', 'Non-Brand Search')").all(accountId);
+    const last = dp.reduce((m, r) => Math.max(m, n(r.year) * 12 + n(r.month)), 0);
+    cost = ['Brand Search', 'Non-Brand Search'].map(ch => { const g = {}; dp.filter(r => r.channel === ch && n(r.year) * 12 + n(r.month) > last - 12).forEach(r => { const x = g[r.grain] = g[r.grain] || { spend: 0, leads: 0 }; x.spend += n(r.spend); x.leads += n(r.leads); });
+      const top = Object.values(g).sort((a, b) => b.spend - a.spend)[0]; return top && top.spend ? { channel: ch, spend: Math.round(top.spend), leads: Math.round(top.leads), cpl: top.leads ? Math.round(top.spend / top.leads) : null } : null; }).filter(Boolean);
+  } catch (e){}
+  const tot = sum(list);
+  return { ready: true, basis, events: basis === 'defined' ? def.events : [], source: w.source, from, to, sessions: Math.round(tot.sessions), leads: Math.round(tot.leads), rate: rate(tot), counts, adsets, add, cost };
 }
 function seNamesDue(accountId){
   const m = wjRow('sched-names|' + accountId); if (!m) return true;
