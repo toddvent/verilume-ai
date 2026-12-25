@@ -21372,7 +21372,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-sepack-15';
+const BUILD_STAMP = '2026-12-31-sepack-16';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -34985,11 +34985,15 @@ function gscAddTerm(accountId, term, status, source){
 }
 // First visit: seed the list from what the account already holds, and propose more for the team to confirm.
 function gscSeedBrandTerms(account){
-  const accountId = account.accountId;
-  if (db.prepare('SELECT 1 FROM search_brand_terms WHERE accountId = ? LIMIT 1').get(accountId)) return;
+  const accountId = account.accountId || account.accountid; if (!accountId) return;
+  const rows = db.prepare('SELECT id, term, status, termSource FROM search_brand_terms WHERE accountId = ?').all(accountId);
+  // 2026-12-25: unconfirmed suggestions from the retired rules (voice words, single words of the company name, common query words) are removed. Confirmed or team-added names stay.
+  const retired = rows.filter(r => r.status === 'suggested' && (/^(Brand and Product list|Common in|Part of company name|Looks like)/.test(String(aliasVal(r, 'termSource') || '')) || (aliasVal(r, 'termSource') === 'Company name' && /[(\[]/.test(String(r.term)))));
+  retired.forEach(r => db.prepare('DELETE FROM search_brand_terms WHERE id = ? AND accountId = ?').run(r.id, accountId));
+  if (rows.length && !retired.length) return;
   const name = seCleanCompany(account.company);
   if (name) gscAddTerm(accountId, name, 'suggested', 'Company name');
-  try { const host = new URL(/^https?:/i.test(account.websiteUrl || '') ? account.websiteUrl : 'https://' + account.websiteUrl).hostname.replace(/^www\./, '').split('.')[0]; if (host && host.length >= 4) gscAddTerm(accountId, host, 'suggested', 'Website name'); } catch (e){}
+  try { const host = new URL(/^https?:/i.test(account.websiteUrl) ? account.websiteUrl : 'https://' + account.websiteUrl).hostname.replace(/^www\./, '').split('.')[0]; if (host.length >= 4) gscAddTerm(accountId, host, 'suggested', 'Website name'); } catch (e){}
 }
 // Words that appear in the most-clicked queries and are not generic: likely names the team wants to count as brand.
 function gscProposeFromQueries(accountId){
@@ -35758,6 +35762,7 @@ function gscPayload(req, accountId, account){
   const out = { status, connection, brand: { confirmedCount: terms.confirmed.length, confirmed: terms.confirmed, suggested: terms.suggested } };
   const brandReady = terms.confirmed.length > 0;
   if (brandReady && db.prepare("SELECT 1 FROM gsc_rows WHERE accountId = ? AND kind = 'queries' AND isBrand IS NULL LIMIT 1").get(accountId)) gscReclassify(accountId);
+  try { if (aicSiteHost(account) && seNamesDue(accountId)) seNamesStart(accountId, account); } catch (e){ console.warn('[se-names] page start:', e && e.message); } // opening the page builds the list when none exists yet
   try { out.themes = seThemes(accountId); out.competitorSearches = seCompetitorSearches(accountId); } catch (e){ console.warn('[se-names] themes:', e && e.message); }
   gscSyncPriorities(accountId);
   try { gscSeedBestPractices(accountId); } catch (e){ console.warn('[search] best practices not seeded:', e.message); }
@@ -36114,7 +36119,7 @@ function seAutoRun(accountId, actor, force){
     if (!qs.length) notes.push('There are no questions to check yet. Upload Search Console queries or add competitors.');
     else { const r = aicStartRun(accountId, account, actor || 'weekly', null, qs, force ? 1 / 24 : 6); if (r.started) out.checks = r.queued; else if (r.error) notes.push(r.error); }
   }
-  try { const t = seThemes(accountId).builtAt; if (process.env.ANTHROPIC_API_KEY && aicSiteHost(account) && (actor === 'activation' || !t)){ const r = seJobStart(accountId, 'names', 4, st => seNamesRun(accountId, account, st)); if (r.started) out.names = true; } } catch (e){ console.warn('[se-names]', e && e.message); }
+  try { if (process.env.ANTHROPIC_API_KEY && aicSiteHost(account) && (actor === 'activation' || seNamesDue(accountId))){ const r = seNamesStart(accountId, account); if (r.started) out.names = true; } } catch (e){ console.warn('[se-names]', e && e.message); }
   out.started = out.scan || out.checks > 0 || !!out.names;
   out.note = out.checks ? '' : notes.join(' ') || (out.started ? '' : 'Both checks are already current.'); // say why no answer check was queued, even when something else started
   return out;
@@ -36127,7 +36132,7 @@ function seAutoTick(){
     const ids = db.prepare("SELECT accountId FROM accounts WHERE paidTier IS NOT NULL AND paidTier <> 'spark' AND archivedAt IS NULL").all().map(a => aliasVal(a, 'accountId'));
     for (const id of ids){
       if (ran >= 2) break;
-      try { const nk = 'sched-names|' + id, np = wjRow(nk); if (process.env.ANTHROPIC_API_KEY && (!np || Date.now() - new Date(aliasVal(np, 'ranAt')).getTime() > 28 * 86400000)){ const a = db.prepare('SELECT * FROM accounts WHERE accountId = ?').get(id); if (a && aicSiteHost(a)){ wjMark(nk, bdWeekStart(new Date()), 'ok', 'brand names and search themes', 1); seJobStart(id, 'names', 4, st => seNamesRun(id, a, st)); ran++; } } } catch (e){ console.warn('[se-names] tick ' + id + ':', e && e.message); }
+      try { if (process.env.ANTHROPIC_API_KEY && seNamesDue(id)){ const a = db.prepare('SELECT * FROM accounts WHERE accountId = ?').get(id); if (a && aicSiteHost(a) && seNamesStart(id, a).started) ran++; } } catch (e){ console.warn('[se-names] tick ' + id + ':', e && e.message); }
       if (ran >= 2) break;
       const mk = 'sched-se|' + id; const prev = wjRow(mk); if (prev && Date.now() - new Date(aliasVal(prev, 'ranAt')).getTime() < 2 * 3600000) continue; // 2 hours, so a run cut off by a restart resumes; finished answers are skipped
       try { const r = seAutoRun(id, 'weekly', false); if (r.started){ ran++; wjMark(mk, bdWeekStart(new Date()), 'ok', (r.scan ? 'scan ' : '') + r.checks + ' answer checks', 1); console.log('[se-weekly] ' + id + ': ' + (r.scan ? 'competitor scan, ' : '') + r.checks + ' answer checks'); } }
@@ -36710,11 +36715,24 @@ themes: up to 25 non-brand buying themes: product categories, product types, pri
   });
   st.done = 4;
 }
+function seNamesDue(accountId){
+  const m = wjRow('sched-names|' + accountId); if (!m) return true;
+  const age = Date.now() - new Date(aliasVal(m, 'ranAt')).getTime();
+  return String(aliasVal(m, 'status')) === 'ok' ? age > 28 * 86400000 : age > 3600000;
+}
+function seNamesStart(accountId, account){
+  if (!process.env.ANTHROPIC_API_KEY) return { started: false, note: 'Add ANTHROPIC_API_KEY to the server settings first.' };
+  return seJobStart(accountId, 'names', 4, async st => {
+    try { await seNamesRun(accountId, account, st); wjMark('sched-names|' + accountId, bdWeekStart(new Date()), 'ok', 'built', 1); console.log('[se-names] ' + accountId + ': built'); }
+    catch (e){ wjMark('sched-names|' + accountId, bdWeekStart(new Date()), 'failed', String((e && e.message) || e).slice(0, 200), 1); throw e; }
+  });
+}
 function seThemes(accountId){
   const j = v => { try { return JSON.parse(v); } catch (e){ return null; } };
   const rows = db.prepare("SELECT * FROM search_themes WHERE accountid = ? AND status <> 'rejected'").all(accountId).map(r => Object.assign({ id: r.id, term: r.term, status: r.status, variants: j(r.variantsjson) || [] }, j(r.statsjson) || {}));
   rows.sort((a, b) => (b.impressions || 0) - (a.impressions || 0));
-  return { rows, running: seJobState(accountId, 'names'), builtAt: (db.prepare('SELECT MAX(createdat) AS t FROM search_themes WHERE accountid = ?').get(accountId) || {}).t || null };
+  let lastError = null; try { const m = wjRow('sched-names|' + accountId); if (m && String(aliasVal(m, 'status')) === 'failed') lastError = String(aliasVal(m, 'note') || 'Unknown error'); } catch (e){}
+  return { rows, lastError, running: seJobState(accountId, 'names'), builtAt: (db.prepare('SELECT MAX(createdat) AS t FROM search_themes WHERE accountid = ?').get(accountId) || {}).t || null };
 }
 function seCompetitorSearches(accountId){
   const comps = aicCompetitorList(accountId); if (!comps.length) return [];
@@ -58421,7 +58439,7 @@ Submit the rewritten copy with the submit_copy tool.`;
           else if (what === 'serp'){ if (!serpConfigured()) return sendJson(res, 400, { error: 'Add DATAFORSEO_LOGIN and DATAFORSEO_PASSWORD to the server settings first.' }); r = seJobStart(accountId, 'serp', 0, st => seSerpRun(accountId, st)); }
           else if (what === 'ilinkboard' || what === 'targetboard'){ return sendJson(res, 200, seLinksBoard(accountId, account, actor, what === 'ilinkboard' ? 'ilink' : 'target')); }
           else if (what === 'refresh'){ return sendJson(res, 200, seAutoRun(accountId, actor || 'user', true)); }
-          else if (what === 'names'){ if (!process.env.ANTHROPIC_API_KEY) return sendJson(res, 400, { error: 'Add ANTHROPIC_API_KEY to the server settings first.' }); r = seJobStart(accountId, 'names', 4, st => seNamesRun(accountId, account, st)); }
+          else if (what === 'names'){ r = seNamesStart(accountId, account); if (r.note) return sendJson(res, 400, { error: r.note }); }
           else if (what === 'theme'){ const b = (await readBody(req)) || {}; if (['approved', 'suggested', 'rejected'].includes(b.status)) db.prepare('UPDATE search_themes SET status = ? WHERE id = ? AND accountid = ?').run(b.status, String(b.id || ''), accountId); return sendJson(res, 200, { ok: true }); }
           else if (what === 'speed'){ if (!aicSiteHost(account)) return sendJson(res, 400, { error: 'Add your website address to the company profile first.' }); r = seJobStart(accountId, 'speed', 0, st => seSpeedRun(accountId, account, st)); }
           else if (what === 'partners'){ if (!aicSiteHost(account)) return sendJson(res, 400, { error: 'Add your website address to the company profile first.' }); r = seJobStart(accountId, 'partners', 0, st => sePartnerRun(accountId, account, st)); }
