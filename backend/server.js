@@ -21372,7 +21372,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-sepack-13';
+const BUILD_STAMP = '2026-12-31-sepack-15';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -35750,11 +35750,12 @@ function gscWebSum(accountId, from, to){
 }
 function gscPayload(req, accountId, account){
   const status = gscStatus(accountId);
-  if (!status.hasData) return { status, empty: true };
+  let connection = null; try { const v = googleConnectionView(accountId, 'gsc'); connection = { connected: v.connected, lastError: v.lastError, resourceName: v.resourceName }; } catch (e){}
+  if (!status.hasData) return { status, empty: true, connection };
   gscSeedBrandTerms(account);
   const terms = gscBrandTermsPayload(accountId);
   const range = status.latestDay ? gscRangeFor(req, accountId, status.latestDay) : null;
-  const out = { status, brand: { confirmedCount: terms.confirmed.length, confirmed: terms.confirmed, suggested: terms.suggested } };
+  const out = { status, connection, brand: { confirmedCount: terms.confirmed.length, confirmed: terms.confirmed, suggested: terms.suggested } };
   const brandReady = terms.confirmed.length > 0;
   if (brandReady && db.prepare("SELECT 1 FROM gsc_rows WHERE accountId = ? AND kind = 'queries' AND isBrand IS NULL LIMIT 1").get(accountId)) gscReclassify(accountId);
   try { out.themes = seThemes(accountId); out.competitorSearches = seCompetitorSearches(accountId); } catch (e){ console.warn('[se-names] themes:', e && e.message); }
@@ -36115,7 +36116,7 @@ function seAutoRun(accountId, actor, force){
   }
   try { const t = seThemes(accountId).builtAt; if (process.env.ANTHROPIC_API_KEY && aicSiteHost(account) && (actor === 'activation' || !t)){ const r = seJobStart(accountId, 'names', 4, st => seNamesRun(accountId, account, st)); if (r.started) out.names = true; } } catch (e){ console.warn('[se-names]', e && e.message); }
   out.started = out.scan || out.checks > 0 || !!out.names;
-  out.note = out.started ? '' : notes.join(' ') || 'Both checks are already current.';
+  out.note = out.checks ? '' : notes.join(' ') || (out.started ? '' : 'Both checks are already current.'); // say why no answer check was queued, even when something else started
   return out;
 }
 let seAutoBusy = false;
@@ -36141,7 +36142,7 @@ function aicWeekStart(iso){ const d = new Date(iso); if (isNaN(d)) return null; 
 function aicTrend(accountId){
   const rows = db.prepare("SELECT queryKey, providerKey, ranAt, siteCited, brandMentioned FROM ai_citation_checks WHERE accountId = ? AND ok = 1 AND queryKey NOT LIKE 'cmp-%' ORDER BY ranAt").all(accountId);
   const per = {};
-  rows.forEach(r => { const wk = aicWeekStart(r.ranAt); if (!wk) return; per[wk + '|' + r.queryKey + '|' + r.providerKey] = { wk, q: r.queryKey, p: r.providerKey, s: r.siteCited === 1 ? 'cited' : r.brandMentioned === 1 ? 'named' : 'absent' }; });
+  rows.forEach(r => { const v = k => aliasVal(r, k); const wk = aicWeekStart(v('ranAt')); if (!wk) return; per[wk + '|' + v('queryKey') + '|' + v('providerKey')] = { wk, q: v('queryKey'), p: v('providerKey'), s: Number(v('siteCited')) === 1 ? 'cited' : Number(v('brandMentioned')) === 1 ? 'named' : 'absent' }; });
   const byWk = {}; Object.values(per).forEach(x => {
     const w = byWk[x.wk] = byWk[x.wk] || { week: x.wk, checks: 0, cited: 0, named: 0, absent: 0, byProvider: {} };
     w.checks++; w[x.s]++;
