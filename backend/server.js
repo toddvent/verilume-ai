@@ -21373,7 +21373,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-sepack-24';
+const BUILD_STAMP = '2026-12-31-sepack-25';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -36805,6 +36805,7 @@ function seCampaign(accountId){
 // The team maps a keyword to Brand Core, Brand Extended or a non-brand ad set. Confirmed or approved stays that way in its new place.
 function seMap(accountId, b){
   const to = String(b.to || ''), id = String(b.id || ''), adset = String(b.adset || '').trim().slice(0, 60), now = new Date().toISOString();
+  if (b.kind === 'paid') return sePaidMap(accountId, String(b.term || '').trim().slice(0, 120), to, adset);
   if (!['core', 'ext', 'adset'].includes(to) || (to === 'adset' && !adset)) return { error: 'Choose where the keyword belongs.' };
   if (b.kind === 'brand'){
     const row = db.prepare('SELECT id, term, normTerm, status FROM search_brand_terms WHERE id = ? AND accountId = ?').get(id, accountId); if (!row) return { error: 'That keyword is no longer on the list.' };
@@ -36824,6 +36825,36 @@ function seMap(accountId, b){
   }
   gscReclassify(accountId); gscSyncPriorities(accountId);
   return { ok: true };
+}
+// A paid keyword with no ad set: the team places it, excludes it, or clears an earlier exclusion.
+function sePaidMap(accountId, term, to, adset){
+  const norm = gscNorm(term); if (!norm) return { error: 'That keyword is empty.' };
+  if (!['core', 'ext', 'adset', 'exclude', 'none'].includes(to) || (to === 'adset' && !adset)) return { error: 'Choose where the keyword belongs.' };
+  const ex = db.prepare('SELECT id, status FROM search_themes WHERE accountid = ? AND norm = ?').get(accountId, norm);
+  if (to === 'none'){ if (ex && ex.status === 'negative') db.prepare("UPDATE search_themes SET status = 'rejected' WHERE id = ? AND accountid = ?").run(ex.id, accountId); return { ok: true }; }
+  if (to === 'core' || to === 'ext'){
+    const bid = gscAddTerm(accountId, term, 'confirmed', 'Added by your team'); if (!bid) return { error: 'A brand name needs at least three characters.' };
+    db.prepare("UPDATE search_brand_terms SET status = 'confirmed', tier = ? WHERE id = ? AND accountId = ?").run(to, bid, accountId);
+    gscReclassify(accountId);
+  } else {
+    const status = to === 'exclude' ? 'negative' : 'approved', set = to === 'exclude' ? null : adset;
+    if (ex) db.prepare('UPDATE search_themes SET status = ?, adset = ?, pinned = 1 WHERE id = ? AND accountid = ?').run(status, set, ex.id, accountId);
+    else db.prepare('INSERT INTO search_themes (id, accountid, term, norm, status, variantsjson, createdat, adset, pinned) VALUES (?,?,?,?,?,?,?,?,1)').run(generateId('STH'), accountId, term, norm, status, JSON.stringify([term]), new Date().toISOString(), set);
+  }
+  gscSyncPriorities(accountId);
+  return { ok: true };
+}
+// What to suggest for a paid keyword that fits no ad set. Words shared by most ad sets say nothing, so they do not count.
+function seSuggestSet(k, themes, avg){
+  if (k.negative) return { text: 'On your exclude list. Add it as a negative keyword in Google Ads.' };
+  const words = {}; themes.forEach(t => { const w = words[t.adset] = words[t.adset] || new Set(); t.sets.forEach(v => v.forEach(x => w.add(x))); });
+  const names = Object.keys(words); const mine = Array.from(new Set(seWords(k.keyword))).filter(w => names.length < 3 || names.filter(n => words[n].has(w)).length <= names.length / 2);
+  let best = null, hit = []; names.forEach(n => { const h = mine.filter(w => words[n].has(w)); if (h.length > hit.length){ best = n; hit = h; } });
+  if (best) return { to: 'adset', adset: best, text: 'Close to ' + best + '. Add it there if the ad and page fit.' };
+  if (k.sessions < 100) return { text: 'Under 100 visits. Check again next month.' };
+  if (!k.leads) return { to: 'exclude', text: 'No leads. Exclude it unless you sell this.' };
+  if (k.leads / k.sessions >= avg) return { to: 'new', text: 'Converts at or above average. Give it an ad set of its own.' };
+  return { text: 'Converts below average. Exclude it if you do not sell this, or place it with a matching page.' };
 }
 // Paid keyword actions: GA4 Google Ads visits and lead events by keyword, sorted into the campaign structure. GA4 carries no cost per keyword.
 function seOptimize(accountId){
@@ -36884,11 +36915,11 @@ function seOptimize(accountId){
     else o.action = 'Keep';
     o.move = o.set && !o.brand && tidy(o.set) !== tidy(o.adgroup) ? o.set : null;
   });
-  const sets = {}; list.forEach(o => { (sets[o.set || 'Not in the structure'] = sets[o.set || 'Not in the structure'] || []).push(o); });
+  const sets = {}; list.forEach(o => { (sets[o.set || 'Not in a defined ad set'] = sets[o.set || 'Not in a defined ad set'] || []).push(o); });
   const order = ['Brand Core', 'Brand Extended'];
   const adsets = Object.entries(sets).map(([name, a]) => { const t = sum(a); const isBrand = order.includes(name); const b = bench[isBrand ? 'brand' : 'non']; const avg = b.sessions ? b.leads / b.sessions : 0; const r = t.sessions ? t.leads / t.sessions : 0;
-    const advice = name === 'Not in the structure' ? 'Paid keywords that match no ad set. Place each one or exclude it.' : t.sessions < 100 ? 'Too few paid visits to judge.' : !t.leads ? 'No leads. Pause and check the landing page before spending more.' : r >= avg * 1.3 ? 'Converts well above average. Move budget here first.' : r <= avg * 0.5 ? 'Converts well below average. Lower bids and fix the landing page.' : 'Near average. Hold budget and test ads and landing pages.';
-    return { name, sessions: t.sessions, leads: t.leads, rate: rate(t), advice, count: a.length, keywords: a.sort((x, y) => y.sessions - x.sessions).slice(0, 200).map(o => ({ keyword: o.keyword, campaign: o.campaign, adgroup: o.adgroup, sessions: Math.round(o.sessions), leads: Math.round(o.leads), rate: o.rate, action: o.action, move: o.move })) };
+    const advice = name === 'Not in a defined ad set' ? 'These match no ad set. Use the recommendation on each one to place or exclude it.' : t.sessions < 100 ? 'Too few paid visits to judge.' : !t.leads ? 'No leads. Pause and check the landing page before spending more.' : r >= avg * 1.3 ? 'Converts well above average. Move budget here first.' : r <= avg * 0.5 ? 'Converts well below average. Lower bids and fix the landing page.' : 'Near average. Hold budget and test ads and landing pages.';
+    return { name, sessions: t.sessions, leads: t.leads, rate: rate(t), advice, count: a.length, keywords: a.sort((x, y) => y.sessions - x.sessions).slice(0, 200).map(o => ({ keyword: o.keyword, campaign: o.campaign, adgroup: o.adgroup, sessions: Math.round(o.sessions), leads: Math.round(o.leads), rate: o.rate, action: o.action, move: o.move, suggest: name === 'Not in a defined ad set' ? seSuggestSet(o, themes, bench.non.sessions ? bench.non.leads / bench.non.sessions : 0) : undefined })) };
   }).sort((a, b) => (order.indexOf(a.name) + 1 || 9) - (order.indexOf(b.name) + 1 || 9) || b.sessions - a.sessions);
   const add = themes.filter(t => !t.bought).map(t => ({ term: t.term, adset: t.adset }));
   const counts = {}; list.forEach(o => { counts[o.action] = (counts[o.action] || 0) + 1; });
@@ -36901,7 +36932,7 @@ function seOptimize(accountId){
       const top = Object.values(g).sort((a, b) => b.spend - a.spend)[0]; return top && top.spend ? { channel: ch, spend: Math.round(top.spend), leads: Math.round(top.leads), cpl: top.leads ? Math.round(top.spend / top.leads) : null } : null; }).filter(Boolean);
   } catch (e){}
   const tot = sum(list);
-  return { ready: true, basis, events: basis === 'defined' ? def.events : [], source: w.source, from, to, sessions: Math.round(tot.sessions), leads: Math.round(tot.leads), rate: rate(tot), counts, adsets, add, cost, bench: { brand: rate(bench.brand), non: rate(bench.non) }, negatives: themeRows.filter(r => r.status === 'negative').map(r => r.term) };
+  return { ready: true, basis, events: basis === 'defined' ? def.events : [], source: w.source, from, to, sessions: Math.round(tot.sessions), leads: Math.round(tot.leads), rate: rate(tot), counts, adsets, add, cost, bench: { brand: rate(bench.brand), non: rate(bench.non) }, sets: Array.from(new Set(themes.map(t => t.adset))), negatives: themeRows.filter(r => r.status === 'negative').map(r => r.term) };
 }
 // Brand Extended = the company's short name plus a content theme ("acme cruises"). A tier the team chose always wins.
 function seBrandExt(b, account, themeRows){
