@@ -19658,6 +19658,16 @@ function fillForecastSeriesFromPlatform(accountId, S){
     S.impressions[d] = (S.impressions[d] || 0) + (Number(r.impressions) || 0); S.spend[d] = (S.spend[d] || 0) + (Number(aliasVal(r, 'budget')) || 0);
   });
 }
+// Lead to booking uses sales leads only (Todd, 2026-12-26): Prospect leads (email signups and the like) and calls are left out.
+// Calls are forecast on their own from the call center file.
+function leadIsSales(leadType, formName, source){ return String(leadType || '') !== 'Prospect' && !/(^|[^a-z])(calls?|phone|invoca|ringcentral)([^a-z]|$)/i.test(String(formName || '') + ' ' + String(source || '')); }
+// Share of all leads on file that are sales leads, last 12 months. Applied to visit and impression lead rates, which count every lead.
+function salesLeadShare(accountId){
+  try { const now = new Date(); const last = now.getUTCFullYear() * 12 + now.getUTCMonth(); let all = 0, sales = 0;
+    db.prepare('SELECT year, month, leadType, formName, source, count FROM account_lead_counts WHERE accountId = ?').all(accountId).forEach(r => { const i = Number(r.year) * 12 + Number(r.month) - 1; if (i <= last - 12 || i > last) return; const n = Number(r.count) || 0; all += n; if (leadIsSales(aliasVal(r, 'leadType'), aliasVal(r, 'formName'), r.source)) sales += n; });
+    return all > 0 && sales > 0 ? sales / all : 1; } catch (e){ return 1; }
+}
+function calibrateSales(S, opts){ return forecastEngine.calibrate(S.salesLeads && Object.keys(S.salesLeads).length ? Object.assign({}, S, { leads: S.salesLeads }) : S, opts); }
 function buildForecastSeries(accountId){
   const key = (y, m) => `${y}-${String(m).padStart(2, '0')}`;
   const S = { impressions: {}, spend: {}, visits: {}, leads: {}, revenue: {}, transactions: {} };
@@ -19672,17 +19682,20 @@ function buildForecastSeries(accountId){
   sotWebUserRows(accountId).forEach(r => {
     const k = key(r.year, r.month); S.visits[k] = (S.visits[k] || 0) + (Number(r.users) || 0);
   });
+  S.salesLeads = {};
   db.prepare('SELECT * FROM account_lead_counts WHERE accountId = ?').all(accountId).forEach(r => {
     const k = key(r.year, r.month);
-    const c = S.leads[k] || (S.leads[k] = { total: 0, byType: {} });
+    (leadIsSales(aliasVal(r, 'leadType'), aliasVal(r, 'formName'), r.source) ? [S.leads, S.salesLeads] : [S.leads]).forEach(into => {
+    const c = into[k] || (into[k] = { total: 0, byType: {} });
     const n = Number(r.count) || 0; c.total += n;
     const lt = aliasVal(r, 'leadType') || 'Unassigned'; const adc = aliasVal(r, 'avgDaysToConvert');
     const t = c.byType[lt] || (c.byType[lt] = { count: 0, bookings: null, avgDays: null, _dw: 0 });
     t.count += n;
     if (r.bookings != null) t.bookings = (t.bookings || 0) + (Number(r.bookings) || 0);
     if (adc != null && n > 0){ t._dw += (Number(adc) || 0) * n; }
+    });
   });
-  Object.values(S.leads).forEach(c => Object.values(c.byType).forEach(t => { t.avgDays = t.count > 0 && t._dw > 0 ? t._dw / t.count : null; delete t._dw; }));
+  [S.leads, S.salesLeads].forEach(m => Object.values(m).forEach(c => Object.values(c.byType).forEach(t => { t.avgDays = t.count > 0 && t._dw > 0 ? t._dw / t.count : null; delete t._dw; })));
   storyTxnRows(accountId).rows.forEach(r => {
     const k = key(r.year, r.month);
     S.transactions[k] = (S.transactions[k] || 0) + r.transactions;
@@ -19702,7 +19715,7 @@ function storyFallbackAov(accountId, year){
 }
 function getForecastCalibration(accountId, asOf){
   const when = asOf || new Date();
-  return forecastEngine.calibrate(buildForecastSeries(accountId), { asOf: when, fallbackAov: storyFallbackAov(accountId, when.getUTCFullYear()) });
+  return calibrateSales(buildForecastSeries(accountId), { asOf: when, fallbackAov: storyFallbackAov(accountId, when.getUTCFullYear()) });
 }
 
 // The plan as loaded: every month from this month on that has planned
@@ -20453,7 +20466,7 @@ function buildStrategyCards(accountId, spec, only){
     const curKey = today.slice(0, 7);
     // Booked to date per month (daily model, through today).
     const bookedOf = k => { let n = 0, any = false; Object.keys(dd).forEach(d => { if (d.slice(0, 7) === k && d <= today && dd[d].revenue != null){ n += dd[d].revenue; any = true; } }); return any ? n : null; };
-    const cal = gpCached('cal|' + accountId, 300000, () => forecastEngine.calibrate(S, { asOf: new Date(today + 'T00:00:00Z'), fallbackAov: storyFallbackAov(accountId, yrNow) }));
+    const cal = gpCached('cal|' + accountId, 300000, () => calibrateSales(S, { asOf: new Date(today + 'T00:00:00Z'), fallbackAov: storyFallbackAov(accountId, yrNow) }));
     const planMonths = monthsAll.filter(k => k >= curKey).map(k => ({ month: k, impressions: Math.round(S.impressions[k] || 0), spend: Math.round(S.spend[k] || 0) })).filter(m => m.impressions > 0 || m.spend > 0);
     const f = planMonths.length ? forecastEngine.forecast(cal, { months: planMonths }) : null;
     const fm = {}; if (f) f.months.forEach(m => { if (m.revenue) fm[m.month] = m.revenue; });
@@ -21406,7 +21419,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-sepack-39';
+const BUILD_STAMP = '2026-12-31-sepack-41';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -23683,7 +23696,7 @@ function buildStoryForecastVsTarget(accountId, opts){
   const asOf = opts.asOf; const curYear = asOf.getUTCFullYear();
   const { target: tRow, baseline: bRow } = storyPlanRows(accountId, curYear);
   const S = buildForecastSeries(accountId);
-  const cal = forecastEngine.calibrate(S, { asOf, fallbackAov: storyFallbackAov(accountId, curYear) });
+  const cal = calibrateSales(S, { asOf, fallbackAov: storyFallbackAov(accountId, curYear) });
   const cur = `${curYear}-${String(asOf.getUTCMonth() + 1).padStart(2, '0')}`;
   const keys = Array.from(new Set(Object.keys(S.impressions).concat(Object.keys(S.spend)))).filter(k => k >= cur).sort();
   const months = keys.map(k => ({ month: k, impressions: Math.round(S.impressions[k] || 0), spend: Math.round(S.spend[k] || 0) })).filter(m => m.impressions > 0 || m.spend > 0);
@@ -23902,7 +23915,9 @@ function buildMediaScience(accountId, opts){
   sotLeadRows(accountId).forEach(r => {
     if (!wset.has(key(r.year, r.month))) return; const t = String(aliasVal(r, 'leadType') || '') === 'Registration' ? 'Growth' : String(aliasVal(r, 'leadType') || 'Other');
     const n = Number(r.count) || 0, b = Number(r.bookings) || 0, dd = aliasVal(r, 'avgDaysToConvert');
-    const x = byType[t] = byType[t] || { leadType: t, leads: 0, bookings: 0 }; x.leads += n; x.bookings += b; lead.leads += n; lead.bookings += b;
+    const x = byType[t] = byType[t] || { leadType: t, leads: 0, bookings: 0 }; x.leads += n; x.bookings += b;
+    if (!leadIsSales(aliasVal(r, 'leadType'), aliasVal(r, 'formName'), r.source)) return;
+    lead.leads += n; lead.bookings += b;
     if (dd != null && b > 0){ lead.weightedDays += Number(dd) * b; lead.dayN += b; }
   });
   const leadToBooking = lead.leads ? { leads: lead.leads, bookings: lead.bookings, ratePct: Math.round((lead.bookings / lead.leads) * 1000) / 10, avgDaysToConvert: lead.dayN ? Math.round(lead.weightedDays / lead.dayN) : null, byType: Object.values(byType).map(t => Object.assign(t, { ratePct: t.leads ? Math.round((t.bookings / t.leads) * 1000) / 10 : null })) } : null;
@@ -24194,7 +24209,7 @@ function buildGrowthOutlook(accountId, asOfDate, totals, leadToBooking, dpRows){
   O.loopMapNote = 'Loop stages come from a default channel map, not from stage tags on the campaigns.';
   const ytdLeads = dpRows.filter(r => String(r.k).slice(0, 4) === yr).reduce((n, r) => n + (r.leads || 0), 0);
   const hasYtd = dpRows.some(r => String(r.k).slice(0, 4) === yr);
-  const i2l = totals && totals.impressions ? totals.leads / totals.impressions : null;
+  const i2l = totals && totals.impressions ? totals.leads / totals.impressions * salesLeadShare(accountId) : null;
   const l2b = leadToBooking && leadToBooking.ratePct != null ? leadToBooking.ratePct / 100 : null;
   let rps = null, roas = null, cac = null, cacDelta = null, roasDelta = null;
   try { const dm = buildStoryDemand(accountId, { asOf: asOfDate, months: 12 }); const o = dm && dm.outcomes; if (o){ rps = o.transactions ? o.revenue / o.transactions : null; roas = o.roas; cac = o.cac; roasDelta = o.deltaPct && o.deltaPct.roas; cacDelta = o.deltaPct && o.deltaPct.cac; } } catch (e){}
@@ -24356,7 +24371,7 @@ function planApplyMinimums(spend, minimums){
 // made one campaign look 5% of the users target and 58% of transactions. Here impressions flow to sessions to leads to transactions to revenue once.
 function planCampaignCoverage(accountId, year){
   const asOf = new Date(); const S = buildForecastSeries(accountId);
-  const cal = forecastEngine.calibrate(S, { asOf, fallbackAov: storyFallbackAov(accountId, year) });
+  const cal = calibrateSales(S, { asOf, fallbackAov: storyFallbackAov(accountId, year) });
   const rows = db.prepare('SELECT cpd.*, c.startDate AS cStart, c.name AS cName FROM channel_planning_details cpd JOIN campaigns c ON c.id = cpd.campaignId WHERE c.accountId = ? AND COALESCE(c.isAdHoc, 0) = 0 AND COALESCE(c.cancelled, 0) = 0').all(accountId);
   const byMonth = {}, byChannel = {}, campaigns = new Set(); let lines = 0;
   rows.forEach(r => {
@@ -24917,7 +24932,7 @@ function planScenarioCompute(accountId, input){
   const PM = Array.isArray(input.periodMonths) ? input.periodMonths.filter(k => /^\d{4}-\d{2}$/.test(String(k))) : []; const periodN = PM.length || 12;
   const cpmMult = Number(input.cpmMult) > 0 ? Number(input.cpmMult) : 1;
   const S = memo('S', () => buildForecastSeries(accountId));
-  const cal = memo('cal' + year, () => forecastEngine.calibrate(S, { asOf, fallbackAov: storyFallbackAov(accountId, year) }));
+  const cal = memo('cal' + year, () => calibrateSales(S, { asOf, fallbackAov: storyFallbackAov(accountId, year) }));
   const W12 = Array.isArray(input.windowKeys) && input.windowKeys.length ? input.windowKeys.slice() : storyMonthKeys(asOf, 12);
   // baseline channel facts over the last 12 complete months
   let anyMix = false;
@@ -25363,7 +25378,7 @@ function buildGrowthStory(accountId, asOfDate){
   const asOf = asOfDate; const curYear = asOf.getUTCFullYear(); const mi = asOf.getUTCMonth();
   const mk = (y, m) => `${y}-${String(m).padStart(2, '0')}`; const cur = mk(curYear, mi + 1);
   const S = buildForecastSeries(accountId);
-  const cal = forecastEngine.calibrate(S, { asOf, fallbackAov: storyFallbackAov(accountId, curYear) });
+  const cal = calibrateSales(S, { asOf, fallbackAov: storyFallbackAov(accountId, curYear) });
   const keys = Array.from(new Set(Object.keys(S.impressions).concat(Object.keys(S.spend)))).filter(k => k >= cur).sort();
   const months = keys.map(k => ({ month: k, impressions: Math.round(S.impressions[k] || 0), spend: Math.round(S.spend[k] || 0) })).filter(m => m.impressions > 0 || m.spend > 0);
   const f = months.length ? forecastEngine.forecast(cal, { months }) : null;
@@ -25436,7 +25451,7 @@ function buildGrowthPerformance(accountId, opts){
   const key = (y, m) => `${y}-${String(m).padStart(2, '0')}`;
   const dp = db.prepare("SELECT * FROM account_digital_performance WHERE accountId = ? AND grain = 'overview'").all(accountId).map(r => ({ k: key(r.year, r.month), channel: aliasVal(r, 'channel'), impressions: Number(r.impressions) || 0, clicks: Number(r.clicks) || 0, spend: Number(r.spend) || 0, leads: Number(r.leads) || 0, calls: Number(r.calls) || 0 }));
   const users = sotWebUserRows(accountId).map(r => ({ k: key(r.year, r.month), users: Number(r.users) || 0 }));
-  const leadRows = sotLeadRows(accountId).map(r => ({ k: key(r.year, r.month), type: String(aliasVal(r, 'leadType') || '') === 'Registration' ? 'Growth' : String(aliasVal(r, 'leadType') || 'Other'), count: Number(r.count) || 0, bookings: Number(r.bookings) || 0, days: aliasVal(r, 'avgDaysToConvert') }));
+  const leadRows = sotLeadRows(accountId).map(r => ({ sales: leadIsSales(r.leadType, r.formName, r.source), k: key(r.year, r.month), type: String(aliasVal(r, 'leadType') || '') === 'Registration' ? 'Growth' : String(aliasVal(r, 'leadType') || 'Other'), count: Number(r.count) || 0, bookings: Number(r.bookings) || 0, days: aliasVal(r, 'avgDaysToConvert') }));
   const latestAll = dp.map(r => r.k).concat(users.map(r => r.k)).concat(leadRows.map(r => r.k)).sort().pop() || null;
   const win = storyWindowEndingAtData(asOfDate, months, latestAll); const wset = new Set(win); const pset = new Set(win.map(k => storyShiftYear(k, -1)));
   const sum = (rows, set, f) => rows.filter(r => set.has(r.k)).reduce((n, r) => n + r[f], 0);
@@ -25449,7 +25464,7 @@ function buildGrowthPerformance(accountId, opts){
   const trend = win.map(k => ({ month: k, impressions: sum(dp, new Set([k]), 'impressions'), visits: users.some(u => u.k === k) ? sum(users, new Set([k]), 'users') : null, leads: sum(dp, new Set([k]), 'leads'), spend: sum(dp, new Set([k]), 'spend') }));
   // Lifecycle
   const l = { leads: 0, bookings: 0, wd: 0, wn: 0 }; const byType = {}; const byMonth = {};
-  leadRows.filter(r => wset.has(r.k)).forEach(r => { l.leads += r.count; l.bookings += r.bookings; if (r.days != null && r.bookings > 0){ l.wd += Number(r.days) * r.bookings; l.wn += r.bookings; }
+  leadRows.filter(r => wset.has(r.k)).forEach(r => { if (r.sales === false) return; l.leads += r.count; l.bookings += r.bookings; if (r.days != null && r.bookings > 0){ l.wd += Number(r.days) * r.bookings; l.wn += r.bookings; }
     const t = byType[r.type] = byType[r.type] || { leadType: r.type, leads: 0, bookings: 0, wd: 0, wn: 0 }; t.leads += r.count; t.bookings += r.bookings; if (r.days != null && r.bookings > 0){ t.wd += Number(r.days) * r.bookings; t.wn += r.bookings; }
     const m = byMonth[r.k] = byMonth[r.k] || { month: r.k, leads: 0, bookings: 0 }; m.leads += r.count; m.bookings += r.bookings; });
   const typeRows = Object.values(byType).map(t => ({ leadType: t.leadType, leads: t.leads, bookings: t.bookings, ratePct: t.leads ? Math.round((t.bookings / t.leads) * 1000) / 10 : null, avgDaysToConvert: t.wn ? Math.round(t.wd / t.wn) : null }));
@@ -35912,12 +35927,13 @@ function seValuePerClick(accountId){
     const to = pdToday(); const from = pdAddDays(to, -90);
     const r = db.prepare("SELECT SUM(sessions) AS s, SUM(keyevents) AS k FROM account_ga4_daily WHERE accountid = ? AND lower(channelgroup) = 'organic search' AND day >= ? AND day <= ?").get(accountId, from, to);
     const s = Number(r && r.s) || 0, k = Number(r && r.k) || 0;
-    if (s >= 200 && k > 0){ out.convRate = k / s; out.basis.conv = `${Math.round(s).toLocaleString('en-US')} organic sessions and ${Math.round(k).toLocaleString('en-US')} key events, last 90 days of GA4`; }
+    out.salesShare = salesLeadShare(accountId);
+    if (s >= 200 && k > 0){ out.convRate = k / s * out.salesShare; out.basis.conv = `${Math.round(s).toLocaleString('en-US')} organic sessions and ${Math.round(k).toLocaleString('en-US')} key events, last 90 days of GA4, cut to the ${Math.round(out.salesShare * 100)}% of leads that are not prospects or calls`; }
     else out.missing.push('GA4 organic sessions and key events');
   } catch (e){ out.missing.push('GA4 organic sessions and key events'); }
   try {
     const d = buildMediaScience(accountId, { asOf: new Date(), months: 12 }); const l = d && d.core && d.core.leadToBooking;
-    if (l && l.ratePct != null && l.leads >= 30){ out.leadToBooking = l.ratePct / 100; out.basis.l2b = `${l.bookings} bookings from ${l.leads} leads, last 12 months`; }
+    if (l && l.ratePct != null && l.leads >= 30){ out.leadToBooking = l.ratePct / 100; out.basis.l2b = `${l.bookings} bookings from ${l.leads} leads, last 12 months, prospects and calls left out`; }
     else out.missing.push('lead to booking rate');
   } catch (e){ out.missing.push('lead to booking rate'); }
   try {
@@ -37174,11 +37190,12 @@ function seKeywordEconomics(accountId, vpcParts){
     const o = seOptimize(accountId, { years: true }); const sets = {}; let ns = 0, nl = 0;
     (o.adsets || []).forEach(a => { sets[a.name] = a; if (!/^Brand /.test(a.name)){ ns += a.sessions; nl += a.leads; } });
     const l2b = vpcParts && vpcParts.leadToBooking, rpb = vpcParts && vpcParts.revenuePerBooking;
-    out.rateFor = adset => { const a = sets[adset]; if (a && a.sessions >= 100 && a.leads > 0) return { rate: a.leads / a.sessions, from: a.name + ' ad set' }; return ns >= 100 && nl > 0 ? { rate: nl / ns, from: 'all non-brand paid keywords' } : null; };
-    const c = (o.cost || []).find(x => x.channel === 'Non-Brand Search'); if (c && c.cpl && l2b) out.costPerBooking = c.cpl / l2b;
+    const share = vpcParts && vpcParts.salesShare || 1;
+    out.rateFor = adset => { const a = sets[adset]; if (a && a.sessions >= 100 && a.leads > 0) return { rate: a.leads / a.sessions * share, from: a.name + ' ad set' }; return ns >= 100 && nl > 0 ? { rate: nl / ns * share, from: 'all non-brand paid keywords' } : null; };
+    const c = (o.cost || []).find(x => x.channel === 'Non-Brand Search'); if (c && c.cpl && l2b) out.costPerBooking = c.cpl / (l2b * share);
     out.worth = (volume, adset) => { const r = out.rateFor(adset); return r && l2b && rpb && volume > 0 ? Math.round(volume * 12 * SE_TOP3_SHARE * r.rate * l2b * rpb) : null; };
     out.note = adset => { const r = out.rateFor(adset); if (!r) return null; const money = v => '$' + Math.round(v).toLocaleString('en-US');
-      return 'Visit to lead ' + (Math.round(r.rate * 1000) / 10) + '% (' + r.from + ', paid search, last year and this year).' + (out.costPerBooking ? ' Non-brand paid cost per booking about ' + money(out.costPerBooking) + (rpb ? ', against ' + money(rpb) + ' revenue per booking.' : '.') : ''); };
+      return 'Visit to sales lead ' + (Math.round(r.rate * 1000) / 10) + '% (' + r.from + ', paid search, last year and this year).' + (out.costPerBooking ? ' Non-brand paid cost per booking about ' + money(out.costPerBooking) + (rpb ? ', against ' + money(rpb) + ' revenue per booking.' : '.') : ''); };
     out.ready = !!(l2b && rpb && ns >= 100 && nl > 0);
   } catch (e){ console.warn('[se-economics]', e && e.message); }
   return out;
