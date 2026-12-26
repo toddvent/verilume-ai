@@ -21427,7 +21427,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-sepack-42';
+const BUILD_STAMP = '2026-12-31-sepack-43';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -66937,7 +66937,7 @@ async function srAnalyzeSite(site){
   const hosts = new Set(); (html.match(/href=["']https?:\/\/[^"'#?]+/gi) || []).forEach(h => { try { hosts.add(new URL(h.replace(/^href=["']/i, '')).hostname.replace(/^www\./, '')); } catch (e){} });
   const base = u.hostname.replace(/^www\./, '');
   const rootOf = h => h.split('.').slice(-2).join('.');
-  const bookingHosts = [...hosts].filter(h => /book|reserv|res\.|secure|checkout|cruise|tour|trip/i.test(h) && h !== base && (rootOf(h) === rootOf(base) || /book|reserv/i.test(h))).slice(0, 6);
+  const bookingHosts = [...hosts].filter(h => /book|reserv|res\.|secure|checkout|cruise|tour|trip/i.test(h) && !/(^|\.)(facebook|fb|instagram|messenger|whatsapp|youtube|twitter|linkedin|tiktok|pinterest|google)\.(com|net|me)$/i.test(h) && h !== base && (rootOf(h) === rootOf(base) || /book|reserv/i.test(h))).slice(0, 6);
   const findings = [];
   const blockedAi = robots.bots.filter(b => b.state === 'blocked' && b.id !== 'CCBot');
   if (blockedAi.length) findings.push({ level: 'high', text: `robots.txt blocks ${blockedAi.map(b => b.id).join(', ')}. Those AI products cannot read the site, so they answer from other sources.`, fix: 'Allow the crawlers that power AI answers. Block only what you must.' });
