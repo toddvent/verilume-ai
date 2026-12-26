@@ -21374,7 +21374,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-sepack-26';
+const BUILD_STAMP = '2026-12-31-sepack-27';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -26735,7 +26735,7 @@ function gscContextBlock(accountId, question){
   if (!has) return 'SEARCH EVERYWHERE: no Search Console data has been uploaded for this account.';
   if (question && !GSC_ASK_RE.test(question)) return 'SEARCH EVERYWHERE: Search Console data is on file (organic clicks and impressions, brand and non-brand demand, product groups, priorities). Ask about search to see it.';
   const account = db.prepare('SELECT * FROM accounts WHERE accountId = ?').get(accountId) || {};
-  const d = gscPayload({ url: '/' }, accountId, account); const L = [];
+  const d = gscPayload({ url: '/' }, accountId, account, true); const L = [];
   const f = n => Math.round(Number(n) || 0).toLocaleString('en-US');
   L.push(`SEARCH EVERYWHERE (organic Google search, from uploaded Search Console files; data through ${d.range && d.range.dataThrough || 'unknown'}; period ${d.range && d.range.label}). Numbers are from the account's records only; never estimate beyond them.`);
   const c = d.cards || {};
@@ -26775,7 +26775,7 @@ function sgServerState(accountId, account){
   }
   const sig = {};
   try {
-    const d = gscPayload({ url: '/' }, accountId, account || {});
+    const d = gscPayload({ url: '/' }, accountId, account || {}, true);
     if (d && !d.empty){
       sig.seo_gsc = { r: 'done', note: 'Search Console data is loaded' };
       const h = d.health; if (h && h.indexed != null){ const tot = (h.indexed || 0) + (h.notIndexed || 0); if (tot){ const pct = h.indexed / tot * 100; const fix = (h.issues || []).filter(i => i.tier === 'fix').length; sig.seo_health = { r: pct >= 90 && !fix ? 'done' : pct >= 60 ? 'started' : 'none', note: Math.round(pct) + '% of checked pages indexed' + (fix ? ', ' + fix + ' to fix' : '') }; } }
@@ -35760,7 +35760,7 @@ function gscWebSum(accountId, from, to){
   const r = db.prepare("SELECT SUM(clicks) AS c, SUM(impressions) AS i, COUNT(*) AS n FROM gsc_daily WHERE accountId = ? AND series = 'web' AND day >= ? AND day <= ?").get(accountId, from, to);
   const c = Number(r && r.c) || 0, i = Number(r && r.i) || 0; return { clicks: c, impressions: i, ctr: i ? c / i : null, days: Number(r && r.n) || 0 };
 }
-function gscPayload(req, accountId, account){
+function gscPayload(req, accountId, account, lite){
   const status = gscStatus(accountId);
   let connection = null; try { const v = googleConnectionView(accountId, 'gsc'); connection = { connected: v.connected, lastError: v.lastError, resourceName: v.resourceName }; } catch (e){}
   if (!status.hasData) return { status, empty: true, connection };
@@ -35771,8 +35771,8 @@ function gscPayload(req, accountId, account){
   const brandReady = terms.confirmed.length > 0;
   if (brandReady && db.prepare("SELECT 1 FROM gsc_rows WHERE accountId = ? AND kind = 'queries' AND isBrand IS NULL LIMIT 1").get(accountId)) gscReclassify(accountId);
   try { if (aicSiteHost(account) && seNamesDue(accountId)) seNamesStart(accountId, account); } catch (e){ console.warn('[se-names] page start:', e && e.message); } // opening the page builds the list when none exists yet
-  try { out.optimize = seOptimize(accountId); } catch (e){ console.warn('[se-optimize]', e && e.message); }
-  try { out.themes = seThemes(accountId); out.campaign = seCampaign(accountId); } catch (e){ console.warn('[se-names] themes:', e && e.message); }
+  if (!lite) try { out.optimize = seOptimize(accountId); } catch (e){ console.warn('[se-optimize]', e && e.message); }
+  if (!lite) try { out.themes = seThemes(accountId); out.campaign = seCampaign(accountId); } catch (e){ console.warn('[se-names] themes:', e && e.message); }
   gscSyncPriorities(accountId);
   try { gscSeedBestPractices(accountId); } catch (e){ console.warn('[search] best practices not seeded:', e.message); }
   const priorities = gscPrioritiesList(accountId);
@@ -36030,7 +36030,7 @@ function seDashboard(req, accountId, account){
   const status = gscStatus(accountId);
   const out = { status, generatedAt: new Date().toISOString() };
   if (!status.hasData){ out.empty = true; }
-  let page = null; try { page = gscPayload(req, accountId, account); } catch (e){ console.warn('[se-dashboard] page failed:', e.message); }
+  let page = null; try { page = gscPayload(req, accountId, account, true); } catch (e){ console.warn('[se-dashboard] page failed:', e.message); }
   if (page && !page.empty){
     out.page = { range: page.range, cards: page.cards, charts: page.charts, topNonBrand: page.topNonBrand, brandSplit: page.brandSplit, health: page.health, ai: page.ai, groups: page.groups, brand: { confirmedCount: page.brand && page.brand.confirmedCount }, reads: page.reads,
       priorities: page.priorities ? { totalOpen: page.priorities.totalOpen, active: page.priorities.active, waiting: page.priorities.waiting, done: page.priorities.done, limit: page.priorities.limit } : null };
@@ -36392,8 +36392,11 @@ function serpQuestionKeywords(accountId){
 // Ad set keywords go first, one per ad set in turn, so every ad set is covered before any gets a second search.
 function serpAdSetKeywords(accountId){
   try {
-    const sets = seCampaign(accountId).nonBrand.map(g => ({ name: g.name, terms: g.themes.map(t => t.term) })); const out = [];
-    for (let i = 0; sets.some(x => i < x.terms.length); i++) sets.forEach(x => { if (i < x.terms.length) out.push({ keyword: x.terms[i], adset: x.name }); });
+    const sets = {}; db.prepare("SELECT term, adset, status, pinned FROM search_themes WHERE accountid = ? AND status IN ('approved', 'suggested') ORDER BY createdat").all(accountId)
+      .sort((a, b) => (b.status === 'approved') - (a.status === 'approved') || (Number(b.pinned) || 0) - (Number(a.pinned) || 0))
+      .forEach(r => { const n = r.adset || 'Other themes'; (sets[n] = sets[n] || []).push(r.term); });
+    const list = Object.entries(sets), out = [];
+    for (let i = 0; list.some(([, t]) => i < t.length); i++) list.forEach(([name, t]) => { if (i < t.length) out.push({ keyword: t[i], adset: name }); });
     return out;
   } catch (e){ console.warn('[se-rank] ad sets:', e && e.message); return []; }
 }
@@ -37004,7 +37007,7 @@ function seThemes(accountId){
 // Search Everywhere card downloads (share icon): Excel, CSV and PDF built from the same payload the page shows.
 function gscCardExport(req, accountId, card){
   const account = db.prepare('SELECT * FROM accounts WHERE accountId = ?').get(accountId);
-  const d = account ? gscPayload(req, accountId, account) : null;
+  const d = account ? gscPayload(req, accountId, account, true) : null;
   if (!d || d.empty || !d.range) return null;
   const pc = (v, n) => v == null ? '' : (v * 100).toFixed(n == null ? 2 : n) + '%';
   const ctx = [['Account', accountId], ['Period', d.range.label], ['Compared with', d.range.compLabel], ['Source', 'Google Search Console'], ['Generated', new Date().toISOString().slice(0, 10)]];
