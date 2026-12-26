@@ -7953,6 +7953,7 @@ createTableIfNeeded(`
 `);
 ensureColumn('marketing_projects', 'area', 'TEXT');
 ensureColumn('marketing_projects', 'sourcekey', 'TEXT');
+ensureColumn('marketing_projects', 'worktype', 'TEXT');
 db.exec(`
   CREATE TABLE IF NOT EXISTS marketing_project_tasks (
     id TEXT PRIMARY KEY, accountId TEXT NOT NULL, projectid TEXT NOT NULL, title TEXT NOT NULL, status TEXT, assignee TEXT, due TEXT,
@@ -7967,21 +7968,37 @@ const MARKETING_TASK_STATUSES = ['To do', 'In progress', 'Blocked', 'Done'];
 const MARKETING_PROJECT_AREAS = [
   { key: 'project', label: 'Marketing Project' }, { key: 'search', label: 'Search Everywhere' }, { key: 'train', label: 'Train the Brain' }
 ];
+const MARKETING_WORK_TYPES = ['content', 'partnerships', 'technical'];
+// Search work type: the team's choice if set, otherwise read from where the project came from.
+function marketingWorkType(r, prio){
+  if (marketingProjectArea(r.area) !== 'search') return '';
+  if (MARKETING_WORK_TYPES.includes(r.worktype)) return r.worktype;
+  let k = String(r.sourcekey || '');
+  if (k.indexOf('srch:') === 0){
+    k = String((prio || {})[k.slice(5)] || '');
+    if (k.indexOf('bp:') === 0){ k = k.slice(3); if (['seo_gbp', 'seo_nap', 'seo_reviews', 'seo_links', 'geo_third', 'geo_cited', 'geo_listings'].includes(k)) return 'partnerships'; return seTechKeys().has(k) ? 'technical' : 'content'; }
+    return 'content';
+  }
+  if (/^(reddit:|redditplan|target:|fix:se-mentions)/.test(k)) return 'partnerships';
+  if (/^(se:(site|scan|index|speed)|ilink:|fix:se-(health|speed|links|competitors))/.test(k)) return 'technical';
+  return 'content';
+}
 function marketingProjectArea(a){ return a === 'search' || a === 'train' ? a : 'project'; }
-function marketingProjectOut(r, tasks){
+function marketingProjectOut(r, tasks, prio){
   const n = v => { const x = Number(v); return Number.isFinite(x) && x >= 1 && x <= 5 ? Math.round(x) : null; };
   const impact = n(r.impact), effort = n(r.effort), urgency = n(r.urgency);
   const score = Math.round(((impact || 3) * (urgency || 3) / (effort || 3)) * 10) / 10;
   return { id: r.id, name: r.name, supports: r.supports || '', assetTypes: r.assettypes || '', delivery: r.delivery || '', productGroup: r.productgroup || '', creativeGroup: r.creativegroup || '',
     impact, effort, urgency, scored: !!(impact && effort && urgency), score, status: r.status || 'Backlog', owner: r.owner || '', notes: r.notes || '', createdBy: r.createdby || '', created: r.created, updated: r.updated,
-    area: marketingProjectArea(r.area), sourceKey: r.sourcekey || '',
+    area: marketingProjectArea(r.area), sourceKey: r.sourcekey || '', workType: marketingWorkType(r, prio),
     tasks: (tasks || []).map(t => ({ id: t.id, title: t.title, status: MARKETING_TASK_STATUSES.includes(t.status) ? t.status : 'To do', assignee: t.assignee || '', due: t.due || '' })),
     taskCount: (tasks || []).length, taskDone: (tasks || []).filter(t => t.status === 'Done').length };
 }
 function marketingProjectsFor(accountId){
   const taskRows = db.prepare('SELECT * FROM marketing_project_tasks WHERE accountId = ?').all(accountId);
   const byProject = {}; taskRows.sort((a, b) => String(a.created).localeCompare(String(b.created))).forEach(t => { (byProject[t.projectid] = byProject[t.projectid] || []).push(t); });
-  const rows = db.prepare('SELECT * FROM marketing_projects WHERE accountId = ?').all(accountId).map(r => marketingProjectOut(r, byProject[r.id]));
+  const prio = {}; try { db.prepare('SELECT id, sourceKey FROM search_priorities WHERE accountId = ?').all(accountId).forEach(x => { prio[x.id] = aliasVal(x, 'sourceKey'); }); } catch (e){}
+  const rows = db.prepare('SELECT * FROM marketing_projects WHERE accountId = ?').all(accountId).map(r => marketingProjectOut(r, byProject[r.id], prio));
   try { const dr = {}; db.prepare('SELECT taskid, draftjson FROM search_copy_drafts WHERE accountid = ?').all(accountId).forEach(x => { if (x.taskid) dr[x.taskid] = JSON.parse(x.draftjson); }); rows.forEach(p => p.tasks.forEach(t => { if (dr[t.id]) t.draft = dr[t.id]; })); } catch (e){}
   const open = r => r.status !== 'Done' && r.status !== 'Archived';
   rows.sort((a, b) => (open(b) - open(a)) || (b.score - a.score) || String(a.delivery || '9999').localeCompare(String(b.delivery || '9999')) || String(a.name).localeCompare(String(b.name)));
@@ -21427,7 +21444,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-sepack-44';
+const BUILD_STAMP = '2026-12-31-sepack-46';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -35021,6 +35038,46 @@ function gscIsBrandQuery(q, terms){
   }
   return false;
 }
+// Do not use (2026-12-26): a keyword the team rejects, with the reason. It is not suggested again, in either spelling, and the reason is given to the AI name build.
+createTableIfNeeded(`
+  CREATE TABLE IF NOT EXISTS search_exclusions (
+    id TEXT PRIMARY KEY, accountid TEXT NOT NULL, term TEXT NOT NULL, spell TEXT NOT NULL, kind TEXT, itemid TEXT, reason TEXT NOT NULL, decidedby TEXT, createdat TEXT NOT NULL
+  );
+`);
+const SE_EXCLUDE_REASONS = { generic: 'Too generic', notours: 'Not our product or service', irrelevant: 'Wrong meaning or audience', competitor: 'Competitor name', retired: 'No longer offered', legal: 'Legal or brand restriction' };
+function seSpellKey(v){ return gscNorm(v).replace(/ll(er|ers|ed|ing)\b/g, 'l$1'); }
+function seExclusions(accountId){ try { return db.prepare('SELECT * FROM search_exclusions WHERE accountid = ? ORDER BY createdat DESC').all(accountId); } catch (e){ return []; } }
+// A product name without the company's name could be anyone's search. It is only suggested when Search Console shows real clicks on it.
+const SE_NAME_MIN_CLICKS = 10;
+function seNameJustified(norm, source, lead, queries){
+  if (source !== 'Your product names' || !lead || norm.split(' ').includes(lead)) return true;
+  const n = ' ' + norm + ' '; return queries.reduce((t, q) => (' ' + gscNorm(q.k) + ' ').includes(n) ? t + q.c : t, 0) >= SE_NAME_MIN_CLICKS;
+}
+function seNever(accountId, b, actor){
+  const reason = String(b.reason || ''), id = String(b.id || ''), kind = b.kind === 'theme' ? 'theme' : 'brand';
+  if (!SE_EXCLUDE_REASONS[reason]) return { error: 'Choose a reason.' };
+  const table = kind === 'theme' ? 'search_themes' : 'search_brand_terms', col = kind === 'theme' ? 'accountid' : 'accountId';
+  const row = db.prepare(`SELECT id, term FROM ${table} WHERE id = ? AND ${col} = ?`).get(id, accountId); if (!row) return { error: 'That keyword is no longer on the list.' };
+  const spell = seSpellKey(row.term), now = new Date().toISOString();
+  // Both spellings go together (Traveller and Traveler).
+  [['search_brand_terms', 'accountId', 'brand'], ['search_themes', 'accountid', 'theme']].forEach(([t, c, k]) => {
+    db.prepare(`SELECT id, term, status FROM ${t} WHERE ${c} = ?`).all(accountId).forEach(r => {
+      if (r.status === 'rejected' || r.status === 'negative' || seSpellKey(r.term) !== spell) return;
+      db.prepare(`UPDATE ${t} SET status = 'rejected' WHERE id = ? AND ${c} = ?`).run(r.id, accountId);
+      db.prepare('INSERT INTO search_exclusions (id, accountid, term, spell, kind, itemid, reason, decidedby, createdat) VALUES (?,?,?,?,?,?,?,?,?)').run(generateId('SEX'), accountId, r.term, spell, k, r.id, reason, actor || '', now);
+    });
+  });
+  gscReclassify(accountId); gscSyncPriorities(accountId);
+  return { ok: true };
+}
+function seNeverUndo(accountId, b){
+  const x = db.prepare('SELECT * FROM search_exclusions WHERE id = ? AND accountid = ?').get(String(b.id || ''), accountId); if (!x) return { error: 'That keyword is no longer on the list.' };
+  if (x.kind === 'theme') db.prepare("UPDATE search_themes SET status = 'suggested', pinned = 1 WHERE id = ? AND accountid = ?").run(x.itemid, accountId);
+  else db.prepare("UPDATE search_brand_terms SET status = 'suggested', termSource = 'Restored by your team' WHERE id = ? AND accountId = ?").run(x.itemid, accountId);
+  db.prepare('DELETE FROM search_exclusions WHERE id = ? AND accountid = ?').run(x.id, accountId);
+  gscReclassify(accountId); gscSyncPriorities(accountId);
+  return { ok: true };
+}
 function gscConfirmedTerms(accountId){ return db.prepare("SELECT normTerm FROM search_brand_terms WHERE accountId = ? AND status = 'confirmed'").all(accountId).map(r => r.normTerm).filter(t => t.length >= 3); }
 // Words in non-brand queries that contain a confirmed brand name inside a longer word (for example a login or account name): suggest them for the team.
 function gscProposeVariants(accountId){
@@ -35041,6 +35098,8 @@ function gscAddTerm(accountId, term, status, source){
   const t = String(term || '').trim().slice(0, 80); const norm = gscNorm(t); if (norm.length < 3) return null;
   const ex = db.prepare('SELECT id, status FROM search_brand_terms WHERE accountId = ? AND normTerm = ?').get(accountId, norm);
   if (ex){ if (status === 'confirmed' && ex.status !== 'confirmed') db.prepare("UPDATE search_brand_terms SET status = 'confirmed' WHERE id = ?").run(ex.id); return ex.id; }
+  if (status === 'suggested' && seExclusions(accountId).some(x => x.spell === seSpellKey(t))) return null;
+  if (status === 'confirmed') seExclusions(accountId).filter(x => x.spell === seSpellKey(t)).forEach(x => db.prepare('DELETE FROM search_exclusions WHERE id = ? AND accountid = ?').run(x.id, accountId)); // a team add overrides an earlier Do not use
   const id = generateId('SBT'); db.prepare('INSERT INTO search_brand_terms (id, accountId, term, normTerm, status, termSource, createdAt) VALUES (?,?,?,?,?,?,?)').run(id, accountId, t, norm, status, source || null, new Date().toISOString()); return id;
 }
 // First visit: seed the list from what the account already holds, and propose more for the team to confirm.
@@ -36990,6 +37049,7 @@ createTableIfNeeded(`
   );
 `);
 CATALOG_EXEMPT.add('search_themes');
+CATALOG_EXEMPT.add('search_exclusions');
 ensureColumn('search_themes', 'adset', 'TEXT');
 ensureColumn('search_themes', 'landing', 'TEXT');
 ensureColumn('search_themes', 'pinned', 'INTEGER');
@@ -37063,7 +37123,8 @@ brandNames: names only this company owns: the company name, and its own product,
 brandPairs: up to 25 searches made of the company's short name plus a content theme, place or category, only where searches above show people use it to mean this company.
 themes: up to 25 non-brand buying themes: product categories, product types, price or quality level with category (for example "luxury" plus the category), and place plus category. For each give the plain term and variants people type (for example an alternative category word). Only themes this company sells. No informational or off-topic searches.
 Arrange the themes the way a paid search campaign would be set up: give each theme an adSet, a short name for a tight group of closely related themes (by product line, product type or destination), using 3 to 8 ad sets in total. landingPage is the best matching address from the website pages above, or empty if none fits.
-negativeKeywords: up to 30 words or phrases taken from the searches above that show no buying interest in what this company sells, to exclude from paid search.`,
+negativeKeywords: up to 30 words or phrases taken from the searches above that show no buying interest in what this company sells, to exclude from paid search.
+The team has rejected these, with the reason. Do not return them, their spelling variants, or names or themes that fail for the same reason: ${seExclusions(accountId).slice(0, 60).map(x => x.term + ' (' + SE_EXCLUDE_REASONS[x.reason] + ')').join('; ') || 'none'}`,
     schema: { type: 'object', properties: { brandNames: { type: 'array', items: { type: 'string' } }, brandPairs: { type: 'array', items: { type: 'string' } }, themes: { type: 'array', items: { type: 'object', properties: { term: { type: 'string' }, variants: { type: 'array', items: { type: 'string' } }, adSet: { type: 'string' }, landingPage: { type: 'string' } }, required: ['term', 'adSet'] } }, negativeKeywords: { type: 'array', items: { type: 'string' } } }, required: ['brandNames', 'themes'] }
   });
   st.done = 3;
@@ -37078,7 +37139,7 @@ negativeKeywords: up to 30 words or phrases taken from the searches above that s
   (out.brandPairs || []).slice(0, 25).forEach(n => { const s = seThemeStats([n], queries); if (s.searches) names.push([n, `Used in your searches: ${gscFmt(s.clicks)} clicks`]); });
   // Unconfirmed suggestions are replaced. Names the team confirmed or added are never touched.
   db.prepare("DELETE FROM search_brand_terms WHERE accountId = ? AND status = 'suggested' AND tier IS NULL").run(accountId); // a suggestion the team has moved stays where they put it
-  names.filter(n => okBrand(n[0])).forEach(n => gscAddTerm(accountId, n[0], 'suggested', n[1]));
+  names.filter(n => okBrand(n[0]) && seNameJustified(gscNorm(n[0]), n[1], lead, queries)).forEach(n => gscAddTerm(accountId, n[0], 'suggested', n[1]));
   const brandNorms = db.prepare('SELECT normTerm FROM search_brand_terms WHERE accountId = ?').all(accountId).map(r => aliasVal(r, 'normTerm'));
   const nonBrand = queries.filter(q => !gscIsBrandQuery(q.k, brandNorms));
   const have = {}; db.prepare('SELECT * FROM search_themes WHERE accountid = ?').all(accountId).forEach(r => { have[r.norm] = r; });
@@ -37087,7 +37148,7 @@ negativeKeywords: up to 30 words or phrases taken from the searches above that s
   const pageUrls = new Set(pages.map(p => p.url));
   (out.themes || []).slice(0, 25).forEach(t => {
     const adset = String(t.adSet || '').trim().slice(0, 60) || 'Other themes', landing = pageUrls.has(t.landingPage) ? t.landingPage : null;
-    const term = String(t.term || '').trim().slice(0, 80), norm = gscNorm(term); if (norm.length < 4 || seen.has(norm) || compTerms.includes(norm)) return; seen.add(norm);
+    const term = String(t.term || '').trim().slice(0, 80), norm = gscNorm(term); if (seExclusions(accountId).some(x => x.spell === seSpellKey(term))) return; if (norm.length < 4 || seen.has(norm) || compTerms.includes(norm)) return; seen.add(norm);
     const variants = [term].concat((t.variants || []).map(v => String(v).trim().slice(0, 80)).filter(Boolean)).slice(0, 6);
     const stats = JSON.stringify(seThemeStats(variants, nonBrand));
     if (have[norm] && (have[norm].status !== 'suggested' || have[norm].pinned)) db.prepare('UPDATE search_themes SET statsjson = ?, adset = ?, landing = ? WHERE id = ? AND accountid = ?').run(stats, have[norm].pinned ? have[norm].adset : adset, landing, have[norm].id, accountId);
@@ -37113,6 +37174,7 @@ function seCampaign(accountId){
   const account = db.prepare('SELECT * FROM accounts WHERE accountId = ?').get(accountId) || {};
   const company = gscNorm(seCleanCompany(account.company)), lead = company.split(' ')[0] || '';
   const allThemes = db.prepare('SELECT term, variantsjson FROM search_themes WHERE accountid = ?').all(accountId);
+  for (let i = brandRows.length - 1; i >= 0; i--){ const b = brandRows[i]; if (b.status === 'suggested' && !b.tier && !seNameJustified(b.norm, b.source, lead, queries)) brandRows.splice(i, 1); }
   brandRows.forEach(b => { b.ext = seBrandExt(b, account, allThemes); });
   const tiers = { core: blank(), ext: blank() }; const rest = [];
   const ordered = brandRows.slice().sort((a, b) => b.norm.length - a.norm.length); // the most specific name takes the search
@@ -37140,7 +37202,7 @@ function seCampaign(accountId){
     return { name: g.name, match: 'Phrase and exact', totals, pages, advice: advice + (pages.length ? '' : ' No matching page was found: build one before spending.'), themes: g.themes };
   }).sort((a, b) => b.totals.impressions - a.totals.impressions);
   const competitors = { match: 'Exact', rows: compTerms.map(c => Object.assign({ name: c.name }, done(c.s))).sort((a, b) => b.impressions - a.impressions), advice: 'Keep competitors in their own ad set with a capped budget and a comparison page. Do not use their names in ad text, and confirm bidding on them with your legal team.' };
-  return { brand, nonBrand, competitors: competitors.rows.length ? competitors : null, negatives: all.filter(r => r.status === 'negative').map(r => r.term) };
+  return { excluded: seExclusions(accountId).map(x => ({ id: x.id, term: x.term, reason: SE_EXCLUDE_REASONS[x.reason] || x.reason, by: x.decidedby || '', on: String(x.createdat).slice(0, 10) })), brand, nonBrand, competitors: competitors.rows.length ? competitors : null, negatives: all.filter(r => r.status === 'negative').map(r => r.term) };
 }
 // The team maps a keyword to Brand Core, Brand Extended or a non-brand ad set. Confirmed or approved stays that way in its new place.
 function seMap(accountId, b){
@@ -59034,6 +59096,7 @@ Submit the rewritten copy with the submit_copy tool.`;
           else if (what === 'refresh'){ return sendJson(res, 200, seAutoRun(accountId, actor || 'user', true)); }
           else if (what === 'names'){ r = seNamesStart(accountId, account); if (r.note) return sendJson(res, 400, { error: r.note }); }
           else if (what === 'map'){ const out = seMap(accountId, (await readBody(req)) || {}); return sendJson(res, out.error ? 400 : 200, out); }
+          else if (what === 'never' || what === 'neverundo'){ const b = (await readBody(req)) || {}; const out = what === 'never' ? seNever(accountId, b, actor) : seNeverUndo(accountId, b); return sendJson(res, out.error ? 400 : 200, out); }
           else if (what === 'theme'){ const b = (await readBody(req)) || {}; if (['approved', 'suggested', 'rejected'].includes(b.status)) db.prepare('UPDATE search_themes SET status = ? WHERE id = ? AND accountid = ?').run(b.status, String(b.id || ''), accountId); return sendJson(res, 200, { ok: true }); }
           else if (what === 'speed'){ if (!aicSiteHost(account)) return sendJson(res, 400, { error: 'Add your website address to the company profile first.' }); r = seJobStart(accountId, 'speed', 0, st => seSpeedRun(accountId, account, st)); }
           else if (what === 'partners'){ if (!aicSiteHost(account)) return sendJson(res, 400, { error: 'Add your website address to the company profile first.' }); r = seJobStart(accountId, 'partners', 0, st => sePartnerRun(accountId, account, st)); }
@@ -62190,6 +62253,7 @@ Submit the rewritten copy with the submit_copy tool.`;
           const status = MARKETING_PROJECT_STATUSES.includes(body.status) ? body.status : 'Backlog'; const actor = planScenarioActor(req, accountId); const id = generateId('MPJ');
           db.prepare('INSERT INTO marketing_projects (id, accountId, name, supports, assettypes, delivery, productgroup, creativegroup, impact, effort, urgency, status, owner, notes, createdby, created, updated, area) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
             .run(id, accountId, name, clean(body.supports, 200), clean(body.assetTypes, 400), delivery, clean(body.productGroup, 300), clean(body.creativeGroup, 300), im, ef, ur, status, clean(body.owner, 80), clean(body.notes, 1000), actor ? actor.name : '', now, now, marketingProjectArea(body.area));
+          if (marketingProjectArea(body.area) === 'search' && MARKETING_WORK_TYPES.includes(body.workType)) db.prepare('UPDATE marketing_projects SET worktype = ? WHERE id = ? AND accountId = ?').run(body.workType, id, accountId);
           return sendJson(res, 201, { id, projects: marketingProjectsFor(accountId) });
         }
         if (req.method === 'PATCH' && parts.length === 5){
@@ -62201,6 +62265,7 @@ Submit the rewritten copy with the submit_copy tool.`;
           if (body.delivery !== undefined){ const d = clean(body.delivery, 10); if (d && !/^\d{4}-\d{2}-\d{2}$/.test(d)) return sendJson(res, 400, { error: 'Delivery date must be a valid date.' }); set.delivery = d; }
           ['impact', 'effort', 'urgency'].forEach(k => { if (body[k] !== undefined){ const v = rate(body[k]); if (v === undefined) set.__bad = true; else set[k] = v; } });
           if (set.__bad) return sendJson(res, 400, { error: 'Impact, effort and urgency are 1 to 5.' });
+          if (body.workType !== undefined){ if (!MARKETING_WORK_TYPES.includes(body.workType)) return sendJson(res, 400, { error: 'Unknown work type.' }); set.worktype = body.workType; }
           if (body.status !== undefined){ if (!MARKETING_PROJECT_STATUSES.includes(body.status)) return sendJson(res, 400, { error: 'Unknown status.' }); set.status = body.status; }
           if (body.area !== undefined){ if (body.area !== 'project' && body.area !== 'search' && body.area !== 'train') return sendJson(res, 400, { error: 'Unknown area.' }); set.area = body.area; }
           const cols = Object.keys(set); if (cols.length){ db.prepare('UPDATE marketing_projects SET ' + cols.map(c => c + ' = ?').join(', ') + ', updated = ? WHERE id = ? AND accountId = ?').run(...cols.map(c => set[c]), now, pid, accountId); }
