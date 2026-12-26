@@ -21521,7 +21521,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-sepack-51';
+const BUILD_STAMP = '2026-12-31-sepack-52';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -34474,25 +34474,40 @@ function srchParseKeywordCsv(csvText, mappingOverride, kwTypeOverride){
 }
 
 // All keywords an account has: module rows plus the older lists on the account record, de-duplicated.
+// Words to avoid live in one place, Brand Terms to Avoid (2026-12-26). Anything added on the old search Avoid list is moved there.
+function srchMoveAvoid(accountId){
+  try {
+    const rows = db.prepare("SELECT id, keyword FROM search_keywords WHERE accountId = ? AND kwType = 'negative' AND status = 'live'").all(accountId); if (!rows.length) return;
+    const a = db.prepare('SELECT brandKeywordsJson FROM accounts WHERE accountId = ?').get(accountId); if (!a) return;
+    const raw = aliasVal(a, 'brandKeywordsJson'); const k = raw ? JSON.parse(raw) : {}; const neg = Array.isArray(k.negative) ? k.negative : [];
+    const have = new Set(neg.map(n => String(n).toLowerCase()));
+    rows.forEach(r => { const w = String(r.keyword || '').trim(); if (w && !have.has(w.toLowerCase())){ have.add(w.toLowerCase()); neg.push(w); } });
+    k.negative = neg;
+    db.batch([{ sql: 'UPDATE accounts SET brandKeywordsJson = ? WHERE accountId = ?', params: [JSON.stringify(k), accountId] }].concat(rows.map(r => ({ sql: 'DELETE FROM search_keywords WHERE id = ? AND accountId = ?', params: [r.id, accountId] }))));
+  } catch (e){ console.warn('[avoid-move]', e && e.message); }
+}
 function srchKeywordsForAccount(accountId){
-  const account = db.prepare('SELECT searchKeywordsJson, brandKeywordsJson FROM accounts WHERE accountId = ?').get(accountId) || {};
+  srchMoveAvoid(accountId);
+  const account = db.prepare('SELECT brandKeywordsJson FROM accounts WHERE accountId = ?').get(accountId) || {};
   const rows = db.prepare('SELECT * FROM search_keywords WHERE accountId = ? ORDER BY updatedAt DESC').all(accountId);
   const live = rows.filter(r => r.status === 'live'); const suggested = rows.filter(r => r.status === 'suggested');
-  let legacySearch = [], legacy = { brand: [], product: [], negative: [], positive: [] };
-  try { const p = account.searchKeywordsJson ? JSON.parse(account.searchKeywordsJson) : []; if (Array.isArray(p)) legacySearch = p.filter(x => x && x.keyword); } catch (e){}
-  try { const p = account.brandKeywordsJson ? JSON.parse(account.brandKeywordsJson) : null; if (p && typeof p === 'object') legacy = { brand: p.brand || [], product: p.product || [], negative: p.negative || [], positive: p.positive || [] }; } catch (e){}
+  let avoid = [];
+  try { const k = JSON.parse(aliasVal(account, 'brandKeywordsJson') || '{}'); if (k && Array.isArray(k.negative)) avoid = k.negative; } catch (e){}
   const targets = []; const queries = []; const negatives = []; const seen = new Set();
   const bandRank = { High: 3, Medium: 2, Low: 1 };
   live.forEach(r => {
     const k = srchKwKey(r.keyword + '|' + r.kwType); if (seen.has(k)) return; seen.add(k);
     if (r.kwType === 'negative') negatives.push(r.keyword); else if (r.kwType === 'query') queries.push(r); else targets.push(r);
   });
-  legacySearch.forEach(x => { const k = srchKwKey(x.keyword + '|target'); if (seen.has(k)) return; seen.add(k); targets.push({ keyword: x.keyword, kwType: 'target', volumeBand: x.volumeBand || null, sourceName: 'Account list', status: 'live', fromAccountList: true }); });
-  [...legacy.product, ...legacy.brand, ...legacy.positive].forEach(w => { const s = String(w || '').trim(); if (!s) return; const k = srchKwKey(s + '|target'); if (seen.has(k)) return; seen.add(k); targets.push({ keyword: s, kwType: 'target', volumeBand: null, sourceName: 'Brand and Product list', status: 'live', fromAccountList: true }); });
-  legacy.negative.forEach(w => { const s = String(w || '').trim(); if (s && !negatives.some(n => n.toLowerCase() === s.toLowerCase())) negatives.push(s); });
+  avoid.forEach(w => { const t = String(w || '').trim(); if (t && !negatives.some(n => n.toLowerCase() === t.toLowerCase())) negatives.push(t); });
   { const ng = new Set(negatives.map(n => n.toLowerCase())); [targets, queries].forEach(arr => { for (let i = arr.length - 1; i >= 0; i--) if (ng.has(String(arr[i].keyword).toLowerCase())) arr.splice(i, 1); }); }
   const rank = r => (bandRank[r.volumeBand] || 0) * 1e9 + (r.searchVolume || r.impressions || 0);
   targets.sort((a, b) => rank(b) - rank(a)); queries.sort((a, b) => rank(b) - rank(a));
+  const approved = []; const banned = new Set(negatives.map(n => n.toLowerCase()));
+  const addApproved = (word, sourceName, productGroup) => { const w = String(word || '').trim(); const k = srchKwKey(w + '|target'); if (!w || seen.has(k) || banned.has(w.toLowerCase())) return; seen.add(k); approved.push({ keyword: w, kwType: 'target', volumeBand: null, productGroup: productGroup || null, sourceName, status: 'live' }); };
+  try { db.prepare("SELECT term FROM search_brand_terms WHERE accountId = ? AND status = 'confirmed' ORDER BY createdAt").all(accountId).forEach(r => addApproved(r.term, 'Approved brand name')); } catch (e){}
+  try { db.prepare("SELECT term, adset FROM search_themes WHERE accountid = ? AND status = 'approved' ORDER BY adset, createdat").all(accountId).forEach(r => addApproved(r.term, r.adset ? 'Ad set: ' + r.adset : 'Approved ad set keyword', r.adset)); } catch (e){}
+  targets.unshift(...approved);
   return { targets, queries, negatives, suggested, liveCount: targets.length + queries.length };
 }
 
@@ -34550,7 +34565,7 @@ function srchApplySuggestions(text, suggestions){
 async function srchRunOptimize(account, { surface, text, facts, meta }){
   if (!process.env.ANTHROPIC_API_KEY) return { error: 'Search optimization requires ANTHROPIC_API_KEY to be configured.' };
   const kw = srchKeywordsForAccount(account.accountId);
-  if (!kw.targets.length && !kw.queries.length) return { error: 'Add search keywords first (Train the Brain, Search keywords), so there is something to optimize toward.' };
+  if (!kw.targets.length && !kw.queries.length) return { error: 'Approve your brand names and ad set keywords first, or add keywords in Train the Brain, so there is something to optimize toward.' };
   const t = kw.targets.slice(0, 40).map(k => `- ${k.keyword}${k.volumeBand ? ` (${k.volumeBand} volume)` : ''}${k.productGroup ? ` [${k.productGroup}]` : ''}`).join('\n');
   const q = kw.queries.slice(0, 15).map(k => `- ${k.keyword}`).join('\n') || '(none on file)';
   const neg = kw.negatives.length ? kw.negatives.join(', ') : '(none)';
