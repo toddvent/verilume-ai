@@ -21374,7 +21374,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-sepack-31';
+const BUILD_STAMP = '2026-12-31-sepack-32';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -35762,7 +35762,11 @@ function gscWebSum(accountId, from, to){
 }
 function gscPayload(req, accountId, account, lite){
   const status = gscStatus(accountId);
-  let connection = null; try { const v = googleConnectionView(accountId, 'gsc'); connection = { connected: v.connected, lastError: v.lastError, resourceName: v.resourceName }; } catch (e){}
+  let connection = null; try { const v = googleConnectionView(accountId, 'gsc'); connection = { connected: v.connected, lastError: v.lastError, resourceName: v.resourceName };
+    // Current: we already hold the newest day Google releases (two days back), or a pull for that day has already succeeded.
+    const newest = gscApiDay(new Date(Date.now() - 2 * 86400000));
+    connection.current = !v.lastError && ((!!status.latestDay && status.latestDay >= newest) || !!db.prepare("SELECT 1 FROM gsc_pull_runs WHERE accountid = ? AND status = 'ok' AND today = ?").get(accountId, newest));
+  } catch (e){}
   if (!status.hasData) return { status, empty: true, connection };
   gscSeedBrandTerms(account);
   const terms = gscBrandTermsPayload(accountId);
