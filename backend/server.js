@@ -7955,6 +7955,8 @@ ensureColumn('marketing_projects', 'area', 'TEXT');
 ensureColumn('marketing_projects', 'sourcekey', 'TEXT');
 ensureColumn('marketing_projects', 'worktype', 'TEXT');
 ensureColumn('marketing_projects', 'goal', 'TEXT');
+ensureColumn('marketing_projects', 'bizvalue', 'INTEGER'); // yearly business value in dollars
+ensureColumn('marketing_projects', 'bizbasis', 'TEXT');    // how it was worked out; 'Entered by your team' is never overwritten
 db.exec(`
   CREATE TABLE IF NOT EXISTS marketing_project_tasks (
     id TEXT PRIMARY KEY, accountId TEXT NOT NULL, projectid TEXT NOT NULL, title TEXT NOT NULL, status TEXT, assignee TEXT, due TEXT,
@@ -8002,7 +8004,7 @@ function marketingProjectOut(r, tasks, prio){
   const score = Math.round(((impact || 3) * (urgency || 3) / (effort || 3)) * 10) / 10;
   return { id: r.id, name: r.name, supports: r.supports || '', assetTypes: r.assettypes || '', delivery: r.delivery || '', productGroup: r.productgroup || '', creativeGroup: r.creativegroup || '',
     impact, effort, urgency, scored: !!(impact && effort && urgency), score, status: r.status || 'Backlog', owner: r.owner || '', notes: r.notes || '', createdBy: r.createdby || '', created: r.created, updated: r.updated,
-    area: marketingProjectArea(r.area), sourceKey: r.sourcekey || '', workType: marketingWorkType(r, prio), goal: marketingGoal(r, prio), guideKey: marketingGuideKey(r, prio),
+    area: marketingProjectArea(r.area), value: Number(r.bizvalue) > 0 ? Number(r.bizvalue) : null, valueBasis: r.bizbasis || '', sourceKey: r.sourcekey || '', workType: marketingWorkType(r, prio), goal: marketingGoal(r, prio), guideKey: marketingGuideKey(r, prio),
     tasks: (tasks || []).map(t => ({ id: t.id, title: t.title, status: MARKETING_TASK_STATUSES.includes(t.status) ? t.status : 'To do', assignee: t.assignee || '', due: t.due || '' })),
     taskCount: (tasks || []).length, taskDone: (tasks || []).filter(t => t.status === 'Done').length };
 }
@@ -8018,6 +8020,54 @@ function marketingProjectsFor(accountId){
   const rankBy = {}; rows.forEach(r => { r.rank = open(r) ? (rankBy[r.area] = (rankBy[r.area] || 0) + 1) : null; });
   return rows;
 }
+// One list (2026-12-26): marketing_projects holds status, priority and business value. Search priorities and Brand checks mirror it, both ways.
+const SE_TEAM_VALUE = 'Entered by your team';
+const sePmStatus = s => ({ in_progress: 'In progress', done: 'Done', dismissed: 'Archived' }[s] || 'Backlog');
+const sePrioStatus = s => ({ 'In progress': 'in_progress', Blocked: 'in_progress', Done: 'done', Archived: 'dismissed' }[s] || 'new');
+function seBrandItemsSet(accountId, checkKey, fixed, actor){
+  const account = db.prepare('SELECT * FROM accounts WHERE accountId = ?').get(accountId) || {}; const now = new Date().toISOString();
+  const c = gscBrandCheckData(accountId, account, true).checks.find(x => x.key === checkKey); if (!c) return;
+  c.items.filter(i => !!i.fixed !== fixed).forEach(i => {
+    const ex = db.prepare('SELECT id FROM search_brand_checks WHERE accountId = ? AND itemKey = ?').get(accountId, i.id);
+    if (ex) db.prepare('UPDATE search_brand_checks SET status = ?, decidedBy = ?, decidedAt = ? WHERE id = ?').run(fixed ? 'fixed' : 'open', actor || '', now, ex.id);
+    else db.prepare('INSERT INTO search_brand_checks (id, accountId, itemKey, status, decidedBy, decidedAt) VALUES (?,?,?,?,?,?)').run(generateId('SBC'), accountId, i.id, fixed ? 'fixed' : 'open', actor || '', now);
+  });
+}
+function sePriorityFromProject(accountId, row, status, actor, fromSync){
+  const k = String(row.sourcekey || ''); if (k.indexOf('srch:') !== 0) return;
+  const pr = db.prepare('SELECT id, sourceKey, status FROM search_priorities WHERE id = ? AND accountId = ?').get(k.slice(5), accountId); if (!pr) return;
+  const to = sePrioStatus(status), now = new Date().toISOString();
+  if (pr.status !== to && !(to === 'in_progress' && pr.status === 'planned')) db.prepare('UPDATE search_priorities SET status = ?, doneAt = ?, updatedAt = ? WHERE id = ?').run(to, to === 'done' ? now : null, now, pr.id);
+  const sk = String(aliasVal(pr, 'sourceKey') || '');
+  if (!fromSync && sk.indexOf('brand:') === 0){ /* a sync never hides something the site check has found again */ try { if (status === 'Done') seBrandItemsSet(accountId, sk.slice(6), true, actor); else if (row.status === 'Done') seBrandItemsSet(accountId, sk.slice(6), false, actor); } catch (e){ console.warn('[pm-brand]', e && e.message); } }
+}
+// A priority added or changed anywhere lands on the project list at once.
+function seProjectFromPriority(accountId, priorityId, actor, setStatus){
+  try {
+    const pr = db.prepare('SELECT * FROM search_priorities WHERE id = ? AND accountId = ?').get(priorityId, accountId); if (!pr) return;
+    const key = 'srch:' + pr.id, now = new Date().toISOString(), status = sePmStatus(pr.status);
+    const ex = db.prepare('SELECT id, status FROM marketing_projects WHERE accountId = ? AND sourcekey = ?').get(accountId, key);
+    if (ex){ if (setStatus && ex.status !== status && !(status === 'In progress' && ex.status === 'Blocked')) db.prepare('UPDATE marketing_projects SET status = ?, updated = ? WHERE id = ? AND accountId = ?').run(status, now, ex.id, accountId); return; }
+    db.prepare('INSERT INTO marketing_projects (id, accountId, name, supports, assettypes, delivery, productgroup, creativegroup, impact, effort, urgency, status, owner, notes, createdby, created, updated, area, sourcekey) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(generateId('MPJ'), accountId, String(pr.title).slice(0, 120), 'Search Everywhere ' + (pr.priorityLevel || ''), '', '', '', '', { High: 5, Medium: 3, Low: 1 }[pr.impactLabel] || null, null, { P1: 5, P2: 3, P3: 2 }[pr.priorityLevel] || null, status, '', String(pr.detail || '').slice(0, 1000), actor || 'Verilume', now, now, 'search', key);
+  } catch (e){ console.warn('[pm-priority]', e && e.message); }
+}
+// Business value is filled only where the data supports it: estimated extra clicks x revenue per organic visit. A team figure always wins.
+function seProjectValues(accountId){
+  try {
+    const vpc = seValuePerClick(accountId).valuePerClick; if (!vpc) return;
+    const u = db.prepare("SELECT periodStart, periodEnd FROM gsc_uploads WHERE accountId = ? AND kind = 'queries' ORDER BY uploadedAt DESC LIMIT 1").get(accountId);
+    const a = u && aliasVal(u, 'periodStart'), b = u && aliasVal(u, 'periodEnd'); if (!a || !b) return;
+    const days = Math.round((Date.parse(String(b).slice(0, 10)) - Date.parse(String(a).slice(0, 10))) / 864e5) + 1; if (!(days >= 28)) return;
+    const clicks = {}; db.prepare('SELECT id, impactClicks FROM search_priorities WHERE accountId = ? AND impactClicks > 0').all(accountId).forEach(x => { clicks['srch:' + x.id] = Number(aliasVal(x, 'impactClicks')); });
+    db.prepare("SELECT id, sourcekey, bizvalue, bizbasis FROM marketing_projects WHERE accountId = ? AND sourcekey LIKE 'srch:%'").all(accountId).forEach(r => {
+      const c = clicks[r.sourcekey]; if (!c || r.bizbasis === SE_TEAM_VALUE) return;
+      const v = Math.round(c * 365 / days * vpc); if (v === Number(r.bizvalue)) return;
+      db.prepare('UPDATE marketing_projects SET bizvalue = ?, bizbasis = ? WHERE id = ? AND accountId = ?').run(v, 'Estimate: ' + c + ' extra clicks over ' + days + ' days, for a year, at $' + vpc.toFixed(2) + ' revenue per organic visit.', r.id, accountId);
+    });
+  } catch (e){ console.warn('[pm-value]', e && e.message); }
+}
+
 // Identified needs become project rows: unfinished Train the Brain setup items and open Search Everywhere priorities.
 // Each carries a sourcekey so it is added once; when the need is met the row moves to Done. Ratings on search rows are seeded from the
 // priority (P1 urgency 5, P2 3, P3 2; High/Medium/Low impact 5/3/1) and can be changed by the team.
@@ -8039,6 +8089,10 @@ function syncMarketingProjectNeeds(accountId, actorName){
   try { GSC_BEST_PRACTICES.filter(i => SG_LOCAL.has(i.key)).forEach(i => db.prepare("UPDATE marketing_projects SET status = 'Archived', updated = ? WHERE accountId = ? AND status = 'Backlog' AND sourcekey LIKE 'srch:%' AND name LIKE ?").run(now, accountId, '%' + i.title)); } catch (e){}
   try {
     gscPrioritiesList(accountId).forEach(pr => {
+      const row = existing['srch:' + pr.id];
+      if (row && row.status !== 'Backlog'){ sePriorityFromProject(accountId, row, row.status, actorName, true); return; }
+      if (row && pr.status === 'dismissed'){ db.prepare("UPDATE marketing_projects SET status = 'Archived', updated = ? WHERE id = ? AND accountId = ?").run(now, row.id, accountId); return; }
+      if (row && (pr.status === 'in_progress')){ db.prepare("UPDATE marketing_projects SET status = 'In progress', updated = ? WHERE id = ? AND accountId = ?").run(now, row.id, accountId); return; }
       const met = pr.status === 'done' || pr.status === 'dismissed';
       const bk = String(pr.sourceKey || '').indexOf('bp:') === 0 ? pr.sourceKey.slice(3) : '';
       const exampleText = bk && SG_EXAMPLES[bk] ? '\n\nWhat finished looks like (example): ' + SG_EXAMPLES[bk] : '';
@@ -8052,6 +8106,7 @@ function syncMarketingProjectNeeds(accountId, actorName){
     const push = (list, label) => list.filter(i => i.board.indexOf('se:') === 0).forEach(i => { const r = rate[i.level] || rate.low; upsert(i.board, 'search', i.title, 'Search Everywhere ' + label, (i.action || '') + (i.source ? '\n\nFound by: ' + i.source : ''), r[0], r[1], false); });
     push(seTechnical(accountId, gscHealthNow(accountId), true), 'technical'); push(seContent(accountId, opp, true), 'content');
   } catch (e){ console.warn('[marketing-projects] search findings skipped:', e.message); }
+  seProjectValues(accountId);
   return { added, closed };
 }
 function rateCardHealCasing(){
@@ -21460,7 +21515,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-sepack-49';
+const BUILD_STAMP = '2026-12-31-sepack-50';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -35063,6 +35118,7 @@ createTableIfNeeded(`
 `);
 const SE_EXCLUDE_REASONS = { generic: 'Too generic', notours: 'Not our product or service', irrelevant: 'Wrong meaning or audience', competitor: 'Competitor name', retired: 'No longer offered', legal: 'Legal or brand restriction' };
 function seSpellKey(v){ return gscNorm(v).replace(/ll(er|ers|ed|ing)\b/g, 'l$1'); }
+function seOneForm(v){ return seSpellKey(v).split(' ').map(w => w.replace(/s$/, '')).join(' '); }
 function seExclusions(accountId){ try { return db.prepare('SELECT * FROM search_exclusions WHERE accountid = ? ORDER BY createdat DESC').all(accountId); } catch (e){ return []; } }
 // A product name without the company's name could be anyone's search. It is only suggested when Search Console shows real clicks on it.
 const SE_NAME_MIN_CLICKS = 10;
@@ -35738,12 +35794,13 @@ function gscBrandCheckData(accountId, account, expanded){
   const ranAt = aRow ? aRow.ranAt : null;
   const mk = (check, key, page, detail, always) => { const id = check + '|' + key; const d = dec[id]; const fixed = !!(d && d.status === 'fixed' && (always || (ranAt && d.decidedAt > ranAt))); return { id, page: page || null, detail, fixed }; };
   const checks = [];
-  const finish = (key, title, items, cant, okText, cantText) => { const open = items.filter(i => !i.fixed); checks.push({ key, title, status: cant ? 'cant' : (open.length ? 'attention' : 'ok'), summary: cant ? cantText : (open.length ? '' : okText), items, open: open.length, fixed: items.length - open.length }); };
+  const finish = (key, title, items, cant, okText, cantText) => { const open = items.filter(i => !i.fixed); let project = null; try { const pr = db.prepare('SELECT id FROM search_priorities WHERE accountId = ? AND sourceKey = ?').get(accountId, 'brand:' + key); const row = pr && db.prepare('SELECT id, status FROM marketing_projects WHERE accountId = ? AND sourcekey = ?').get(accountId, 'srch:' + pr.id); if (row) project = { id: row.id, priorityId: pr.id, status: row.status }; } catch (e){}
+    checks.push({ key, title, project, status: cant ? 'cant' : (open.length ? 'attention' : 'ok'), summary: cant ? cantText : (open.length ? '' : okText), items, open: open.length, fixed: items.length - open.length }); };
   const noAudit = !audit || !checked.length;
   // 1. name used the same way
   { const items = [];
     checked.forEach(p => { const text = gscNorm([p.page.title, p.page.metaDescription].filter(Boolean).join(' ')); const tk = text.split(' ').filter(Boolean);
-      multi.forEach(t => { const w = t.split(' '); for (let i = 0; i + w.length <= tk.length; i++){ const win = tk.slice(i, i + w.length); if (seSpellKey(win.join(' ')) !== seSpellKey(t) && !terms.includes(win.join(' ')) && w.every((x, j) => gscTokenEq(win[j], x))){ items.push(mk('name', p.key + '|' + win.join(' '), p.url, `Uses "${win.join(' ')}", close to your confirmed name "${t}".`)); break; } } });
+      multi.forEach(t => { const w = t.split(' '); for (let i = 0; i + w.length <= tk.length; i++){ const win = tk.slice(i, i + w.length); if (seOneForm(win.join(' ')) !== seOneForm(t) && !terms.includes(win.join(' ')) && w.every((x, j) => gscTokenEq(win[j], x))){ items.push(mk('name', p.key + '|' + win.join(' '), p.url, `Uses "${win.join(' ')}", close to your confirmed name "${t}".`)); break; } } });
       let path = '/'; try { path = new URL(p.url).pathname; } catch (e){}
       if (path === '/' && terms.length && !terms.some(t => gscNorm(p.page.title).includes(t))) items.push(mk('name', p.key + '|home', p.url, 'The home page title does not include a confirmed brand name.')); });
     finish('name', 'Name is used the same way', items, noAudit || !terms.length, 'Titles and descriptions use your confirmed brand names.', !terms.length ? 'Confirm your brand names first.' : 'Waiting for the site check.'); }
@@ -36230,6 +36287,7 @@ function seDashboard(req, accountId, account){
   out.insights = seInsights(accountId, account);
   out.fixPlans = seFixPlans(accountId, account || {}, { ins: out.insights, technical: out.technical, page: out.page, lost: out.lostRevenue });
   out.copyDrafts = seCopyDrafts(accountId);
+  Object.keys(out.fixPlans).forEach(k => seProjectValue(accountId, 'fix:' + k, out.fixPlans[k]));
   out.fixProjects = {}; Object.keys(out.fixPlans).forEach(k => { out.fixProjects[k] = sePlanProject(accountId, 'fix:' + k); });
   out.recommend = seRecommend(accountId, account, { ai: out.aiAnswers, opp: out.opportunity, lost: out.lostRevenue, ins: out.insights });
   return out;
@@ -36556,10 +36614,15 @@ function sePlanRow(accountId, key){ return marketingProjectsFor(accountId).find(
 function sePlanProject(accountId, key){
   try { const p = sePlanRow(accountId, key); if (!p || (p.status === 'Backlog' && String(p.notes).startsWith(SE_DRAFT_HOLD))) return null; return { status: p.status, by: p.createdBy || '', on: String(p.created || '').slice(0, 10) }; } catch (e){ return null; }
 }
+function seProjectValue(accountId, key, plan){
+  if (!plan || !(plan.value > 0)) return;
+  try { db.prepare('UPDATE marketing_projects SET bizvalue = ?, bizbasis = ? WHERE accountId = ? AND sourcekey = ? AND (bizbasis IS NULL OR bizbasis <> ?) AND (bizvalue IS NULL OR bizvalue <> ?)').run(Math.round(plan.value), ('Estimate: ' + (plan.valueBasis || '')).slice(0, 500), accountId, key, SE_TEAM_VALUE, Math.round(plan.value)); } catch (e){ console.warn('[pm-value]', e && e.message); }
+}
 function sePlanCreate(accountId, actor, key, plan, name, note, status){
   const now = new Date().toISOString(), id = generateId('MPJ'), who = actor || 'Verilume';
   db.prepare('INSERT INTO marketing_projects (id, accountId, name, supports, assettypes, delivery, productgroup, creativegroup, impact, effort, urgency, status, owner, notes, createdby, created, updated, area, sourcekey) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
     .run(id, accountId, name, 'AI answers', '', '', '', '', plan.impact || null, plan.effort || null, plan.urgency || null, status, '', String(note).slice(0, 1000), who, now, now, 'search', key);
+  seProjectValue(accountId, key, plan);
   plan.steps.forEach((st, i) => db.prepare('INSERT INTO marketing_project_tasks (id, accountId, projectid, title, status, assignee, due, created, updated) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
     .run(generateId('MPT'), accountId, id, seTaskTitle(st), 'To do', '', null, new Date(Date.now() + i).toISOString(), now));
   return id;
@@ -59053,6 +59116,7 @@ Submit the rewritten copy with the submit_copy tool.`;
             const sk = 'read:' + row.findingKey;
             if (!db.prepare('SELECT 1 FROM search_priorities WHERE accountId = ? AND sourceKey = ?').get(accountId, sk))
               db.prepare('INSERT INTO search_priorities (id, accountId, sourceKey, priorityLevel, title, detail, impactBasis, impactClicks, impactLabel, status, createdAt, updatedAt) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)').run(generateId('SPR'), accountId, sk, 'P2', String(row.line1).slice(0, 160), [row.line2, row.nextStep].filter(Boolean).join(' ').slice(0, 400), 'rated', null, 'Medium', 'new', now, now);
+            const made = db.prepare('SELECT id FROM search_priorities WHERE accountId = ? AND sourceKey = ?').get(accountId, sk); if (made) seProjectFromPriority(accountId, made.id);
             db.prepare("UPDATE search_reads SET status = 'accepted', decidedBy = ?, updatedAt = ? WHERE id = ?").run(actor, now, row.id);
           } else if (act === 'snooze'){
             db.prepare("UPDATE search_reads SET status = 'snoozed', snoozeUntil = ?, decidedBy = ?, updatedAt = ? WHERE id = ?").run(new Date(Date.now() + 7 * 864e5).toISOString(), actor, now, row.id);
@@ -59099,14 +59163,20 @@ Submit the rewritten copy with the submit_copy tool.`;
             const ex = db.prepare('SELECT id FROM search_brand_checks WHERE accountId = ? AND itemKey = ?').get(accountId, id);
             const st = body.fixed === false ? 'open' : 'fixed';
             if (ex) db.prepare('UPDATE search_brand_checks SET status = ?, decidedBy = ?, decidedAt = ? WHERE id = ?').run(st, actor, now, ex.id); else db.prepare('INSERT INTO search_brand_checks (id, accountId, itemKey, status, decidedBy, decidedAt) VALUES (?,?,?,?,?,?)').run(generateId('SBC'), accountId, id, st, actor, now);
+            const key = id.split('|')[0]; const c = gscBrandCheckData(accountId, account, true).checks.find(x => x.key === key);
+            if (c && c.project){ const to = !c.open && c.project.status !== 'Archived' ? 'done' : c.open && c.project.status === 'Done' ? 'in_progress' : null;
+              if (to){ db.prepare('UPDATE search_priorities SET status = ?, doneAt = ?, updatedAt = ? WHERE id = ?').run(to, to === 'done' ? now : null, now, c.project.priorityId); seProjectFromPriority(accountId, c.project.priorityId, '', true); } }
             return sendJson(res, 200, { ok: true });
           }
           if (act === 'priority'){
-            const d = gscBrandCheckData(accountId, account, false); const c = d.checks.find(x => x.key === body.checkKey); if (!c || c.status !== 'attention') return sendJson(res, 400, { error: 'Nothing to add for this check.' });
+            const d = gscBrandCheckData(accountId, account, true); const c = d.checks.find(x => x.key === body.checkKey); if (!c || c.status !== 'attention') return sendJson(res, 400, { error: 'Nothing to add for this check.' });
             const sk = 'brand:' + c.key; const o = c.items.filter(i => !i.fixed);
             const title = { name: 'Use your brand name the same way on every page', identity: 'Give pages their own titles and descriptions', voice: 'Fix titles and descriptions that break your voice or facts', addons: 'Answer what people ask about your name', faq: 'Review FAQs whose facts have changed' }[c.key] || c.title;
             if (!db.prepare('SELECT 1 FROM search_priorities WHERE accountId = ? AND sourceKey = ?').get(accountId, sk))
               db.prepare('INSERT INTO search_priorities (id, accountId, sourceKey, priorityLevel, title, detail, impactBasis, impactClicks, impactLabel, status, createdAt, updatedAt) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)').run(generateId('SPR'), accountId, sk, 'P2', title, (o.length + ' item' + (o.length === 1 ? '' : 's') + '. ' + o.slice(0, 2).map(i => i.detail).join(' ')).slice(0, 400), 'rated', null, 'Medium', 'new', now, now);
+            const pr = db.prepare('SELECT id FROM search_priorities WHERE accountId = ? AND sourceKey = ?').get(accountId, sk);
+            db.prepare("UPDATE search_priorities SET status = 'new', doneAt = NULL, updatedAt = ? WHERE id = ? AND status IN ('done', 'dismissed')").run(now, pr.id);
+            seProjectFromPriority(accountId, pr.id, '', true);
             return sendJson(res, 200, { ok: true });
           }
           if (act === 'words'){
@@ -59221,6 +59291,7 @@ Submit the rewritten copy with the submit_copy tool.`;
             const level = ['P1', 'P2', 'P3'].includes(body.priorityLevel) ? body.priorityLevel : 'P2'; const due = /^\d{4}-\d{2}-\d{2}$/.test(String(body.dueDate || '')) ? body.dueDate : null;
             const id = generateId('SPR'); const label = level === 'P1' ? 'High' : level === 'P2' ? 'Medium' : 'Low';
             db.prepare('INSERT INTO search_priorities (id, accountId, sourceKey, priorityLevel, title, detail, impactBasis, impactClicks, impactLabel, status, dueDate, createdAt, updatedAt) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)').run(id, accountId, 'manual:' + id, level, title, String(body.detail || '').slice(0, 600), 'rated', null, label, 'new', due, now, now);
+            seProjectFromPriority(accountId, id);
             return sendJson(res, 200, { ok: true, id });
           }
           return sendJson(res, 400, { error: 'unknown action' });
@@ -59236,6 +59307,7 @@ Submit the rewritten copy with the submit_copy tool.`;
           if (!sets.length) return sendJson(res, 400, { error: 'nothing to change' });
           sets.push('updatedAt = ?'); vals.push(now); vals.push(row.id);
           db.prepare('UPDATE search_priorities SET ' + sets.join(', ') + ' WHERE id = ?').run(...vals);
+          seProjectFromPriority(accountId, row.id, '', body.status != null);
           return sendJson(res, 200, { ok: true });
         }
       }
@@ -62350,8 +62422,10 @@ Submit the rewritten copy with the submit_copy tool.`;
           if (body.goal !== undefined){ if (!MARKETING_GOALS.includes(body.goal)) return sendJson(res, 400, { error: 'Unknown goal.' }); set.goal = body.goal; }
           if (body.workType !== undefined){ if (!MARKETING_WORK_TYPES.includes(body.workType)) return sendJson(res, 400, { error: 'Unknown work type.' }); set.worktype = body.workType; }
           if (body.status !== undefined){ if (!MARKETING_PROJECT_STATUSES.includes(body.status)) return sendJson(res, 400, { error: 'Unknown status.' }); set.status = body.status; }
+          if (body.value !== undefined){ const v = body.value === '' || body.value == null ? null : Math.round(Number(String(body.value).replace(/[$,\s]/g, ''))); if (v !== null && !(v >= 0 && v < 2e9)) return sendJson(res, 400, { error: 'Business value is a dollar amount.' }); set.bizvalue = v; set.bizbasis = v === null ? null : SE_TEAM_VALUE; }
           if (body.area !== undefined){ if (body.area !== 'project' && body.area !== 'search' && body.area !== 'train') return sendJson(res, 400, { error: 'Unknown area.' }); set.area = body.area; }
           const cols = Object.keys(set); if (cols.length){ db.prepare('UPDATE marketing_projects SET ' + cols.map(c => c + ' = ?').join(', ') + ', updated = ? WHERE id = ? AND accountId = ?').run(...cols.map(c => set[c]), now, pid, accountId); }
+          if (set.status){ const actor = planScenarioActor(req, accountId); sePriorityFromProject(accountId, row, set.status, actor ? actor.name : ''); }
           return sendJson(res, 200, { projects: marketingProjectsFor(accountId) });
         }
       } catch (e){ console.error('[marketing-projects] failed:', e && e.stack || e); return sendJson(res, 500, { error: 'Marketing projects could not be saved: ' + (e && e.message || 'unknown error') }); }
@@ -65346,6 +65420,7 @@ Submit the rewritten copy with the submit_copy tool.`;
       try { Object.keys(ratings).slice(0, 80).forEach(k => {
         const pr = db.prepare('SELECT id FROM search_priorities WHERE accountId = ? AND sourceKey = ?').get(accountId, 'bp:' + k); if (!pr) return;
         const off = String(ratings[k]) === 'na';
+        db.prepare('UPDATE marketing_projects SET status = ?, updated = ? WHERE accountId = ? AND sourcekey = ? AND status = ?').run(off ? 'Archived' : 'Backlog', now, accountId, 'srch:' + pr.id, off ? 'Backlog' : 'Archived');
         db.prepare('UPDATE marketing_projects SET status = ?, updated = ? WHERE accountId = ? AND sourcekey = ? AND status = ?').run(off ? 'Archived' : 'Backlog', now, accountId, 'srch:' + pr.id, off ? 'Backlog' : 'Archived');
         db.prepare('UPDATE search_priorities SET status = ?, updatedAt = ? WHERE id = ? AND status = ?').run(off ? 'dismissed' : 'new', now, pr.id, off ? 'new' : 'dismissed');
       }); } catch (e){ console.warn('[search-guide] board not updated:', e.message); }
