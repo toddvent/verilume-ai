@@ -21521,7 +21521,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-sepack-53';
+const BUILD_STAMP = '2026-12-31-sepack-54';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -36985,7 +36985,7 @@ function seInternalLinks(accountId, account){
   const stats = {}; try { db.prepare("SELECT dimKey, clicks, impressions, avgPosition FROM gsc_rows WHERE accountId = ? AND kind = 'pages'").all(accountId).forEach(r => { const k = gscUrlKey(aliasVal(r, 'dimKey')); const o = stats[k] = stats[k] || { imp: 0, clicks: 0, posW: 0 }; const im = Number(aliasVal(r, 'impressions')) || 0; o.imp += im; o.clicks += Number(aliasVal(r, 'clicks')) || 0; o.posW += (Number(aliasVal(r, 'avgPosition')) || 0) * im; }); } catch (e){}
   const queries = []; try { db.prepare("SELECT dimKey, SUM(impressions) AS imp FROM gsc_rows WHERE accountId = ? AND kind = 'queries' AND isBrand = 0 GROUP BY dimKey ORDER BY imp DESC LIMIT 300").all(accountId).forEach(r => { const q = String(aliasVal(r, 'dimKey') || ''); const w = q.split(/\s+/).length; if (w >= 2 && w <= 6) queries.push({ q, tokens: seTopicTokens(q), imp: Number(aliasVal(r, 'imp')) || 0 }); }); } catch (e){}
   const home = (() => { try { return gscUrlKey(audit.origin || pages[0].url); } catch (e){ return ''; } })();
-  const topicOf = p => seTopicTokens([p.title, p.h1, p.metaDescription, (p.questionHeadings || []).join(' ')].filter(Boolean).join(' '));
+  const topicOf = p => seTopicTokens([p.title, p.h1, p.metaDescription, (Array.isArray(p.questionHeadings) ? p.questionHeadings : []).join(' ')].filter(Boolean).join(' '));
   const topics = {}; pages.forEach(p => { topics[gscUrlKey(p.finalUrl || p.url)] = topicOf(p); });
   const hasGsc = Object.keys(stats).length > 0;
   const targets = pages.map(p => { const k = gscUrlKey(p.finalUrl || p.url); const st = stats[k]; const pos = st && st.imp ? st.posW / st.imp : null; return { p, k, imp: st ? st.imp : 0, pos, n: inlinks[k] ? inlinks[k].size : 0 }; })
