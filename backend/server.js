@@ -8006,6 +8006,7 @@ function syncMarketingProjectNeeds(accountId, actorName){
     added++;
   };
   try { buildTrainTheBrain(accountId).setup.steps.forEach(st => st.items.forEach(i => upsert('ttb:' + st.key + ':' + i.label, 'train', st.title + ': ' + i.label, st.title, i.gain, null, null, !!i.done))); } catch (e){ console.warn('[marketing-projects] train needs skipped:', e.message); }
+  if (seSearchConnected(accountId)){ try { db.prepare("UPDATE search_priorities SET status = 'done', doneAt = ?, updatedAt = ? WHERE accountId = ? AND sourceKey = 'bp:seo_gsc' AND status <> 'done' AND status <> 'dismissed'").run(now, now, accountId); } catch (e){} }
   try {
     gscPrioritiesList(accountId).forEach(pr => {
       const met = pr.status === 'done' || pr.status === 'dismissed';
@@ -8014,6 +8015,13 @@ function syncMarketingProjectNeeds(accountId, actorName){
       upsert('srch:' + pr.id, 'search', pr.title, 'Search Everywhere ' + (pr.priority || ''), pr.detail, { High: 5, Medium: 3, Low: 1 }[pr.impactLabel] || null, { P1: 5, P2: 3, P3: 2 }[pr.priority] || null, met, exampleText);
     });
   } catch (e){ console.warn('[marketing-projects] search needs skipped:', e.message); }
+  try {
+    const account = db.prepare('SELECT * FROM accounts WHERE accountId = ?').get(accountId) || {};
+    let opp = null; try { opp = aicOpportunity(accountId, account); } catch (e){}
+    const rate = { high: [5, 5], medium: [3, 3], low: [1, 2] };
+    const push = (list, label) => list.filter(i => i.board.indexOf('se:') === 0).forEach(i => { const r = rate[i.level] || rate.low; upsert(i.board, 'search', i.title, 'Search Everywhere ' + label, (i.action || '') + (i.source ? '\n\nFound by: ' + i.source : ''), r[0], r[1], false); });
+    push(seTechnical(accountId, gscHealthNow(accountId), true), 'technical'); push(seContent(accountId, opp, true), 'content');
+  } catch (e){ console.warn('[marketing-projects] search findings skipped:', e.message); }
   return { added, closed };
 }
 function rateCardHealCasing(){
@@ -21419,7 +21427,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-sepack-41';
+const BUILD_STAMP = '2026-12-31-sepack-42';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -35807,6 +35815,11 @@ function gscWebSum(accountId, from, to){
   const r = db.prepare("SELECT SUM(clicks) AS c, SUM(impressions) AS i, COUNT(*) AS n FROM gsc_daily WHERE accountId = ? AND series = 'web' AND day >= ? AND day <= ?").get(accountId, from, to);
   const c = Number(r && r.c) || 0, i = Number(r && r.i) || 0; return { clicks: c, impressions: i, ctr: i ? c / i : null, days: Number(r && r.n) || 0 };
 }
+function gscHealthNow(accountId){
+  const idx = db.prepare("SELECT day, indexed, notIndexed FROM gsc_daily WHERE accountId = ? AND series = 'index' AND indexed IS NOT NULL ORDER BY day DESC LIMIT 1").get(accountId);
+  const iss = db.prepare("SELECT dimKey, pages, kind FROM gsc_rows WHERE accountId = ? AND kind IN ('index_critical','index_noncritical')").all(accountId).map(r => { const rule = GSC_ISSUE_RULES.find(x => x.re.test(r.dimKey)); return { reason: r.dimKey, pages: r.pages, tier: rule ? rule.tier : 'normal' }; });
+  return { indexed: idx ? idx.indexed : null, notIndexed: idx ? idx.notIndexed : null, asOf: idx ? idx.day : null, issues: iss.sort((a, b) => (b.pages || 0) - (a.pages || 0)) };
+}
 function gscPayload(req, accountId, account, lite){
   const status = gscStatus(accountId);
   let connection = null; try { const v = googleConnectionView(accountId, 'gsc'); connection = { connected: v.connected, lastError: v.lastError, resourceName: v.resourceName };
@@ -35869,14 +35882,12 @@ function gscPayload(req, accountId, account, lite){
   }
   out.topNonBrand = brandReady ? db.prepare("SELECT dimKey AS query, clicks, impressions, ctr, avgPosition FROM gsc_rows WHERE accountId = ? AND kind = 'queries' AND isBrand = 0 ORDER BY clicks DESC LIMIT 5").all(accountId) : [];
   out.brandSplit = (() => { if (!brandReady) return null; const g = db.prepare("SELECT isBrand AS b, SUM(clicks) AS c, SUM(impressions) AS i FROM gsc_rows WHERE accountId = ? AND kind = 'queries' GROUP BY isBrand").all(accountId); const bR = g.find(x => x.b === 1) || { c: 0, i: 0 }, nR = g.find(x => x.b === 0) || { c: 0, i: 0 }; return { brandClicks: Number(bR.c) || 0, nonBrandClicks: Number(nR.c) || 0, brandImpressions: Number(bR.i) || 0, nonBrandImpressions: Number(nR.i) || 0 }; })();
-  const idx = db.prepare("SELECT day, indexed, notIndexed FROM gsc_daily WHERE accountId = ? AND series = 'index' AND indexed IS NOT NULL ORDER BY day DESC LIMIT 1").get(accountId);
-  const iss = db.prepare("SELECT dimKey, pages, kind FROM gsc_rows WHERE accountId = ? AND kind IN ('index_critical','index_noncritical')").all(accountId).map(r => { const rule = GSC_ISSUE_RULES.find(x => x.re.test(r.dimKey)); return { reason: r.dimKey, pages: r.pages, tier: rule ? rule.tier : 'normal' }; });
-  out.health = { indexed: idx ? idx.indexed : null, notIndexed: idx ? idx.notIndexed : null, asOf: idx ? idx.day : null, issues: iss.sort((a, b) => (b.pages || 0) - (a.pages || 0)) };
+  out.health = gscHealthNow(accountId);
   // Reads must add something the cards and charts do not already say. Brand share is already the brand chart's headline, so it is not repeated.
   const P = out.priorities; const parts = [];
   const inProg = priorities.filter(p => p.status === 'in_progress').length, planned = priorities.filter(p => p.status === 'planned').length;
   parts.push(`${P.done} done`, `${inProg} in progress`); if (planned) parts.push(`${planned} planned`); parts.push(`${P.waiting} waiting`);
-  const progRead = { key: 'progress', line1: parts.join(', ') + '.', line2: P.active ? (P.active >= P.limit ? `The team is at its limit of ${P.limit} active items, so new findings are waiting. ` : '') + (P.oldestActiveDays != null ? `Oldest active item: ${P.oldestActiveDays} day${P.oldestActiveDays === 1 ? '' : 's'}.` : '') : 'Nothing has been started yet.', more: [`New findings join the top ${P.limit} only when the team has free capacity.`, status.latestDay ? `Search data runs through ${status.latestDay}.` : ''].filter(Boolean) };
+  const progRead = { key: 'progress', line1: parts.join(', ') + '.', line2: P.active ? (P.active >= P.limit ? `The team is at its limit of ${P.limit} active items, so new findings are waiting. ` : '') + (P.oldestActiveDays != null ? `Oldest active item: ${P.oldestActiveDays} day${P.oldestActiveDays === 1 ? '' : 's'}.` : '') : 'Nothing has been started yet.', more: [status.latestDay ? `Search data runs through ${status.latestDay}.` : ''].filter(Boolean) };
   // Google AI features (impressions only: Google reports no clicks for these). Shown for the part of the chosen range the AI report covers.
   try {
     const aiDays = db.prepare("SELECT MIN(day) AS a, MAX(day) AS b FROM gsc_daily WHERE accountId = ? AND series = 'ai' AND impressions IS NOT NULL").get(accountId);
@@ -36018,33 +36029,41 @@ function seWeek(accountId, account, latestDay, ai, opp){
   try { const sr = getSiteReadiness(accountId); if (sr && sr.ranAt){ const hi = (sr.findings || []).filter(f => f.level === 'high').length; add(hi ? 'watch' : 'good', `Site check ran ${String(sr.ranAt).slice(0, 10)}: ${hi ? hi + ' high priority gap' + (hi === 1 ? '' : 's') + ' for AI readability' : 'no high priority gaps for AI readability'}.`); } } catch (e){}
   return bullets.slice(0, 7);
 }
-function seTechnical(accountId, health){
+// The Top 5 lists on the dashboard are the head of what is on the Search board. Work closed on the board drops out of the list.
+function seSearchConnected(accountId){ try { return !!gscStatus(accountId).hasData; } catch (e){ return false; } }
+function seTopItems(accountId, items, all){
+  const on = {}; try { db.prepare("SELECT sourcekey, status FROM marketing_projects WHERE accountId = ? AND sourcekey IS NOT NULL").all(accountId).forEach(r => { on[r.sourcekey] = r.status; }); } catch (e){}
+  items.forEach(i => { if (!i.board) i.board = 'se:' + String(i.key || i.title).slice(0, 180); if (on[i.board] && on[i.board] !== 'Backlog') i.boardStatus = on[i.board]; });
+  const list = items.filter(i => i.boardStatus !== 'Done' && i.boardStatus !== 'Archived').sort((a, b) => b.score - a.score);
+  return all ? list : list.slice(0, 5);
+}
+function seTechnical(accountId, health, all){
   const items = [];
   const lv = { high: 3, medium: 2, low: 1 };
-  try { const sr = getSiteReadiness(accountId); if (sr && sr.findings) sr.findings.filter(f => f.level && f.level !== 'ok').forEach(f => items.push({ title: f.text, action: f.fix || '', source: 'Site check, ' + String(sr.ranAt || '').slice(0, 10), level: f.level, score: lv[f.level] || 1, kind: 'site' })); } catch (e){}
+  try { const sr = getSiteReadiness(accountId); if (sr && sr.findings) sr.findings.filter(f => f.level && f.level !== 'ok').forEach(f => items.push({ title: f.text, action: f.fix || '', source: 'Site check, ' + String(sr.ranAt || '').slice(0, 10), level: f.level, score: lv[f.level] || 1, kind: 'site', key: 'site:' + String(f.id || f.key || f.text).replace(/\d+/g, '#') })); } catch (e){}
   try {
     const a = db.prepare('SELECT ranAt, auditJson FROM website_audits WHERE accountId = ? ORDER BY ranAt DESC LIMIT 1').get(accountId);
     if (a){ const j = JSON.parse(aliasVal(a, 'auditJson') || '{}'); const g = {};
       (j.issues || []).forEach(i => { const k = (i.area || 'Site') + '|' + i.severity; const o = g[k] = g[k] || { area: i.area || 'Site', severity: i.severity, n: 0, first: i }; o.n++; });
-      Object.values(g).forEach(o => items.push({ title: `${o.area}: ${o.first.finding}${o.n > 1 ? ' (and ' + (o.n - 1) + ' more page' + (o.n === 2 ? '' : 's') + ')' : ''}`, action: o.first.recommendation || '', source: 'Site scan, ' + String(aliasVal(a, 'ranAt') || '').slice(0, 10), level: o.severity, score: (lv[o.severity] || 1) + Math.min(0.9, o.n / 50), kind: 'scan' })); }
+      Object.values(g).forEach(o => items.push({ title: `${o.area}: ${o.first.finding}${o.n > 1 ? ' (and ' + (o.n - 1) + ' more page' + (o.n === 2 ? '' : 's') + ')' : ''}`, action: o.first.recommendation || '', source: 'Site scan, ' + String(aliasVal(a, 'ranAt') || '').slice(0, 10), level: o.severity, score: (lv[o.severity] || 1) + Math.min(0.9, o.n / 50), kind: 'scan', key: 'scan:' + o.area + '|' + o.severity })); }
   } catch (e){}
-  ((health && health.issues) || []).filter(i => i.tier === 'fix' || i.tier === 'check').slice(0, 4).forEach(i => items.push({ title: `${i.pages} page${i.pages === 1 ? '' : 's'} not indexed: ${i.reason}`, action: i.tier === 'fix' ? 'Fix' : 'Check', source: 'Search Console index report', level: i.tier === 'fix' ? 'high' : 'medium', score: (i.tier === 'fix' ? 3 : 2) + Math.min(0.9, (i.pages || 0) / 200), kind: 'index' }));
+  ((health && health.issues) || []).filter(i => i.tier === 'fix' || i.tier === 'check').slice(0, all ? 50 : 4).forEach(i => items.push({ title: `${i.pages} page${i.pages === 1 ? '' : 's'} not indexed: ${i.reason}`, action: i.tier === 'fix' ? 'Fix' : 'Check', source: 'Search Console index report', level: i.tier === 'fix' ? 'high' : 'medium', score: (i.tier === 'fix' ? 3 : 2) + Math.min(0.9, (i.pages || 0) / 200), kind: 'index', key: 'index:' + i.reason }));
   const keys = seTechKeys();
   try {
-    db.prepare("SELECT sourceKey, title, detail, status, priorityLevel FROM search_priorities WHERE accountId = ? AND status IN ('new','planned','in_progress') AND sourceKey LIKE 'bp:%'").all(accountId).forEach(r => {
-      const k = String(aliasVal(r, 'sourceKey')).slice(3); if (!keys.has(k)) return; const bp = GSC_BEST_PRACTICES.find(x => x.key === k); const w = bp ? bp.w : 1;
-      items.push({ title: String(aliasVal(r, 'title')).replace(/^(SEO|AEO|GEO): /, ''), action: bp ? bp.how : '', source: 'Best practice', level: w >= 3 ? 'high' : w === 2 ? 'medium' : 'low', score: w * 0.9 - 0.05, kind: 'bp', status: aliasVal(r, 'status') });
+    db.prepare("SELECT id, sourceKey, title, detail, status, priorityLevel FROM search_priorities WHERE accountId = ? AND status IN ('new','planned','in_progress') AND sourceKey LIKE 'bp:%'").all(accountId).forEach(r => {
+      const k = String(aliasVal(r, 'sourceKey')).slice(3); if (!keys.has(k)) return; if (k === 'seo_gsc' && seSearchConnected(accountId)) return; const bp = GSC_BEST_PRACTICES.find(x => x.key === k); const w = bp ? bp.w : 1;
+      items.push({ title: String(aliasVal(r, 'title')).replace(/^(SEO|AEO|GEO): /, ''), action: bp ? bp.how : '', source: 'Best practice', level: w >= 3 ? 'high' : w === 2 ? 'medium' : 'low', score: w * 0.9 - 0.05, kind: 'bp', status: aliasVal(r, 'status'), board: 'srch:' + r.id });
     });
   } catch (e){}
   try {
     const slow = db.prepare('SELECT ranat, resultjson FROM search_speed_checks WHERE accountid = ? AND ok = 1').all(accountId).map(r => ({ at: r.ranat, x: JSON.parse(r.resultjson) })).filter(r => r.x.score < 50);
-    if (slow.length) items.push({ title: `${slow.length} page${slow.length === 1 ? ' is' : 's are'} slow on a phone (speed score under 50)`, action: 'Open Page speed to see which pages and fix the slowest first.', source: 'Page speed, ' + String(slow[0].at).slice(0, 10), level: 'high', score: 2.9, kind: 'speed' });
+    if (slow.length) items.push({ title: `${slow.length} page${slow.length === 1 ? ' is' : 's are'} slow on a phone (speed score under 50)`, action: 'Open Page speed to see which pages and fix the slowest first.', source: 'Page speed, ' + String(slow[0].at).slice(0, 10), level: 'high', score: 2.9, kind: 'speed', key: 'speed' });
   } catch (e){}
-  return items.sort((a, b) => b.score - a.score).slice(0, 5);
+  return seTopItems(accountId, items, all);
 }
-function seContent(accountId, opp){
+function seContent(accountId, opp, all){
   const items = [];
-  try { seThemes(accountId).rows.filter(t => t.status === 'approved' && t.impressions >= 200 && t.position > 8).slice(0, 3).forEach((t, i) => items.push({ title: `Win more "${t.term}" searches`, action: `${gscFmt(t.impressions)} impressions, ${gscFmt(t.clicks)} clicks, average position ${t.position}. Build or strengthen a page for it.`, source: 'Approved search theme', level: 'high', score: 3.1 - i * 0.1, kind: 'theme' })); } catch (e){}
+  try { seThemes(accountId).rows.filter(t => t.status === 'approved' && t.impressions >= 200 && t.position > 8).slice(0, all ? 50 : 3).forEach((t, i) => items.push({ title: `Win more "${t.term}" searches`, action: `${gscFmt(t.impressions)} impressions, ${gscFmt(t.clicks)} clicks, average position ${t.position}. Build or strengthen a page for it.`, source: 'Approved search theme', level: 'high', score: 3.1 - i * 0.1, kind: 'theme', key: 'theme:' + t.term })); } catch (e){}
   const lv = { P1: 3.2, P2: 2.4, P3: 1.5 };
   const keys = seContentKeys();
   try {
@@ -36056,11 +36075,11 @@ function seContent(accountId, opp){
       if (!kind) return;
       const score = (lv[p.priority] || 1.5) + (p.window && p.window.days != null ? Math.max(0, (60 - p.window.days) / 60) : 0) + Math.min(1, (p.impactClicks || 0) / 500);
       const bpx = kind === 'bp' ? GSC_BEST_PRACTICES.find(x => x.key === sk.slice(3)) : null;
-      items.push({ title: String(p.title || '').replace(/^(SEO|AEO|GEO): /, ''), action: bpx ? bpx.how : (p.impactLabel ? String(p.impactLabel) : ''), source: kind === 'gap' ? 'Search gap' : kind === 'window' ? 'Date-aware' + (p.window && p.window.label ? ', ' + p.window.label : '') : 'Best practice', level: p.priority === 'P1' ? 'high' : p.priority === 'P2' ? 'medium' : 'low', score, kind, status: p.status, clicks: p.impactClicks || null });
+      items.push({ title: String(p.title || '').replace(/^(SEO|AEO|GEO): /, ''), action: bpx ? bpx.how : (p.impactLabel ? String(p.impactLabel) : ''), source: kind === 'gap' ? 'Search gap' : kind === 'window' ? 'Date-aware' + (p.window && p.window.label ? ', ' + p.window.label : '') : 'Best practice', level: p.priority === 'P1' ? 'high' : p.priority === 'P2' ? 'medium' : 'low', score, kind, status: p.status, clicks: p.impactClicks || null, board: 'srch:' + p.id });
     });
   } catch (e){}
-  try { ((opp && opp.lostQuestions) || []).slice(0, 5).forEach((q, i) => items.push({ title: `Answer "${q.question}" on your site`, action: 'A competitor is named or cited in AI answers to this question and you are not.', source: 'AI answers', level: 'medium', score: 2.6 - i * 0.05, kind: 'ai' })); } catch (e){}
-  return items.sort((a, b) => b.score - a.score).slice(0, 5);
+  try { ((opp && opp.lostQuestions) || []).slice(0, all ? 50 : 5).forEach((q, i) => items.push({ title: `Answer "${q.question}" on your site`, action: 'A competitor is named or cited in AI answers to this question and you are not.', source: 'AI answers', level: 'medium', score: 2.6 - i * 0.05, kind: 'ai', key: 'ai:' + q.question })); } catch (e){}
+  return seTopItems(accountId, items, all);
 }
 function seRecommend(accountId, account, d){
   const out = [];
