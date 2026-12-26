@@ -21521,7 +21521,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-sepack-56';
+const BUILD_STAMP = '2026-12-31-sepack-57';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -21542,9 +21542,9 @@ function rcSet(accountId, key, url, body){
 }
 function rcPurgeAccount(accountId){
   try { Array.from(rcFront.keys()).forEach(k => { if (k.startsWith(accountId + '|')) rcFront.delete(k); }); } catch (e){}
-  try { db.prepare("DELETE FROM report_cache WHERE accountid = ? AND cachekey NOT LIKE 'ga4w|%'").run(accountId); } catch (e){}
+  try { db.prepare("DELETE FROM report_cache WHERE accountid = ? AND cachekey NOT LIKE 'ga4w|%' AND cachekey NOT LIKE 'last|%'").run(accountId); db.prepare("UPDATE report_cache SET url = 'stale' WHERE accountid = ? AND cachekey LIKE 'last|%'").run(accountId); } catch (e){}
 }
-function rcPurgeAll(){ rcFront.clear(); try { db.prepare('DELETE FROM report_cache').run(); } catch (e){} }
+function rcPurgeAll(){ rcFront.clear(); try { db.prepare("DELETE FROM report_cache WHERE cachekey NOT LIKE 'last|%'").run(); db.prepare("UPDATE report_cache SET url = 'stale' WHERE cachekey LIKE 'last|%'").run(); } catch (e){} }
 function rcEasternParts(d){
   const f = new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', hourCycle: 'h23', minute: '2-digit' }).formatToParts(d || new Date());
   const o = {}; f.forEach(x => { o[x.type] = x.value; }); return o;
@@ -26477,7 +26477,7 @@ function catalogCoverage(){
 }
 try { const gap = catalogCoverage(); if (gap && gap.length) console.warn('[data-catalog] tables with an accountId but no catalog entry or exemption:', gap.join(', ')); } catch (e) {}
 global.__acctCols = null; // later tables are created below this line, so read the list again on first use
-// 2026-12-31 (sepack-56): which tables carry an account column, and how it is spelled. Older tables use accountid, newer "accountId";
+// 2026-12-31 (sepack-57): which tables carry an account column, and how it is spelled. Older tables use accountid, newer "accountId";
 // guessing wrong cost one failed round trip per table. Read once and kept for ten minutes.
 function vlAccountCols(){
   const c = global.__acctCols; if (c && Date.now() - c.t < 600000) return c.v;
@@ -36133,8 +36133,9 @@ function gscPrioritiesList(accountId){
 function gscRangeFor(req, accountId, latestDay){
   const asOf = latestDay ? new Date(latestDay + 'T00:00:00Z') : undefined;
   let spec = null; let q = new URL(req.url, 'http://x').searchParams;
-  if (q.get('preset')){ spec = cleanDateRangeSpec({ preset: q.get('preset'), from: q.get('from'), to: q.get('to') }); }
-  if (!spec){ let memberId = 'account'; try { const s = authenticate(req); if (s && s.memberId) memberId = s.memberId; } catch (e){} try { spec = getUserPref(accountId, memberId, 'dateRange'); } catch (e){ spec = null; } }
+  if (req.vlSpec !== undefined){ spec = req.vlSpec; }
+  else if (q.get('preset')){ spec = cleanDateRangeSpec({ preset: q.get('preset'), from: q.get('from'), to: q.get('to') }); }
+  if (!spec && req.vlSpec === undefined){ let memberId = 'account'; try { const s = authenticate(req); if (s && s.memberId) memberId = s.memberId; } catch (e){} try { spec = getUserPref(accountId, memberId, 'dateRange'); } catch (e){ spec = null; } }
   const r = resolveDateRange(spec, asOf);
   const through = latestDay && r.through > latestDay ? latestDay : r.through;
   const compThrough = dmShiftYear(through, -1);
@@ -36433,7 +36434,7 @@ function seDashboard(req, accountId, account){
   const status = gscStatus(accountId);
   const out = { status, generatedAt: new Date().toISOString() };
   if (!status.hasData){ out.empty = true; }
-  let page = null; try { page = gscPayload(req, accountId, account, true); } catch (e){ console.warn('[se-dashboard] page failed:', e.message); }
+  let page = null; try { page = gscPayload(req, accountId, account, true); } catch (e){ console.warn('[se-dashboard] page failed:', e.message); out.pageFailed = true; }
   if (page && !page.empty){
     out.page = { range: page.range, cards: page.cards, charts: page.charts, topNonBrand: page.topNonBrand, terms: page.terms, termPeriod: page.termPeriod, brandSplit: page.brandSplit, health: page.health, ai: page.ai, groups: page.groups, brand: { confirmedCount: page.brand && page.brand.confirmedCount }, reads: page.reads,
       priorities: page.priorities ? { totalOpen: page.priorities.totalOpen, active: page.priorities.active, waiting: page.priorities.waiting, done: page.priorities.done, limit: page.priorities.limit } : null };
@@ -42370,7 +42371,103 @@ async function platformSendCode(email, purpose, code, link){
 
 function escapeHtmlBasic(t){ return String(t == null ? '' : t).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }
 
+// 2026-12-31 (sepack-57): evidence for slow pages. Counts database calls, notes slow requests, and reports when the server is frozen.
+// Only the statement text is kept, never the values sent with it.
+const vlDbStat = { n: 0, ms: 0, sql: '' };
+const vlOpen = new Map(); let vlReqNo = 0;
+try {
+  const prep = db.prepare;
+  db.prepare = sql => {
+    const st = prep.call(db, sql);
+    const timed = m => (...a) => { const t = Date.now(); vlDbStat.sql = String(sql).replace(/\s+/g, ' ').slice(0, 140); try { return st[m](...a); } finally { vlDbStat.n++; vlDbStat.ms += Date.now() - t; } };
+    return { all: timed('all'), get: timed('get'), run: timed('run') };
+  };
+} catch (e){ console.log('[timing] database timing is off: ' + e.message); }
+function vlNote(line){ console.log(line); try { ALERT_LOG.push(new Date().toISOString() + ' ' + alertClean(line, 400)); if (ALERT_LOG.length > 40) ALERT_LOG.shift(); } catch (e){} }
+const vlPath = url => String(url || '').split('?')[0].slice(0, 120);
+function vlTrack(req, res){
+  try {
+    const id = ++vlReqNo, r = { what: req.method + ' ' + vlPath(req.url), t: Date.now(), n: vlDbStat.n, ms: vlDbStat.ms };
+    vlOpen.set(id, r);
+    const done = () => {
+      if (!vlOpen.delete(id)) return;
+      const took = Date.now() - r.t;
+      if (took >= 3000) vlNote(`[slow] ${r.what} took ${(took / 1000).toFixed(1)}s; ${vlDbStat.n - r.n} database calls, ${((vlDbStat.ms - r.ms) / 1000).toFixed(1)}s in the database`);
+    };
+    res.once('finish', done); res.once('close', done);
+  } catch (e){}
+}
+{
+  let last = Date.now(), n = vlDbStat.n, ms = vlDbStat.ms;
+  const watch = setInterval(() => {
+    const now = Date.now(), frozen = now - last - 1000;
+    if (frozen >= 3000){
+      const line = `[stall] server was frozen for ${(frozen / 1000).toFixed(1)}s; ${vlDbStat.n - n} database calls, ${((vlDbStat.ms - ms) / 1000).toFixed(1)}s in the database; last statement: ${vlDbStat.sql || 'none'}; open requests: ${[...vlOpen.values()].map(r => r.what).slice(0, 6).join(', ') || 'none (background job)'}`;
+      vlNote(line);
+      if (frozen >= 8000 && process.uptime() > 90) setImmediate(() => alertSend({ source: 'server', where: 'server frozen', message: line.slice(8) }));
+    }
+    last = now; n = vlDbStat.n; ms = vlDbStat.ms;
+  }, 1000);
+  if (watch.unref) watch.unref();
+}
+// 2026-12-31 (sepack-57): the search dashboard keeps its last result per account and date range, shows it at once, and rebuilds it
+// when the data has changed (the page asks for fresh=1 behind the saved view; the background pass below covers new data and 3 AM).
+const SE_DASH_KEY = 'last|se|v1|';
+function seDashSpec(req, accountId){
+  if (req.vlSpec !== undefined) return req.vlSpec;
+  const q = new URL(req.url, 'http://x').searchParams; let spec = null;
+  if (q.get('preset')) spec = cleanDateRangeSpec({ preset: q.get('preset'), from: q.get('from'), to: q.get('to') });
+  if (!spec){ let memberId = 'account'; try { const s = authenticate(req); if (s && s.memberId) memberId = s.memberId; } catch (e){} try { spec = getUserPref(accountId, memberId, 'dateRange'); } catch (e){} }
+  return spec || null;
+}
+function seDashBuild(accountId, account, spec){
+  const v = seDashboard({ url: '/', headers: {}, vlSpec: spec }, accountId, account);
+  v.savedAt = new Date().toISOString(); v.updating = false;
+  if (!v.pageFailed && !seBusy(accountId)) rcSet(accountId, SE_DASH_KEY + JSON.stringify(spec), BUILD_STAMP, JSON.stringify(v));
+  return v;
+}
+function seDashServe(req, accountId, account){
+  return vlReadOnce(() => {
+    const spec = seDashSpec(req, accountId);
+    const wantFresh = new URL(req.url, 'http://x').searchParams.get('fresh') === '1' || seBusy(accountId);
+    if (!wantFresh){
+      try {
+        const row = db.prepare('SELECT url, valuejson, builtat FROM report_cache WHERE accountid = ? AND cachekey = ?').get(accountId, SE_DASH_KEY + JSON.stringify(spec));
+        if (row){
+          const v = JSON.parse(aliasVal(row, 'valuejson'));
+          // Project statuses change without the report changing, so they are always read now.
+          if (v.fixPlans){ v.fixProjects = {}; Object.keys(v.fixPlans).forEach(k => { v.fixProjects[k] = sePlanProject(accountId, 'fix:' + k); }); }
+          if (v.aiPlan !== undefined) v.aiPlanProject = sePlanProject(accountId, 'answersplan');
+          v.savedAt = aliasVal(row, 'builtat');
+          v.updating = aliasVal(row, 'url') !== BUILD_STAMP || Date.now() - Date.parse(v.savedAt) > 24 * 3600 * 1000;
+          return v;
+        }
+      } catch (e){ console.log('[se-saved] ' + e.message); }
+    }
+    return seDashBuild(accountId, account, spec);
+  });
+}
+const seDashFailed = new Map();
+function seDashTick(){
+  try {
+    const old = new Date(Date.now() - 7 * 86400000).toISOString();
+    db.prepare("DELETE FROM report_cache WHERE cachekey LIKE 'last|%' AND builtat < ?").run(old);
+    const rows = db.prepare("SELECT accountid, cachekey FROM report_cache WHERE cachekey LIKE 'last|se|%' AND url <> ? ORDER BY builtat DESC LIMIT 20").all(BUILD_STAMP);
+    for (const r of rows){
+      const accountId = aliasVal(r, 'accountid'), key = aliasVal(r, 'cachekey');
+      if (Date.now() - (seDashFailed.get(accountId + key) || 0) < 3600000 || seBusy(accountId)) continue;
+      try {
+        const account = db.prepare('SELECT * FROM accounts WHERE accountId = ?').get(accountId);
+        if (!account || !key.startsWith(SE_DASH_KEY)){ db.prepare('DELETE FROM report_cache WHERE accountid = ? AND cachekey = ?').run(accountId, key); continue; }
+        vlReadOnce(() => seDashBuild(accountId, account, JSON.parse(key.slice(SE_DASH_KEY.length))));
+      } catch (e){ seDashFailed.set(accountId + key, Date.now()); console.warn('[se-saved] rebuild failed:', e.message); }
+      break; // one per pass, so a background rebuild never holds the server for long
+    }
+  } catch (e){ console.log('[se-saved] ' + e.message); }
+}
+function startSeDashRefresh(){ const t = setInterval(seDashTick, 60 * 1000); if (t.unref) t.unref(); }
 function handleRequest(req, res){
+  vlTrack(req, res);
   const m = /^\/api\/accounts\/([^\/?#]+)/.exec(req.url || '');
   let accountId = null; try { accountId = m ? decodeURIComponent(m[1]) : null; } catch (e){}
   let cctx = null;
@@ -42405,7 +42502,7 @@ async function handleRequestInner(req, res) {
     // route list and why it runs on 'finish' rather than before the write).
     // 2026-12-20 — stored report cache (Postgres, per account). Read-only account GETs are served from storage until a change under that
     // account clears them (sotInvalidate) or the 3 AM ET maintenance run rebuilds them. Access is re-checked on every hit.
-    if (req.method === 'GET' && parts[0] === 'api' && parts[1] === 'accounts' && parts[2] && parts[3] && !/(status|progress|job|pull|runs?|receipt|export|download|stream|events|session|login|logout|notification|voice|ask|chat|health|poll|queue|data-freshness)/i.test(url.pathname) && !(parts[3] === 'search-everywhere' && seBusy(decodeURIComponent(parts[2])))){
+    if (req.method === 'GET' && parts[0] === 'api' && parts[1] === 'accounts' && parts[2] && parts[3] && !/(status|progress|job|pull|runs?|receipt|export|download|stream|events|session|login|logout|notification|voice|ask|chat|health|poll|queue|data-freshness)/i.test(url.pathname) && !(parts[3] === 'search-everywhere' && (parts[4] === 'dashboard' || seBusy(decodeURIComponent(parts[2]))))){
       const rcAcct = decodeURIComponent(parts[2]);
       const rcKey = require('crypto').createHash('sha1').update(BUILD_STAMP + '|' + String(req.headers.authorization || '') + '|' + String(req.headers.cookie || '') + '|' + String(req.headers['x-verilume-session'] || '') + '|' + url.pathname + url.search).digest('hex');
       let rcOk = false; try { const rcS = authenticate(req); rcOk = adminTokenOk(req) || !!(rcS && rcS.accountId === rcAcct); } catch (e){ rcOk = false; }
@@ -59215,7 +59312,7 @@ Submit the rewritten copy with the submit_copy tool.`;
 
       // ---- Search Console data, page payload, brand list, priorities (2026-10-04) ----
       if (req.method === 'GET' && sub === 'dashboard' && parts.length === 5){
-        try { return sendJson(res, 200, vlReadOnce(() => seDashboard(req, accountId, account))); } catch (e){ console.warn('[search-everywhere/dashboard] failed:', e.message); return sendJson(res, 500, { error: 'Could not build the Search Everywhere dashboard.' }); }
+        try { return sendJson(res, 200, seDashServe(req, accountId, account)); } catch (e){ console.warn('[search-everywhere/dashboard] failed:', e.message); return sendJson(res, 500, { error: 'Could not build the Search Everywhere dashboard.' }); }
       }
       if (req.method === 'GET' && sub === 'page' && parts.length === 5){
         try { return sendJson(res, 200, vlReadOnce(() => gscPayload(req, accountId, account))); } catch (e){ console.warn('[search-everywhere/page] failed:', e.message); return sendJson(res, 500, { error: 'Could not build the Search Everywhere page.' }); }
@@ -67404,7 +67501,7 @@ function vlStartBackground(){
     run('model-watch', startModelWatch); run('website-monitor', startWebsiteMonitor); run('warehouse-sync', startWarehouseSync);
     run('price-quarterly', startPriceQuarterly); run('competitor-events', startCompetitorEventsWatch); run('aic-weekly', startAicWeekly); run('site-readiness', startSiteReadinessWeekly);
     run('upload-checks', startUploadChecks); run('mmm-schedule', startMmmSchedule); run('benchmarks', startBenchSchedule);
-    run('weekly-jobs', startWeeklyJobs); run('credential-reminders', startCredentialReminders);
+    run('weekly-jobs', startWeeklyJobs); run('saved-dashboard', startSeDashRefresh); run('credential-reminders', startCredentialReminders);
   }
   if (VL_ROLE !== 'api'){
     run('ga4', () => { startGa4Worker(); startGa4DailySchedule(); }); run('meta-daily', startMetaDailySchedule); run('gads-daily', startGoogleAdsDailySchedule); run('gsc-daily', startGscDailySchedule);
