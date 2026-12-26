@@ -21241,7 +21241,7 @@ const FD_REGISTRY = [
   { key: 'se-clicks', mount: 'se-clicks', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], tab: 'brand', tabLabel: 'Search Everywhere', title: 'Organic clicks by month', subjects: ['channel'], needs: ['trend','compare','number'], words: ['organic clicks','search clicks','seo clicks','search console','organic traffic','clicks by month','search everywhere'] },
   { key: 'se-ctr', mount: 'se-ctr', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], tab: 'brand', tabLabel: 'Search Everywhere', title: 'Click rate by month', subjects: ['channel'], needs: ['trend','compare'], words: ['click rate','ctr','click through','search click rate','ai overviews click rate'] },
   { key: 'se-brand', mount: 'se-brand', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], tab: 'brand', tabLabel: 'Search Everywhere', title: 'Brand and non-brand searches', subjects: ['channel'], needs: ['list','compare','number'], words: ['non-brand','non brand','brand searches','top searches','search queries','non-brand share'] },
-  { key: 'se-groups', mount: 'se-groups', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], tab: 'brand', tabLabel: 'Search Everywhere', title: 'Search by product group', subjects: ['channel'], needs: ['list','compare'], words: ['search by product group','search groups','product group searches','search by group'] },
+  { key: 'se-groups', mount: 'se-groups', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], tab: 'brand', tabLabel: 'Search Everywhere', title: 'Search by ad set', subjects: ['channel'], needs: ['list','compare'], words: ['search by ad set','ad sets','search by product group','search groups','product group searches','search by group'] },
   { key: 'se-ai-google', mount: 'se-ai-google', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], tab: 'brand', tabLabel: 'Search Everywhere', title: 'Google AI impressions', subjects: ['channel'], needs: ['trend','number'], words: ['google ai','ai overviews','ai mode','ai impressions','ai features'] },
   { key: 'se-health', mount: 'se-health', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], tab: 'brand', tabLabel: 'Search Everywhere', title: 'Search health: index and site check', subjects: ['channel'], needs: ['list','number'], words: ['index','indexed pages','site check','site readiness','technical seo','search health','site scan'] },
   { key: 'se-nonbrand', mount: 'se-nonbrand', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], tab: 'brand', tabLabel: 'Search Everywhere', title: 'Top non-brand searches', subjects: ['channel'], needs: ['list','compare'], words: ['top non-brand searches','five non-brand searches','non brand search list'] },
@@ -21460,7 +21460,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-sepack-48';
+const BUILD_STAMP = '2026-12-31-sepack-49';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -35095,6 +35095,25 @@ function seNeverUndo(accountId, b){
   gscReclassify(accountId); gscSyncPriorities(accountId);
   return { ok: true };
 }
+// Where the team put a search term (2026-12-26). Exactly that term, nothing else: 'core', 'ext', 'adset:Name' or 'exclude'.
+createTableIfNeeded(`
+  CREATE TABLE IF NOT EXISTS search_term_places (
+    accountid TEXT NOT NULL, norm TEXT NOT NULL, place TEXT NOT NULL, updatedat TEXT NOT NULL, PRIMARY KEY (accountid, norm)
+  );
+`);
+function seTermPlaces(accountId){ const m = {}; try { db.prepare('SELECT norm, place FROM search_term_places WHERE accountid = ?').all(accountId).forEach(r => { m[r.norm] = r.place; }); } catch (e){} return m; }
+// A search that contains the company's own name is a brand search. A common word at the start of a company name does not count.
+const SE_COMMON_LEAD = new Set(['american', 'national', 'united', 'global', 'first', 'royal', 'grand', 'premier', 'great', 'best', 'city', 'north', 'south', 'east', 'west', 'world', 'international', 'pacific', 'atlantic', 'central', 'classic', 'modern', 'smart', 'prime', 'blue', 'green', 'gold', 'silver', 'travel', 'tours', 'cruise', 'cruises', 'holiday', 'holidays', 'vacation', 'vacations', 'home', 'group', 'company', 'your', 'ocean', 'island', 'river', 'mountain', 'coast', 'luxury', 'family', 'adventure', 'expedition', 'hotel', 'resort']);
+function seBrandLead(accountId){
+  try {
+    const w = gscNorm(seCleanCompany((db.prepare('SELECT company FROM accounts WHERE accountId = ?').get(accountId) || {}).company)).split(' ');
+    const lead = w[0] === 'the' ? w[1] : w[0];
+    if (!lead || lead.length < 4 || GSC_GENERIC_WORDS.has(lead) || SE_COMMON_LEAD.has(lead)) return null;
+    if (seExclusions(accountId).some(x => x.spell === seSpellKey(lead))) return null;
+    if (gscGroups(accountId).some(g => gscNorm(g.value) === lead)) return null;
+    return lead;
+  } catch (e){ return null; }
+}
 function gscConfirmedTerms(accountId){ return db.prepare("SELECT normTerm FROM search_brand_terms WHERE accountId = ? AND status = 'confirmed'").all(accountId).map(r => r.normTerm).filter(t => t.length >= 3); }
 // Words in non-brand queries that contain a confirmed brand name inside a longer word (for example a login or account name): suggest them for the team.
 function gscProposeVariants(accountId){
@@ -35105,8 +35124,10 @@ function gscProposeVariants(accountId){
   return n;
 }
 function gscReclassify(accountId){
-  const terms = gscConfirmedTerms(accountId); const rows = db.prepare("SELECT id, dimKey FROM gsc_rows WHERE accountId = ? AND kind = 'queries'").all(accountId);
-  const stmts = rows.map(r => ({ sql: 'UPDATE gsc_rows SET isBrand = ? WHERE id = ?', params: [terms.length ? (gscIsBrandQuery(r.dimKey, terms) ? 1 : 0) : null, r.id] }));
+  const terms = gscConfirmedTerms(accountId); const rows = db.prepare("SELECT id, dimKey, isBrand FROM gsc_rows WHERE accountId = ? AND kind = 'queries'").all(accountId);
+  const lead = terms.length ? seBrandLead(accountId) : null; const places = seTermPlaces(accountId);
+  const brandOf = k => { const n = gscNorm(k), at = places[n]; if (at === 'core' || at === 'ext') return 1; if (at) return 0; return gscIsBrandQuery(k, terms) || (lead && (' ' + n + ' ').includes(' ' + lead + ' ')) ? 1 : 0; };
+  const stmts = rows.map(r => ({ r, v: terms.length ? brandOf(r.dimKey) : null })).filter(x => { const was = aliasVal(x.r, 'isBrand'); return was == null ? x.v != null : x.v == null || Number(was) !== x.v; }).map(x => ({ sql: 'UPDATE gsc_rows SET isBrand = ? WHERE id = ?', params: [x.v, x.r.id] }));
   for (let i = 0; i < stmts.length; i += 400) db.batch(stmts.slice(i, i + 400));
   if (terms.length) gscProposeVariants(accountId);
   return { classified: terms.length ? rows.length : 0 };
@@ -35176,7 +35197,8 @@ function gscFindings(accountId){
   if (q.length && brandKnown){
     const gm = gscGroupMatch(accountId);
     if (gm.hasGroups && gm.unmatched && gm.groups){
-      if (gm.groups.length >= 2){ const t = gm.groups[0]; out.push({ key: 'group_demand', severity: 3, title: `${t.value} draws ${Math.round(t.share * 100)}% of non-brand search impressions.`, detail: `Average position ${t.avgPosition ? t.avgPosition.toFixed(1) : '—'}, ${(t.ctr * 100).toFixed(2)}% click rate across ${gscFmt(t.queries)} searches.`, more: gm.groups.slice(0, 5).map(g => `${g.value} (${g.typeLabel.toLowerCase()}): ${gscFmt(g.impressions)} impressions, position ${g.avgPosition ? g.avgPosition.toFixed(1) : '—'}`).concat(['Searches are matched to the groups in your Marketing Calendar by the words in each group name.']) }); }
+      let ads = null; try { ads = seCampaign(accountId).report.rows.filter(r => r.kind === 'Non-brand'); } catch (e){}
+      if (ads && ads.length >= 2){ const t = ads[0], tot = seCampaign(accountId).report.rows.filter(r => r.kind !== 'Brand').reduce((n, r) => n + r.impressions, 0); out.push({ key: 'group_demand', severity: 3, title: `${t.name} draws ${tot ? Math.round(t.impressions / tot * 100) : 0}% of non-brand search impressions.`, detail: `Average position ${t.position != null ? t.position.toFixed(1) : '—'}, ${((t.ctr || 0) * 100).toFixed(2)}% click rate across ${gscFmt(t.count)} search terms.`, more: ads.slice(0, 5).map(g => `${g.name}: ${gscFmt(g.impressions)} impressions, position ${g.position != null ? g.position.toFixed(1) : '—'}`) }); }
       const wins = gscGroupWindows(accountId);
       gm.groups.concat((gm.noSearches || []).map(x => Object.assign({}, x, { queries: 0, impressions: 0, avgPosition: null }))).forEach(g => {
         const w = gscWindowFor(wins, g.type, g.value); if (!gscTimeBound(w)) return;
@@ -35898,6 +35920,7 @@ function gscHealthNow(accountId){
   const iss = db.prepare("SELECT dimKey, pages, kind FROM gsc_rows WHERE accountId = ? AND kind IN ('index_critical','index_noncritical')").all(accountId).map(r => { const rule = GSC_ISSUE_RULES.find(x => x.re.test(r.dimKey)); return { reason: r.dimKey, pages: r.pages, tier: rule ? rule.tier : 'normal' }; });
   return { indexed: idx ? idx.indexed : null, notIndexed: idx ? idx.notIndexed : null, asOf: idx ? idx.day : null, issues: iss.sort((a, b) => (b.pages || 0) - (a.pages || 0)) };
 }
+const seRuleDone = new Set();
 function gscPayload(req, accountId, account, lite){
   const status = gscStatus(accountId);
   let connection = null; try { const v = googleConnectionView(accountId, 'gsc'); connection = { connected: v.connected, lastError: v.lastError, resourceName: v.resourceName };
@@ -35911,10 +35934,12 @@ function gscPayload(req, accountId, account, lite){
   const range = status.latestDay ? gscRangeFor(req, accountId, status.latestDay) : null;
   const out = { status, connection, brand: { confirmedCount: terms.confirmed.length, confirmed: terms.confirmed, suggested: terms.suggested } };
   const brandReady = terms.confirmed.length > 0;
-  if (brandReady && db.prepare("SELECT 1 FROM gsc_rows WHERE accountId = ? AND kind = 'queries' AND isBrand IS NULL LIMIT 1").get(accountId)) gscReclassify(accountId);
+  if (brandReady && (!seRuleDone.has(accountId) || db.prepare("SELECT 1 FROM gsc_rows WHERE accountId = ? AND kind = 'queries' AND isBrand IS NULL LIMIT 1").get(accountId))){ gscReclassify(accountId); seRuleDone.add(accountId); }
   try { if (aicSiteHost(account) && seNamesDue(accountId)) seNamesStart(accountId, account); } catch (e){ console.warn('[se-names] page start:', e && e.message); } // opening the page builds the list when none exists yet
   if (!lite) try { out.optimize = seOptimize(accountId); } catch (e){ console.warn('[se-optimize]', e && e.message); }
   if (!lite) try { out.themes = seThemes(accountId); out.campaign = seCampaign(accountId); } catch (e){ console.warn('[se-names] themes:', e && e.message); }
+  try { if (brandReady){ const c = out.campaign || seCampaign(accountId); out.terms = c.report; } } catch (e){ console.warn('[se-terms]', e && e.message); }
+  out.termPeriod = seQueryPeriod(accountId);
   gscSyncPriorities(accountId);
   try { gscSeedBestPractices(accountId); } catch (e){ console.warn('[search] best practices not seeded:', e.message); }
   const priorities = gscPrioritiesList(accountId);
@@ -35958,7 +35983,7 @@ function gscPayload(req, accountId, account, lite){
     const daily = db.prepare("SELECT substr(day, 1, 7) AS m, SUM(clicks) AS c, SUM(impressions) AS i, COUNT(*) AS n FROM gsc_daily WHERE accountId = ? AND series = 'web' GROUP BY substr(day, 1, 7) ORDER BY m").all(accountId);
     out.charts.monthlyCtr = daily.filter(r => r.i).map(r => ({ month: r.m, ctr: r.c / r.i, days: r.n }));
   }
-  out.topNonBrand = brandReady ? db.prepare("SELECT dimKey AS query, clicks, impressions, ctr, avgPosition FROM gsc_rows WHERE accountId = ? AND kind = 'queries' AND isBrand = 0 ORDER BY clicks DESC LIMIT 5").all(accountId) : [];
+  out.topNonBrand = brandReady ? db.prepare("SELECT dimKey AS query, clicks, impressions, ctr, avgPosition FROM gsc_rows WHERE accountId = ? AND kind = 'queries' AND isBrand = 0 ORDER BY clicks DESC LIMIT 60").all(accountId).filter((m => r => m[gscNorm(r.query)] !== 'exclude')(seTermPlaces(accountId))).slice(0, 5) : [];
   out.brandSplit = (() => { if (!brandReady) return null; const g = db.prepare("SELECT isBrand AS b, SUM(clicks) AS c, SUM(impressions) AS i FROM gsc_rows WHERE accountId = ? AND kind = 'queries' GROUP BY isBrand").all(accountId); const bR = g.find(x => x.b === 1) || { c: 0, i: 0 }, nR = g.find(x => x.b === 0) || { c: 0, i: 0 }; return { brandClicks: Number(bR.c) || 0, nonBrandClicks: Number(nR.c) || 0, brandImpressions: Number(bR.i) || 0, nonBrandImpressions: Number(nR.i) || 0 }; })();
   out.health = gscHealthNow(accountId);
   // Reads must add something the cards and charts do not already say. Brand share is already the brand chart's headline, so it is not repeated.
@@ -36181,7 +36206,7 @@ function seDashboard(req, accountId, account){
   if (!status.hasData){ out.empty = true; }
   let page = null; try { page = gscPayload(req, accountId, account, true); } catch (e){ console.warn('[se-dashboard] page failed:', e.message); }
   if (page && !page.empty){
-    out.page = { range: page.range, cards: page.cards, charts: page.charts, topNonBrand: page.topNonBrand, brandSplit: page.brandSplit, health: page.health, ai: page.ai, groups: page.groups, brand: { confirmedCount: page.brand && page.brand.confirmedCount }, reads: page.reads,
+    out.page = { range: page.range, cards: page.cards, charts: page.charts, topNonBrand: page.topNonBrand, terms: page.terms, termPeriod: page.termPeriod, brandSplit: page.brandSplit, health: page.health, ai: page.ai, groups: page.groups, brand: { confirmedCount: page.brand && page.brand.confirmedCount }, reads: page.reads,
       priorities: page.priorities ? { totalOpen: page.priorities.totalOpen, active: page.priorities.active, waiting: page.priorities.waiting, done: page.priorities.done, limit: page.priorities.limit } : null };
   }
   let ai = null, opp = null; try { ai = aicSummary(accountId, account); } catch (e){} try { opp = aicOpportunity(accountId, account); } catch (e){}
@@ -37182,6 +37207,23 @@ The team has rejected these, with the reason. Do not return them, their spelling
   st.done = 4;
 }
 // The lists arranged as a campaign: brand (core and extended), non-brand ad sets, competitors and negatives. Each search counts once. Organic Search Console numbers only.
+// The dates the search terms cover. They are not the page's date range: the connected pull holds about the last 90 days.
+function seQueryPeriod(accountId){
+  try { const u = db.prepare("SELECT periodStart, periodEnd FROM gsc_uploads WHERE accountId = ? AND kind = 'queries' ORDER BY uploadedAt DESC LIMIT 1").get(accountId); const a = u && aliasVal(u, 'periodStart'), b = u && aliasVal(u, 'periodEnd'); if (!a || !b) return 'Dates not given in the uploaded file';
+    const f = d => new Date(String(d).slice(0, 10) + 'T00:00:00Z').toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' }); return f(a) + ' to ' + f(b); } catch (e){ return ''; }
+}
+function sePlaceTerms(accountId, b){
+  const to = String(b.to || ''), adset = String(b.adset || '').trim().slice(0, 60);
+  const place = to === 'adset' ? (adset ? 'adset:' + adset : '') : ['core', 'ext', 'exclude', 'auto'].includes(to) ? to : '';
+  const terms = (Array.isArray(b.terms) ? b.terms : []).map(t => gscNorm(t)).filter(Boolean).slice(0, 500);
+  if (!place) return { error: 'Choose where the search terms belong.' };
+  if (!terms.length) return { error: 'Tick at least one search term.' };
+  const now = new Date().toISOString(), stmts = [];
+  Array.from(new Set(terms)).forEach(n => { stmts.push({ sql: 'DELETE FROM search_term_places WHERE accountid = ? AND norm = ?', params: [accountId, n] }); if (place !== 'auto') stmts.push({ sql: 'INSERT INTO search_term_places (accountid, norm, place, updatedat) VALUES (?,?,?,?)', params: [accountId, n, place, now] }); });
+  db.batch(stmts, 120000);
+  gscReclassify(accountId); gscSyncPriorities(accountId);
+  return { ok: true };
+}
 function seCampaign(accountId){
   const queries = db.prepare("SELECT dimKey, clicks, impressions, avgPosition FROM gsc_rows WHERE accountId = ? AND kind = 'queries'").all(accountId).map(r => { const k = String(aliasVal(r, 'dimKey') || ''); return { k, c: Number(r.clicks) || 0, i: Number(r.impressions) || 0, p: Number(aliasVal(r, 'avgPosition')) || 0 }; });
   queries.forEach(q => { q.n = ' ' + gscNorm(q.k) + ' '; q.w = new Set(seWords(q.k)); });
@@ -37196,8 +37238,18 @@ function seCampaign(accountId){
   for (let i = brandRows.length - 1; i >= 0; i--){ const b = brandRows[i]; if (b.status === 'suggested' && !b.tier && !seNameJustified(b.norm, b.source, lead, queries)) brandRows.splice(i, 1); }
   brandRows.forEach(b => { b.ext = seBrandExt(b, account, allThemes); });
   const tiers = { core: blank(), ext: blank() }; const rest = [];
+  const places = seTermPlaces(accountId), lead2 = brandRows.length ? seBrandLead(accountId) : null, placed = [];
   const ordered = brandRows.slice().sort((a, b) => b.norm.length - a.norm.length); // the most specific name takes the search
-  queries.forEach(q => { const hit = ordered.find(b => q.n.includes(' ' + b.norm + ' ')); if (hit){ add(hit.s, q); add(tiers[hit.ext ? 'ext' : 'core'], q); } else if (!gscIsBrandQuery(q.k, brandRows.map(b => b.norm))) rest.push(q); else add(tiers.core, q); });
+  queries.forEach(q => {
+    const at = places[gscNorm(q.k)];
+    if (at === 'core' || at === 'ext'){ add(tiers[at], q); q.place = at === 'ext' ? 'Brand Extended' : 'Brand Core'; return; }
+    if (at === 'exclude'){ q.place = 'Marked not relevant'; return; }
+    if (at && at.startsWith('adset:')){ q.place = at.slice(6); placed.push(q); return; }
+    const hit = ordered.find(b => q.n.includes(' ' + b.norm + ' '));
+    if (hit){ add(hit.s, q); add(tiers[hit.ext ? 'ext' : 'core'], q); q.place = hit.ext ? 'Brand Extended' : 'Brand Core'; }
+    else if (gscIsBrandQuery(q.k, brandRows.map(b => b.norm)) || (lead2 && q.n.includes(' ' + lead2 + ' '))){ add(tiers.core, q); q.place = 'Brand Core'; }
+    else rest.push(q);
+  });
   const rank = (p, top, low, none) => p == null ? none : p <= 3 ? top : low.replace('{p}', p);
   const brand = [
     ['core', 'Brand Core', 'Exact and phrase', 'Company, product and line names.', t => rank(t.position, 'Organic already ranks near the top. Hold the space with a low-cost exact match ad and watch for competitors bidding on your name.', 'Average organic position is {p}. Bid on these first: this is demand already looking for you.', 'Not seen in Search Console yet. Add as exact match.')],
@@ -37209,10 +37261,11 @@ function seCampaign(accountId){
   const themes = all.filter(r => r.status === 'suggested' || r.status === 'approved').map(r => ({ id: r.id, term: r.term, status: r.status, adset: r.adset || 'Other themes', landing: r.landing || null, variants: j(r.variantsjson) || [r.term], s: blank() }));
   themes.forEach(t => { t.sets = t.variants.map(seWords).filter(v => v.length); });
   rest.forEach(q => {
-    const c = compTerms.find(x => x.terms.some(t => q.n.includes(' ' + t + ' '))); if (c){ add(c.s, q); return; }
-    let best = null, size = 0; themes.forEach(t => t.sets.forEach(v => { if (v.length > size && v.every(w => q.w.has(w))){ best = t; size = v.length; } })); if (best) add(best.s, q);
+    const c = compTerms.find(x => x.terms.some(t => q.n.includes(' ' + t + ' '))); if (c){ add(c.s, q); q.place = 'Competitors'; return; }
+    let best = null, size = 0; themes.forEach(t => t.sets.forEach(v => { if (v.length > size && v.every(w => q.w.has(w))){ best = t; size = v.length; } })); if (best){ add(best.s, q); q.place = best.adset; }
   });
   const groups = {}; themes.forEach(t => { const g = groups[t.adset] = groups[t.adset] || { name: t.adset, t: blank(), themes: [] }; ['searches', 'clicks', 'impressions', 'pos'].forEach(k => { g.t[k] += t.s[k]; }); g.themes.push(Object.assign({ id: t.id, term: t.term, status: t.status, variants: t.variants, landing: t.landing }, done(t.s))); });
+  placed.forEach(q => { const g = groups[q.place] = groups[q.place] || { name: q.place, t: blank(), themes: [] }; add(g.t, q); });
   const nonBrand = Object.values(groups).map(g => {
     const totals = done(g.t); const pages = Array.from(new Set(g.themes.map(t => t.landing).filter(Boolean))).slice(0, 3);
     const p = totals.position;
@@ -37221,7 +37274,10 @@ function seCampaign(accountId){
     return { name: g.name, match: 'Phrase and exact', totals, pages, advice: advice + (pages.length ? '' : ' No matching page was found: build one before spending.'), themes: g.themes };
   }).sort((a, b) => b.totals.impressions - a.totals.impressions);
   const competitors = { match: 'Exact', rows: compTerms.map(c => Object.assign({ name: c.name }, done(c.s))).sort((a, b) => b.impressions - a.impressions), advice: 'Keep competitors in their own ad set with a capped budget and a comparison page. Do not use their names in ad text, and confirm bidding on them with your legal team.' };
-  return { excluded: seExclusions(accountId).map(x => ({ id: x.id, term: x.term, reason: SE_EXCLUDE_REASONS[x.reason] || x.reason, by: x.decidedby || '', on: String(x.createdat).slice(0, 10) })), brand, nonBrand, competitors: competitors.rows.length ? competitors : null, negatives: all.filter(r => r.status === 'negative').map(r => r.term) };
+  const rowOf = (name, kind) => { const l = queries.filter(q => (q.place || 'Not in a defined ad set') === name).sort((a, b) => b.i - a.i); const t = blank(); l.forEach(q => add(t, q));
+    return { name, kind, count: t.searches, clicks: t.clicks, impressions: t.impressions, ctr: t.impressions ? t.clicks / t.impressions : null, position: t.impressions ? Math.round(t.pos / t.impressions * 10) / 10 : null, terms: l.slice(0, 200).map(q => ({ q: q.k, clicks: q.c, impressions: q.i, ctr: q.i ? q.c / q.i : null, position: q.p || null })) }; };
+  const report = { sets: nonBrand.map(g => g.name), rows: [rowOf('Brand Core', 'Brand'), rowOf('Brand Extended', 'Brand')].concat(nonBrand.map(g => rowOf(g.name, 'Non-brand')).sort((a, b) => b.impressions - a.impressions), [rowOf('Competitors', 'Competitor'), rowOf('Not in a defined ad set', ''), rowOf('Marked not relevant', '')]).filter(r => r.count), period: seQueryPeriod(accountId) };
+  return { report, excluded: seExclusions(accountId).map(x => ({ id: x.id, term: x.term, reason: SE_EXCLUDE_REASONS[x.reason] || x.reason, by: x.decidedby || '', on: String(x.createdat).slice(0, 10) })), brand, nonBrand, competitors: competitors.rows.length ? competitors : null, negatives: all.filter(r => r.status === 'negative').map(r => r.term).concat(queries.filter(q => q.place === 'Marked not relevant').map(q => q.k)) };
 }
 // The team maps a keyword to Brand Core, Brand Extended or a non-brand ad set. Confirmed or approved stays that way in its new place.
 function seMap(accountId, b){
@@ -37334,10 +37390,15 @@ function seOptimize(accountId, o2){
   const themes = themeRows.filter(r => r.status === 'suggested' || r.status === 'approved').map(r => ({ term: r.term, adset: r.adset || 'Other themes', sets: jv(r).map(seWords).filter(v => v.length), bought: false }));
   const negatives = themeRows.filter(r => r.status === 'negative').map(r => ' ' + gscNorm(r.term) + ' ');
   const comps = aicCompetitorList(accountId).flatMap(c => c.terms.map(gscNorm)).filter(Boolean);
+  const places = seTermPlaces(accountId), lead2 = brandNorms.length ? seBrandLead(accountId) : null;
   list.forEach(o => {
     const q = ' ' + gscNorm(o.keyword) + ' ', words = new Set(seWords(o.keyword));
     o.negative = negatives.some(x => q.includes(x));
-    if (brandNorms.length && gscIsBrandQuery(o.keyword, brandNorms)){
+    const at = places[gscNorm(o.keyword)];
+    if (at === 'core' || at === 'ext'){ o.set = at === 'ext' ? 'Brand Extended' : 'Brand Core'; o.brand = true; return; }
+    if (at === 'exclude'){ o.negative = true; o.set = null; return; }
+    if (at && at.startsWith('adset:')){ o.set = at.slice(6); return; }
+    if (brandNorms.length && (gscIsBrandQuery(o.keyword, brandNorms) || (lead2 && q.includes(' ' + lead2 + ' ')))){
       const hit = brandRows.filter(b => q.includes(' ' + b.norm + ' ')).sort((a, b) => b.norm.length - a.norm.length)[0];
       o.set = hit && seBrandExt(hit, account, themeRows) ? 'Brand Extended' : 'Brand Core'; o.brand = true; return;
     }
@@ -37425,7 +37486,7 @@ function gscCardExport(req, accountId, card){
   const healthT = () => T('Index issues', ['Reason', 'Pages', 'Action'], ((d.health && d.health.issues) || []).map(i => [i.reason, { v: i.pages, kind: 'int' }, i.tier === 'fix' ? 'Fix' : i.tier === 'check' ? 'Check' : i.tier === 'review' ? 'Review' : '']));
   const sumT = () => { const c = d.cards; return T('Summary', ['Metric', 'This period', 'Change vs same dates last year'], [['Organic clicks', { v: c.clicks.value, kind: 'int' }, c.clicks.changePct == null ? 'No prior year on file' : { v: c.clicks.changePct, kind: 'pct' }], ['Click rate', pc(c.ctr.value), c.ctr.changePts == null ? 'No prior year on file' : (c.ctr.changePts >= 0 ? '+' : '') + c.ctr.changePts.toFixed(2) + ' pts'], ['Impressions', { v: c.impressions.value, kind: 'int' }, c.impressions.changePct == null ? 'No prior year on file' : { v: c.impressions.changePct, kind: 'pct' }], ['Non-brand share of clicks', c.nonBrandShare ? c.nonBrandShare.value.toFixed(1) + '%' : 'Brand names not confirmed', '']]); };
   const prioT = () => T('Priorities', ['Date', 'Level', 'Priority', 'Detail', 'Business impact', 'Basis', 'Status'], (d.priorities.top || []).map(p => [p.date, p.priority, p.title, p.detail || '', p.impactLabel || '', p.impactBasis === 'calculated' ? 'Calculated' : 'Rated', p.status]));
-  const groupsT = () => d.groups && d.groups.hasGroups && d.groups.groups ? T('Non-brand searches by group', ['Group', 'Type', 'Searches', 'Clicks', 'Impressions', 'Click rate', 'Average position', 'In market'], d.groups.groups.map(g => [g.value, g.typeLabel, { v: g.queries, kind: 'int' }, { v: g.clicks, kind: 'int' }, { v: g.impressions, kind: 'int' }, pc(g.ctr), g.avgPosition ? Number(g.avgPosition).toFixed(1) : '', g.window ? g.window.label : '']).concat(d.groups.unmatched ? [['Not in any product group', '', { v: d.groups.unmatched.queries, kind: 'int' }, { v: d.groups.unmatched.clicks, kind: 'int' }, { v: d.groups.unmatched.impressions, kind: 'int' }, '', '', '']] : [])) : null;
+  const groupsT = () => d.terms && d.terms.rows.length ? T('Search by ad set, ' + d.terms.period, ['Ad set', 'Type', 'Search terms', 'Clicks', 'Impressions', 'Click rate', 'Average position'], d.terms.rows.map(g => [g.name, g.kind, { v: g.count, kind: 'int' }, { v: g.clicks, kind: 'int' }, { v: g.impressions, kind: 'int' }, pc(g.ctr), g.position != null ? Number(g.position).toFixed(1) : ''])) : null;
   const aiT = () => d.ai ? T('Google AI impressions by month', ['Month', 'Impressions', 'Days of data'], d.ai.months.map(m => [m.month, { v: m.impressions, kind: 'int' }, { v: m.days, kind: 'int' }]).concat([['Top pages (latest export)', '', '']], d.ai.pages.map(p => [p.page, { v: p.impressions, kind: 'int' }, '']), [['Top countries (latest export)', '', '']], d.ai.countries.map(c => [c.country, { v: c.impressions, kind: 'int' }, '']))) : null;
   const checksT = () => { const bd = gscBrandCheckData(accountId, db.prepare('SELECT * FROM accounts WHERE accountId = ?').get(accountId) || {}, true); const rows = []; bd.checks.forEach(c => { if (!c.items.length) rows.push([c.title, c.status === 'ok' ? 'Pass' : (c.status === 'cant' ? "Can't check yet" : 'Needs attention'), c.summary, '']); c.items.forEach(i => rows.push([c.title, i.fixed ? 'Marked fixed' : 'Needs attention', i.detail, i.page || (i.faq ? i.faq.question : '')])); }); return T('Brand checks', ['Check', 'Result', 'What we found', 'Page or FAQ'], rows); };
   const faqT = () => { const rows = db.prepare("SELECT question, answer, approvedAt FROM search_questions WHERE accountId = ? AND status = 'approved' ORDER BY approvedAt DESC").all(accountId); return rows.length ? T('Approved FAQs', ['Question', 'Answer', 'Approved'], rows.map(r => [r.question, r.answer, String(r.approvedAt || '').slice(0, 10)])) : null; };
@@ -37438,7 +37499,7 @@ function gscCardExport(req, accountId, card){
   else if (k === 'search-chart-ctr'){ title = 'Click rate by month'; slug = 'search-click-rate-by-month'; tables = [ctrT()]; }
   else if (k === 'search-chart-brand'){ title = 'Brand and non-brand searches'; slug = 'search-brand-split'; tables = [brandT()].filter(Boolean); }
   else if (k === 'search-chart-nonbrand'){ title = 'Top 5 non-brand searches'; slug = 'search-top-non-brand'; tables = [nbT()]; }
-  else if (k === 'search-groups'){ title = 'Search by product group'; slug = 'search-by-group'; tables = [groupsT()].filter(Boolean); }
+  else if (k === 'search-groups'){ title = 'Search by ad set'; slug = 'search-by-ad-set'; tables = [groupsT()].filter(Boolean); }
   else if (k === 'search-ai'){ title = 'Google AI impressions'; slug = 'search-google-ai'; tables = [aiT()].filter(Boolean); }
   else if (k === 'search-brand'){ title = 'Brand checks'; slug = 'search-brand-checks'; tables = [checksT()].filter(Boolean); }
   else if (k === 'search-faq'){ title = 'Approved FAQs'; slug = 'search-approved-faqs'; tables = [faqT()].filter(Boolean); }
@@ -58955,6 +59016,7 @@ Submit the rewritten copy with the submit_copy tool.`;
       }
       if (sub === 'group-matches' && req.method === 'POST' && parts.length === 5){
         const body = await readBody(req); const action = body.action;
+        if (action === 'place'){ const r = sePlaceTerms(accountId, body); return sendJson(res, r.error ? 400 : 200, r); }
         const opts = gscGroups(accountId); const g = opts.find(x => x.type === body.groupType && x.value === body.groupValue);
         if (!g) return sendJson(res, 400, { error: 'Choose one of your groups.' });
         if (!['accept', 'reject', 'assign'].includes(action)) return sendJson(res, 400, { error: 'unknown action' });
