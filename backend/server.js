@@ -21174,6 +21174,7 @@ const FD_REGISTRY = [
   { key: 'se-partners', mount: 'se-partners', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], tab: 'brand', tabLabel: 'Search Everywhere', title: 'Partner link check', subjects: ['channel'], needs: ['number','compare'], words: ['partner links','backlinks','who links to us','listing check'] },
   { key: 'se-speed', mount: 'se-speed', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], tab: 'brand', tabLabel: 'Search Everywhere', title: 'Page speed', subjects: ['channel'], needs: ['number','compare'], words: ['page speed','site speed','core web vitals','slow pages'] },
   { key: 'se-keyword-actions', mount: 'se-keyword-actions', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], tab: 'brand', tabLabel: 'Search Everywhere', title: 'Paid search: keyword and ad set actions', subjects: ['channel'], needs: ['number','compare'], words: ['keywords','ad sets','ad groups','paid search','optimize','negative keywords','campaign structure'] },
+  { key: 'se-rankings', mount: 'se-rankings', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], tab: 'brand', tabLabel: 'Search Everywhere', title: 'Google page one: you and your competitors', subjects: ['channel'], needs: ['number','compare'], words: ['rankings','ranking','position','google results','page one','competitors','serp','ad sets'] },
   { key: 'creative-pipeline', mount: 'creative-pipeline', functions: ['Marketing','Creative'], roles: ['Marketer','Creative','Executive'], title: 'Creative pipeline', tab: 'brand', tabLabel: 'Brand Dashboard', subjects: ['campaign'], needs: ['list', 'number'], words: ['creative pipeline', 'assets due', 'assets past due', 'creative in qa', 'creative gate', 'creative due'] },
   { key: 'web-engagement', mount: 'web-engagement', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], title: 'Website engagement by channel group', tab: 'dataScientist', tabLabel: 'Website', subjects: ['channel'], needs: ['list', 'compare', 'number'], words: ['website engagement', 'engagement rate', 'sessions by channel', 'channel group', 'engaged sessions'] },
   { key: 'dp-search', mount: 'dp-search', functions: ['Performance Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], title: 'Paid Search: Google vs Bing, Brand vs Non-Brand', tab: 'dataScientist', tabLabel: 'Digital Performance', subjects: ['channel'], needs: ['list', 'compare', 'number'], words: ['paid search','search','google ads','search by publisher','brand search','non-brand search','google bing','search cost per lead','brand vs non-brand','sem'] },
@@ -21373,7 +21374,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-sepack-25';
+const BUILD_STAMP = '2026-12-31-sepack-26';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -36129,7 +36130,8 @@ function seAutoRun(accountId, actor, force){
   }
   try { if (process.env.ANTHROPIC_API_KEY && aicSiteHost(account) && (actor === 'activation' || seNamesDue(accountId))){ const r = seNamesStart(accountId, account); if (r.started) out.names = true; } } catch (e){ console.warn('[se-names]', e && e.message); }
   try { if (seSiteStart(accountId, account, force ? 3600000 : 6 * 86400000, actor || 'weekly').started) out.site = true; } catch (e){ console.warn('[se-site]', e && e.message); }
-  out.started = out.scan || out.checks > 0 || !!out.names || !!out.site;
+  try { if (serpConfigured() && account.paidTier && account.paidTier !== 'spark' && !seJobState(accountId, 'serp') && serpTodo(accountId).length){ if (seJobStart(accountId, 'serp', 0, st => seSerpRun(accountId, st)).started) out.ranks = true; } } catch (e){ console.warn('[se-rank]', e && e.message); }
+  out.started = out.scan || out.checks > 0 || !!out.names || !!out.site || !!out.ranks;
   out.note = out.checks ? '' : notes.join(' ') || (out.started ? '' : 'Both checks are already current.'); // say why no answer check was queued, even when something else started
   return out;
 }
@@ -36387,17 +36389,51 @@ async function serpAsk(keyword){
 function serpQuestionKeywords(accountId){
   try { const seen = new Set(); const out = []; db.prepare("SELECT question FROM ai_citation_checks WHERE accountId = ? AND queryKey NOT LIKE 'cmp-%' ORDER BY ranAt DESC").all(accountId).forEach(r => { const q = String(aliasVal(r, 'question') || '').trim().replace(/\?+$/, ''); const k = q.toLowerCase(); if (q.length >= 8 && !seen.has(k)){ seen.add(k); out.push(q); } }); return out.slice(0, 60); } catch (e){ return []; }
 }
+// Ad set keywords go first, one per ad set in turn, so every ad set is covered before any gets a second search.
+function serpAdSetKeywords(accountId){
+  try {
+    const sets = seCampaign(accountId).nonBrand.map(g => ({ name: g.name, terms: g.themes.map(t => t.term) })); const out = [];
+    for (let i = 0; sets.some(x => i < x.terms.length); i++) sets.forEach(x => { if (i < x.terms.length) out.push({ keyword: x.terms[i], adset: x.name }); });
+    return out;
+  } catch (e){ console.warn('[se-rank] ad sets:', e && e.message); return []; }
+}
 function serpKeywords(accountId){
-  const gsc = serpGscKeywords(accountId); return gsc.length ? gsc : serpQuestionKeywords(accountId);
+  const gsc = serpGscKeywords(accountId); const seen = new Set();
+  return serpAdSetKeywords(accountId).map(x => x.keyword).concat(gsc.length ? gsc : serpQuestionKeywords(accountId)).filter(k => { const n = gscNorm(k); if (!n || seen.has(n)) return false; seen.add(n); return true; });
+}
+function serpTodo(accountId){
+  const week = new Date(Date.now() - 6 * 86400000).toISOString(), day = new Date(Date.now() - 86400000).toISOString();
+  const skip = {}; db.prepare('SELECT keyword, ranAt, ok FROM serp_checks WHERE accountId = ?').all(accountId).forEach(r => { if (aliasVal(r, 'ranAt') > (Number(aliasVal(r, 'ok')) === 1 ? week : day)) skip[aliasVal(r, 'keyword')] = 1; });
+  return serpKeywords(accountId).slice(0, SERP_MAX_PER_RUN).filter(k => !skip[k]); // the weekly set is capped, not walked further down the list
+}
+// Where the account and its competitors sit in Google's top 10 for each checked ad set keyword, against the check before.
+function seRanks(accountId, account){
+  const hostOf = u => (repHost(/^https?:/i.test(String(u)) ? u : 'https://' + u) || '').toLowerCase();
+  const own = account && account.websiteUrl ? hostOf(account.websiteUrl) : '';
+  const comps = aicCompetitorList(accountId).filter(c => c.host);
+  const is = (url, host) => { const h = hostOf(url); return !!host && (h === host || h.endsWith('.' + host)); };
+  const posOf = (items, host) => { const hit = items.filter(i => is(i.url, host) && i.pos).sort((a, b) => a.pos - b.pos)[0]; return hit ? hit.pos : null; };
+  const hist = {}; db.prepare('SELECT keyword, ranAt, itemsJson FROM serp_checks WHERE accountId = ? AND ok = 1 ORDER BY ranAt').all(accountId).forEach(r => { const k = gscNorm(aliasVal(r, 'keyword')); (hist[k] = hist[k] || []).push(r); });
+  const items = r => { try { return JSON.parse(aliasVal(r, 'itemsJson') || '[]'); } catch (e){ return []; } };
+  const rows = serpAdSetKeywords(accountId).filter(x => hist[gscNorm(x.keyword)]).map(x => {
+    const h = hist[gscNorm(x.keyword)], last = h[h.length - 1], list = items(last);
+    const you = posOf(list, own), before = h.length > 1 ? posOf(items(h[h.length - 2]), own) : undefined;
+    const rivals = comps.map(c => ({ name: c.name, pos: posOf(list, c.host) })).filter(c => c.pos).sort((a, b) => a.pos - b.pos);
+    const ahead = rivals.length && (!you || rivals[0].pos < you);
+    const advice = !you ? (rivals.length ? 'A competitor is on page one and you are not. Cover it with paid and improve the page.' : 'You and your listed competitors are not on page one. Build or improve a page.')
+      : you <= 3 ? (ahead ? 'You are near the top, behind a competitor. Improve the page.' : 'Hold. Paid is optional.') : (ahead ? 'A competitor is above you. Improve the page and test paid.' : 'On page one below the top. Improve the page.');
+    const change = before === undefined ? '' : before === you ? 'No change' : !before ? 'New on page one' : !you ? 'Left page one' : (before > you ? 'Up ' + (before - you) : 'Down ' + (you - before));
+    return { keyword: x.keyword, adset: x.adset, you, change, rivals: rivals.slice(0, 3), advice, ranAt: aliasVal(last, 'ranAt') };
+  });
+  return { configured: serpConfigured(), own: !!own, competitors: comps.length, rows, waiting: serpTodo(accountId).length, max: SERP_MAX_PER_RUN, running: seJobState(accountId, 'serp'),
+    ranAt: rows.length ? rows.map(r => r.ranAt).sort().slice(-1)[0] : null };
 }
 function serpGscKeywords(accountId){
   try { return db.prepare("SELECT dimKey, SUM(impressions) AS imp FROM gsc_rows WHERE accountId = ? AND kind = 'queries' AND isBrand = 0 GROUP BY dimKey ORDER BY imp DESC LIMIT 60").all(accountId).map(r => String(aliasVal(r, 'dimKey') || '').trim()).filter(k => k.length >= 4); } catch (e){ return []; }
 }
 async function seSerpRun(accountId, st){
   if (!serpConfigured()) return;
-  const cutoff = new Date(Date.now() - SERP_RECHECK_DAYS * 86400000).toISOString();
-  const recent = {}; db.prepare('SELECT keyword, ranAt, ok FROM serp_checks WHERE accountId = ?').all(accountId).forEach(r => { if (Number(aliasVal(r, 'ok')) === 1 && aliasVal(r, 'ranAt') > cutoff) recent[aliasVal(r, 'keyword')] = 1; });
-  const todo = serpKeywords(accountId).filter(k => !recent[k]).slice(0, SERP_MAX_PER_RUN); st.total = todo.length;
+  const todo = serpTodo(accountId); st.total = todo.length;
   const ins = db.prepare('INSERT INTO serp_checks (id, accountId, keyword, locationCode, ranAt, ok, errorText, itemsJson, cost) VALUES (?,?,?,?,?,?,?,?,?)');
   const loc = Number(process.env.DATAFORSEO_LOCATION_CODE || 2840); let fails = 0;
   for (const k of todo){
@@ -36516,6 +36552,7 @@ function seInsights(accountId, account){
   try { out.targets = seLinkTargets(accountId, account); } catch (e){ console.warn('[se-targets]', e && e.message); out.targets = null; }
   try { out.referrals = seReferrals(accountId); } catch (e){ console.warn('[se-referrals]', e && e.message); out.referrals = null; }
   try { out.partners = sePartners(accountId, account); } catch (e){ console.warn('[se-partners]', e && e.message); out.partners = null; }
+  try { out.ranks = seRanks(accountId, account); } catch (e){ console.warn('[se-rank]', e && e.message); out.ranks = null; }
   try { out.speed = seSpeed(accountId, account); } catch (e){ console.warn('[se-speed]', e && e.message); out.speed = null; }
   try { out.briefs = { running: seJobState(accountId, 'briefs'), onBoard: marketingProjectsFor(accountId).filter(p => String(p.sourceKey || '').startsWith('brief:') && p.status !== 'Archived').length }; } catch (e){ out.briefs = null; }
   return out;
