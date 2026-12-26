@@ -21244,6 +21244,9 @@ const FD_REGISTRY = [
   { key: 'se-groups', mount: 'se-groups', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], tab: 'brand', tabLabel: 'Search Everywhere', title: 'Search by product group', subjects: ['channel'], needs: ['list','compare'], words: ['search by product group','search groups','product group searches','search by group'] },
   { key: 'se-ai-google', mount: 'se-ai-google', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], tab: 'brand', tabLabel: 'Search Everywhere', title: 'Google AI impressions', subjects: ['channel'], needs: ['trend','number'], words: ['google ai','ai overviews','ai mode','ai impressions','ai features'] },
   { key: 'se-health', mount: 'se-health', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], tab: 'brand', tabLabel: 'Search Everywhere', title: 'Search health: index and site check', subjects: ['channel'], needs: ['list','number'], words: ['index','indexed pages','site check','site readiness','technical seo','search health','site scan'] },
+  { key: 'se-nonbrand', mount: 'se-nonbrand', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], tab: 'brand', tabLabel: 'Search Everywhere', title: 'Top non-brand searches', subjects: ['channel'], needs: ['list','compare'], words: ['top non-brand searches','five non-brand searches','non brand search list'] },
+  { key: 'se-content-updates', mount: 'se-content-updates', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], tab: 'brand', tabLabel: 'Search Everywhere', title: 'Content updates', subjects: ['channel'], needs: ['list'], words: ['content updates','distributed releases','gaps done'] },
+  { key: 'se-brand-checks', mount: 'se-brand-checks', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], tab: 'brand', tabLabel: 'Search Everywhere', title: 'Brand checks', subjects: ['channel'], needs: ['list'], words: ['brand checks','brand consistency','name spelling','website brand check'] },
   { key: 'se-ai-answers', mount: 'se-ai-answers', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], tab: 'brand', tabLabel: 'Search Everywhere', title: 'AI answers: your citations and competitors', subjects: ['channel'], needs: ['list','compare','number'], words: ['ai answers','citations','cited in ai','geo','aeo','competitors in ai answers','share of voice','chatgpt','perplexity'] },
   { key: 'se-lost-revenue', mount: 'se-lost-revenue', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], tab: 'brand', tabLabel: 'Search Everywhere', title: 'Search revenue at risk', subjects: ['channel'], needs: ['number','trend','compare'], words: ['lost revenue','revenue at risk','lost search revenue','search shift','ai search impact','traditional search decline'] },
   { key: 'se-ai-trend', mount: 'se-ai-trend', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], tab: 'brand', tabLabel: 'Search Everywhere', title: 'AI answers: citation trend', subjects: ['channel'], needs: ['number','trend','compare'], words: ['ai citation trend','ai visibility trend','citations over time','geo trend','cited in ai answers over time'] },
@@ -21457,7 +21460,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-sepack-47';
+const BUILD_STAMP = '2026-12-31-sepack-48';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -35264,7 +35267,7 @@ function gscGroups(accountId){
   [['productGroup', 'Product group'], ['creativeMarket', 'Creative focus']].forEach(([key, label]) => {
     const row = db.prepare('SELECT valuesJson FROM account_taxonomies WHERE accountId = ? AND taxonomyKey = ?').get(accountId, key);
     let vals = []; try { vals = row ? JSON.parse(row.valuesJson) : []; } catch (e){ vals = []; }
-    vals.filter(v => typeof v === 'string' && v.trim()).forEach(v => out.push({ type: key, typeLabel: label, value: v.trim(), tokens: gscTokens(v).filter(t => !GSC_GENERIC_WORDS.has(t)) }));
+    vals.filter(v => typeof v === 'string' && v.trim() && !out.some(g => gscNorm(g.value) === gscNorm(v))).forEach(v => out.push({ type: key, typeLabel: label, value: v.trim(), tokens: gscTokens(v).filter(t => !GSC_GENERIC_WORDS.has(t)) }));
   });
   // A word found in most group names (for example the industry's own word) does not tell the groups apart.
   const df = {}; out.forEach(g => new Set(g.tokens).forEach(t => { df[t] = (df[t] || 0) + 1; }));
@@ -35303,7 +35306,9 @@ function gscGroupMatch(accountId){
   const silent = Object.values(agg).filter(a => a.queries === 0).map(a => ({ type: a.type, typeLabel: a.typeLabel, value: a.value, window: winTag(a) }));
   const sg = {}; sug.forEach(x => { if (decMap[x.queryKey + '|' + x.groupType + '|' + x.groupValue]) return; const k = x.groupType + '|' + x.groupValue + '|' + x.shared; const a = sg[k] = sg[k] || { groupType: x.groupType, groupTypeLabel: x.groupTypeLabel, groupValue: x.groupValue, shared: x.shared, count: 0, impressions: 0, examples: [], queryKeys: [] }; a.count++; a.impressions += x.impressions; a.queryKeys.push(x.queryKey); if (a.examples.length < 3) a.examples.push(x.query); });
   const allSuggestions = Object.values(sg).sort((a, b) => b.impressions - a.impressions);
-  const suggestions = allSuggestions.slice(0, 6).map(a => ({ groupType: a.groupType, groupTypeLabel: a.groupTypeLabel, groupValue: a.groupValue, shared: a.shared, count: a.count, impressions: a.impressions, examples: a.examples }));
+  let own = new Set(); try { own = new Set(gscTokens(seCleanCompany((db.prepare('SELECT company FROM accounts WHERE accountId = ?').get(accountId) || {}).company))); } catch (e){}
+  const offered = new Set();
+  const suggestions = allSuggestions.filter(a => { const k = gscNorm(a.groupValue); if (offered.has(k) || a.shared.split(' ').every(t => own.has(t))) return false; offered.add(k); return true; }).slice(0, 6).map(a => ({ groupType: a.groupType, groupTypeLabel: a.groupTypeLabel, groupValue: a.groupValue, shared: a.shared, count: a.count, impressions: a.impressions, examples: a.examples }));
   return { hasGroups: true, groups: list, noSearches: silent, unmatched: un, suggestions, _all: allSuggestions, totalImpressions: totImp, groupOptions: groups.map(g => ({ type: g.type, typeLabel: g.typeLabel, value: g.value })) };
 }
 
@@ -35716,7 +35721,7 @@ function gscBrandCheckData(accountId, account, expanded){
   // 1. name used the same way
   { const items = [];
     checked.forEach(p => { const text = gscNorm([p.page.title, p.page.metaDescription].filter(Boolean).join(' ')); const tk = text.split(' ').filter(Boolean);
-      multi.forEach(t => { const w = t.split(' '); for (let i = 0; i + w.length <= tk.length; i++){ const win = tk.slice(i, i + w.length); if (win.join(' ') !== t && w.every((x, j) => gscTokenEq(win[j], x))){ items.push(mk('name', p.key + '|' + win.join(' '), p.url, `Uses "${win.join(' ')}", close to your confirmed name "${t}".`)); break; } } });
+      multi.forEach(t => { const w = t.split(' '); for (let i = 0; i + w.length <= tk.length; i++){ const win = tk.slice(i, i + w.length); if (seSpellKey(win.join(' ')) !== seSpellKey(t) && !terms.includes(win.join(' ')) && w.every((x, j) => gscTokenEq(win[j], x))){ items.push(mk('name', p.key + '|' + win.join(' '), p.url, `Uses "${win.join(' ')}", close to your confirmed name "${t}".`)); break; } } });
       let path = '/'; try { path = new URL(p.url).pathname; } catch (e){}
       if (path === '/' && terms.length && !terms.some(t => gscNorm(p.page.title).includes(t))) items.push(mk('name', p.key + '|home', p.url, 'The home page title does not include a confirmed brand name.')); });
     finish('name', 'Name is used the same way', items, noAudit || !terms.length, 'Titles and descriptions use your confirmed brand names.', !terms.length ? 'Confirm your brand names first.' : 'Waiting for the site check.'); }
