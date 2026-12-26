@@ -2689,20 +2689,33 @@ function leadTypeForForm(formKey, settings){
   if (m && LEAD_TYPES.includes(m)) return { leadType: m, suggested: false };
   return { leadType: suggestLeadTypeForForm(formKey), suggested: true };
 }
-// What sits under one publisher's "All search" line: the agency's paid search detail rows when they name a campaign or market for that publisher, otherwise its months.
+// Publisher totals by month that the Brand and Non-Brand sheet leaves out (another publisher, or spend it does not list).
+function searchRemainder(overview, split){
+  const key = r => (r.publisher || '').toLowerCase() + '|' + r.year + '|' + r.month; const fields = ['spend', 'impressions', 'clicks', 'leads', 'calls'];
+  const sum = rows => { const m = {}; rows.forEach(r => { const o = m[key(r)] = m[key(r)] || Object.assign({}, r, { spend: 0, impressions: 0, clicks: 0, leads: 0, calls: 0 }); fields.forEach(f => { o[f] += r[f]; }); }); return m; };
+  const have = sum(split); return Object.entries(sum(overview)).map(([k, o]) => { const h = have[k]; if (h && o.spend - h.spend <= o.spend * 0.01) return null; if (h) fields.forEach(f => { o[f] = Math.max(0, o[f] - h[f]); }); return o.spend > 0 ? o : null; }).filter(Boolean);
+}
+// What sits under one publisher line: the agency's paid search campaign detail for it, otherwise its months. The detail sheet has no keyword type,
+// so the brand campaign is the detail line whose month spend matches the Brand figure; the other lines are non-brand.
 function searchDrill(all, used, row, group, fin){
-  const same = r => (r.publisher || 'Not named in the file').toLowerCase() === row.publisher.toLowerCase();
+  const pub = r => (r.publisher || 'Not named in the file').toLowerCase(); const same = r => pub(r) === row.publisher.toLowerCase();
   const name = r => [r.region, r.tactic, r.creativeOffer].map(x => String(x || '').trim()).filter((x, i, a) => x && a.indexOf(x) === i).join(' · ');
-  const detail = all.filter(r => r.grain === 'detail' && r.channel === 'Paid Search (total)' && same(r) && name(r));
+  const type = row.keywordType; let detail = type === 'Not in brand split' ? [] : all.filter(r => r.grain === 'detail' && r.channel === 'Paid Search (total)' && same(r) && name(r));
+  if (type === 'Brand' || type === 'Non-Brand'){
+    const brand = {}; all.filter(r => r.grain === 'split' && r.channel === 'Brand Search' && same(r)).forEach(r => { const k = r.year * 100 + r.month; brand[k] = (brand[k] || 0) + r.spend; });
+    const isBrand = r => { const v = brand[r.year * 100 + r.month]; return !!v && Math.abs(r.spend - v) <= v * 0.01; };
+    detail = detail.some(isBrand) ? detail.filter(r => isBrand(r) === (type === 'Brand')) : [];
+  }
   let kids, label, note = '';
   if (detail.length){
     kids = group(detail, r => ({ name: name(r) })).sort((a, b) => b.spend - a.spend); label = 'Campaign detail';
     const covered = kids.reduce((t, k) => t + k.spend, 0);
-    if (row.spend > 0 && Math.abs(covered - row.spend) > row.spend * 0.01) note = 'The campaign detail in the agency file adds up to $' + Math.round(covered).toLocaleString('en-US') + ' of the $' + Math.round(row.spend).toLocaleString('en-US') + ' shown for ' + row.publisher + '.';
+    if (row.spend > 0 && Math.abs(covered - row.spend) > row.spend * 0.01) note = 'The campaign detail in the agency file adds up to $' + Math.round(covered).toLocaleString('en-US') + ' of the $' + Math.round(row.spend).toLocaleString('en-US') + ' shown on this line.';
   } else {
     const M = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-    kids = group(used.filter(same), r => ({ key: r.year * 100 + r.month, name: M[r.month - 1] + ' ' + r.year })).sort((a, b) => a.key - b.key); label = 'By month';
-    note = 'The agency file has no campaign detail for ' + row.publisher + ' in these dates, so this shows months.';
+    const mine = used.filter(r => same(r) && (type === 'All search' ? r.grain === 'overview' : type === 'Not in brand split' ? r.grain === 'overview' : r.grain === 'split' && (r.channel === 'Brand Search') === (type === 'Brand')));
+    kids = group(mine, r => ({ key: r.year * 100 + r.month, name: M[r.month - 1] + ' ' + r.year })).sort((a, b) => a.key - b.key); label = 'By month';
+    if (type !== 'Not in brand split') note = 'The agency file has no campaign detail for this line in these dates, so this shows months.';
   }
   const total = kids.reduce((t, k) => t + k.spend, 0);
   return { childLabel: label, childNote: note, children: kids.slice(0, 100).map(k => fin(k, total)) };
@@ -62396,7 +62409,9 @@ Submit the rewritten copy with the submit_copy tool.`;
       let rows = [], note = '', labelOf = r => '', title = '', channels = null, used = [];
       if (view === 'search'){
         const split = all.filter(r => r.grain === 'split' && (r.channel === 'Brand Search' || r.channel === 'Non-Brand Search'));
-        if (split.length){ used = split; rows = group(split, r => ({ publisher: r.publisher || 'Not named in the file', keywordType: r.channel === 'Brand Search' ? 'Brand' : 'Non-Brand' })); title = 'Paid Search spend by publisher and keyword type'; }
+        if (split.length){ used = split; rows = group(split, r => ({ publisher: r.publisher || 'Not named in the file', keywordType: r.channel === 'Brand Search' ? 'Brand' : 'Non-Brand' })); title = 'Paid Search spend by publisher and keyword type';
+          const rest = searchRemainder(all.filter(r => r.grain === 'overview' && r.channel === 'Paid Search (total)'), split);
+          if (rest.length){ used = split.concat(rest); rows = rows.concat(group(rest, r => ({ publisher: r.publisher || 'Not named in the file', keywordType: 'Not in brand split' }))); note = 'Not in brand split is spend in the publisher totals that the Brand and Non-Brand sheet does not include.'; } }
         else {
           used = all.filter(r => r.grain === 'overview' && r.channel === 'Paid Search (total)');
           rows = group(used, r => ({ publisher: r.publisher || 'Not named in the file', keywordType: 'All search' }));
@@ -62421,7 +62436,7 @@ Submit the rewritten copy with the submit_copy tool.`;
       const totalSpend = rows.reduce((a, r) => a + r.spend, 0);
       rows.forEach(r => fin(r, totalSpend));
       rows.sort((a, b) => b.spend - a.spend);
-      if (view === 'search') rows.filter(r => r.keywordType === 'All search').forEach(r => Object.assign(r, searchDrill(all, used, r, group, fin)));
+      if (view === 'search') rows.forEach(r => Object.assign(r, searchDrill(all, used, r, group, fin)));
       const T = rows.reduce((a, r) => { a.spend += r.spend; a.impressions += r.impressions; a.clicks += r.clicks; a.leads += r.leads; a.calls += r.calls; return a; }, { spend: 0, impressions: 0, clicks: 0, leads: 0, calls: 0 });
       const totals = fin(Object.assign({}, T), T.spend);
       const mon = Array.from(new Set(used.map(r => r.year * 100 + r.month))).sort();
