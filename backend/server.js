@@ -21374,7 +21374,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-sepack-28';
+const BUILD_STAMP = '2026-12-31-sepack-29';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -36039,6 +36039,7 @@ function seDashboard(req, accountId, account){
   out.aiAnswers = ai ? { providers: ai.providers, totals: ai.totals, perProvider: ai.perProvider, lastRun: ai.lastRun, running: ai.running, competitorShare: ai.competitorShare, topHosts: (ai.topHosts || []).slice(0, 5) } : null;
   out.opportunity = opp ? { configured: opp.configured, competitors: opp.competitors, totals: opp.totals, opportunities: (opp.opportunities || []).slice(0, 5), lostQuestions: (opp.lostQuestions || []).slice(0, 5), share: opp.share, lastRun: opp.lastRun, thin: opp.thin } : null;
   out.week = seWeek(accountId, account, status.latestDay, ai, opp);
+  out.aiPlan = seAnswerPlan(account || {}, opp); out.aiPlanProject = sePlanProject(accountId, 'answersplan');
   out.technical = seTechnical(accountId, page && page.health);
   out.content = seContent(accountId, opp);
   out.lostRevenue = seLostRevenue(accountId, status.latestDay);
@@ -36345,9 +36346,64 @@ function seReddit(accountId, account){
       direct = { ranAt: aliasVal(m, 'ranAt'), ok: Number(aliasVal(m, 'ok')) === 1, error: aliasVal(m, 'errorText'), threads: reds.slice(0, 8).map(x => ({ url: x.url, title: x.title, sub: (seRedditParse(x.url) || {}).sub })), summary: sum, tone: an && an.tone || null, themes: an && an.themes || [], praise: an && an.praise || [] }; }
   } catch (e){}
   const onBoard = (() => { try { return marketingProjectsFor(accountId).filter(p => String(p.sourceKey || '').startsWith('reddit:') && p.status !== 'Archived').length; } catch (e){ return 0; } })();
-  return { answers, withReddit, share: answers ? withReddit / answers : 0, perEngine: Object.keys(perEng).map(k => ({ key: k, label: aicProviderLabel(k), checked: perEng[k].checked, withReddit: perEng[k].withReddit })), weeks,
+  const out = { answers, withReddit, share: answers ? withReddit / answers : 0, perEngine: Object.keys(perEng).map(k => ({ key: k, label: aicProviderLabel(k), checked: perEng[k].checked, withReddit: perEng[k].withReddit })), weeks,
     subreddits: Object.values(subs).map(s => ({ sub: s.sub, threads: s.threads.size, answers: s.answers })).sort((a, b) => b.answers - a.answers).slice(0, 8),
     threads: list.slice(0, 15), serp: seSerpSummary(accountId, new Set(list.map(t => t.key))), threadTotal: list.length, priorityCount: list.filter(t => t.priority).length, direct, onBoard, boardTasks: marketingProjectsFor(accountId).filter(p => String(p.sourceKey || '').startsWith('reddit:') && p.status !== 'Archived').map(p => ({ name: p.name, status: p.status, url: (String(p.notes || '').match(/https?:\/\/\S+$/) || [''])[0] })), perplexity: !!process.env.PERPLEXITY_API_KEY, running: seJobState(accountId, 'mentions'), boardRunning: seJobState(accountId, 'redditboard') };
+  out.plan = seRedditPlan(account || {}, out);
+  out.planProject = sePlanProject(accountId, 'redditplan');
+  return out;
+}
+// The recommended approach to what Reddit says, written for a team that has not done this before. Rules only: it never states facts about the client.
+const SE_ISSUE_PLAYS = [
+  { re: /scam|fraud|lawsuit|legit|reliab|trust|mislead/i, owner: 'Legal and Communications', how: ['List each allegation in the threads, word for word, with its date.', 'Pull your records for the booking or order involved: what was sold, what was delivered, what was refunded or offered.', 'Ask legal what can be said publicly. Agree one short factual statement and who may post it.', 'Do not reply, argue or ask for removal before legal signs off.'] },
+  { re: /change|cancel|itinerar|reschedul/i, owner: 'Operations and Content', how: ['Write down what you do when something a customer booked changes: who is told, how soon, and what they can choose.', 'Publish it as a page or FAQ in plain words, with the refund or credit terms.', 'Link it from booking confirmations so customers see it before there is a problem.'] },
+  { re: /complain|delay|service|response|support|handling|communicat/i, owner: 'Customer Service', how: ['Name one person who owns public complaints.', 'Publish how to raise a complaint, where to send it and when to expect an answer.', 'Set a reply time you can keep, such as two business days, and track it.'] },
+  { re: /refund|price|fee|cost|charge|value/i, owner: 'Finance and Content', how: ['List every charge and the refund terms in one place.', 'Publish them as a plain FAQ, with one worked example.', 'Check that ads and pages do not promise more than the terms do.'] },
+  { re: /./, owner: 'Product and Content', how: ['Check the claim against your own records and recent customer feedback.', 'If it is fair, fix it and say what changed. If it is not, publish the facts and proof that answer it.'] }
+];
+function seRedditPlan(account, d){
+  const direct = d.direct && d.direct.ok ? d.direct : null; const threads = d.threads.map(t => t.title || '').concat(direct ? direct.threads.map(t => t.title || '') : []);
+  if (!threads.length) return null;
+  const brand = seCleanCompany(account.company) || 'your company'; const themes = (direct && direct.themes || []).slice(0, 4);
+  const legal = SE_ISSUE_PLAYS[0].re.test(themes.concat(threads).join(' '));
+  const steps = [{ title: 'Read every thread and record each claim', owner: 'Communications', when: 'Week 1', how: ['Open each thread listed in this report.', 'In a spreadsheet, write one row per claim: thread link, date, what is said, what your records show.', 'Mark each claim true, partly true, false or not yet known.'], done: 'Every claim has a mark.' }];
+  if (legal && !themes.some(t => SE_ISSUE_PLAYS[0].re.test(t))) steps.push({ title: 'Get legal sign-off on the allegations', owner: SE_ISSUE_PLAYS[0].owner, when: 'Week 1', how: SE_ISSUE_PLAYS[0].how, done: 'One approved statement and a named person who may post it.' });
+  themes.slice().sort((x, y) => SE_ISSUE_PLAYS[0].re.test(y) - SE_ISSUE_PLAYS[0].re.test(x)).forEach(t => { const p = SE_ISSUE_PLAYS.find(x => x.re.test(t)); steps.push({ title: 'Address: ' + t, owner: p.owner, when: p === SE_ISSUE_PLAYS[0] ? 'Week 1' : 'Weeks 2 to 3', how: p.how, done: p === SE_ISSUE_PLAYS[0] ? 'One approved statement and a named person who may post it.' : 'The answer is live on your website.' }); });
+  steps.push({ title: 'Reply where it helps, openly as the company', owner: 'Communications', when: 'Week 3', how: ['Create or use a Reddit account that carries the company name.', 'Read the community rules and message the moderators before posting as a business.', 'Reply only where the thread is open and you have an approved answer. Move personal details to private messages.', 'Do not post as a customer, have staff pose as customers or pay for mentions.'], template: 'Hi, I am [name] and I work for ' + brand + '. I am sorry this was your experience. Here is what we can confirm: [approved facts]. Here is what we have changed or are doing: [action]. If you would like us to look at your case, please send us a private message with your reference number.', done: 'Each thread has a reply or a note saying why not.' });
+  steps.push({ title: 'Ask all recent customers for honest reviews', owner: 'Marketing', when: 'Week 4 onward', how: ['Send the same request to every recent customer, not only happy ones.', 'Offer no reward and give no wording to copy.', 'Link to the review sites your customers already use.'], template: 'Thank you for choosing ' + brand + '. We would value an honest account of your experience, good or bad. You can leave it here: [link]. If something went wrong, reply to this email and we will look into it.', done: 'The request goes out after every purchase or trip.' });
+  steps.push({ title: 'Check again each month', owner: 'Marketing', when: 'Monthly', how: ['In this report, click Ask Perplexity about Reddit.', 'Compare the tone, the issues raised and the threads with last month.', 'Add a task for any new claim.'], done: 'Three monthly checks recorded.' });
+  return { steps, legal };
+}
+function sePlanProject(accountId, key){
+  try { const p = marketingProjectsFor(accountId).find(x => x.sourceKey === key && x.status !== 'Archived'); return p ? { status: p.status, by: p.createdBy || '', on: String(p.created || '').slice(0, 10) } : null; } catch (e){ return null; }
+}
+function sePlanApprove(accountId, actor, key, plan, name, note){
+  if (!plan) return { error: 'There is nothing to act on yet.' };
+  if (sePlanProject(accountId, key)) return { ok: true, already: true };
+  const now = new Date().toISOString(), id = generateId('MPJ'), who = actor || 'Verilume';
+  db.prepare('INSERT INTO marketing_projects (id, accountId, name, supports, assettypes, delivery, productgroup, creativegroup, impact, effort, urgency, status, owner, notes, createdby, created, updated, area, sourcekey) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+    .run(id, accountId, name, 'AI answers', '', '', '', '', null, null, null, 'In progress', '', ('Approved by ' + who + ' on ' + now.slice(0, 10) + '. ' + note).slice(0, 1000), who, now, now, 'search', key);
+  plan.steps.forEach((st, i) => db.prepare('INSERT INTO marketing_project_tasks (id, accountId, projectid, title, status, assignee, due, created, updated) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
+    .run(generateId('MPT'), accountId, id, (st.when + ', ' + st.owner + ': ' + st.title).slice(0, 200), 'To do', '', null, new Date(Date.now() + i).toISOString(), now));
+  return { ok: true };
+}
+function seAnswerPlan(account, opp){
+  const lost = ((opp && opp.lostQuestions) || []).slice(0, 5); if (!lost.length) return null;
+  const brand = seCleanCompany(account.company) || 'your company';
+  const steps = lost.map((q, i) => ({ title: 'Publish an answer to "' + String(q.question).slice(0, 120) + '"', owner: 'Content', when: i < 2 ? 'Weeks 1 to 2' : 'Weeks 3 to 4', how: ['Use the question as the page or FAQ heading, worded the way a customer asks it.', 'Answer it in the first two sentences. Then add proof: numbers, dates, names and terms you can stand behind.', 'Put it on the page that sells what the question is about and link to it from your menu or FAQ.', 'Have the person who knows the facts approve it before it goes live.'], template: q.question + ' [Direct answer in two sentences]. At ' + brand + ', [the fact that proves it, with a number or date]. [What the customer can do next].', done: 'The answer is live and approved.' }));
+  const hosts = []; lost.forEach(q => (q.sources || []).forEach(x => { if (x.host && !hosts.includes(x.host)) hosts.push(x.host); }));
+  if (hosts.length) steps.push({ title: 'Get included on the sites the assistants rely on', owner: 'PR and Communications', when: 'Weeks 3 to 6', how: ['Open each of these sites and see how it covers your competitors: ' + hosts.slice(0, 6).join(', ') + '.', 'Directory or review site: claim or create your profile and correct every detail.', 'Publisher: send the editor one useful, factual pitch with something new, such as data or an expert.', 'Do not pay for undisclosed mentions or write your own reviews.'], template: 'Hello [name], your piece on [topic] covers [subject]. ' + brand + ' can add [specific fact, data or expert]. Would that be useful for an update? [your name and contact]', done: 'Each site has a profile, a pitch sent or a note saying why not.' });
+  steps.push({ title: 'Make sure assistants can read the new pages', owner: 'Web team', when: 'Week 4', how: ['Confirm each page loads without sign-in and is not blocked in robots.txt.', 'Add it to the sitemap and ask your web team to submit it in Google Search Console.'], done: 'Every new page is in the sitemap and open to crawlers.' });
+  steps.push({ title: 'Check the answers again', owner: 'Marketing', when: 'Every week', how: ['The AI answers check runs weekly. Open this report and compare the questions where you are cited.', 'Allow several weeks. Rework any answer that is still not cited.'], done: 'Four weekly checks reviewed.' });
+  return { steps };
+}
+function seRedditApprove(accountId, account, actor){
+  const d = seReddit(accountId, account);
+  return sePlanApprove(accountId, actor, 'redditplan', d.plan, 'Reddit reputation response', 'Step-by-step instructions: Search Everywhere, Reddit report, Solution.' + (d.plan && d.plan.legal ? ' No public reply before legal sign-off.' : ''));
+}
+function seAnswersApprove(accountId, account, actor){
+  let opp = null; try { opp = aicOpportunity(accountId, account); } catch (e){}
+  return sePlanApprove(accountId, actor, 'answersplan', seAnswerPlan(account, opp), 'Get cited in AI answers', 'Step-by-step instructions: Search Everywhere, AI answers report, Solution.');
 }
 function seRedditBoard(accountId, account, actor){
   const d = seReddit(accountId, account); const existing = {}; marketingProjectsFor(accountId).forEach(p => { if (p.sourceKey) existing[p.sourceKey] = 1; });
@@ -58718,6 +58774,8 @@ Submit the rewritten copy with the submit_copy tool.`;
           else if (what === 'partners'){ if (!aicSiteHost(account)) return sendJson(res, 400, { error: 'Add your website address to the company profile first.' }); r = seJobStart(accountId, 'partners', 0, st => sePartnerRun(accountId, account, st)); }
           else if (what === 'partneradd'){ const b = (await readBody(req)) || {}; return sendJson(res, 200, sePartnerAdd(accountId, b.urls)); }
           else if (what === 'partnerremove'){ const b = (await readBody(req)) || {}; db.prepare('DELETE FROM search_partner_pages WHERE id = ? AND accountid = ?').run(String(b.id || ''), accountId); return sendJson(res, 200, { ok: true }); }
+          else if (what === 'answersplan'){ const out = seAnswersApprove(accountId, account, actor); return sendJson(res, out.error ? 400 : 200, out); }
+          else if (what === 'redditplan'){ const out = seRedditApprove(accountId, account, actor); return sendJson(res, out.error ? 400 : 200, out); }
           else if (what === 'redditboard'){ return sendJson(res, 200, seRedditBoard(accountId, account, actor)); }
           else if (what === 'briefs'){ r = seJobStart(accountId, 'briefs', 0, st => seBriefsRun(accountId, account, actor, st)); }
           else if (what === 'competitors'){ r = seJobStart(accountId, 'competitors', 0, st => seCompetitorScanRun(accountId, st)); }
