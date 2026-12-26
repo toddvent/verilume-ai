@@ -21521,7 +21521,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-sepack-57';
+const BUILD_STAMP = '2026-12-31-sepack-58';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -62628,7 +62628,7 @@ Submit the rewritten copy with the submit_copy tool.`;
     if (req.method === 'POST' && parts.length === 5 && parts[0] === 'api' && parts[1] === 'accounts' && parts[3] === 'marketing-projects' && parts[4] === 'sync-needs'){
       const accountId = decodeURIComponent(parts[2]);
       if (!requireAccount(req, res, accountId)) return;
-      try { const actor = planScenarioActor(req, accountId); const r = syncMarketingProjectNeeds(accountId, actor ? actor.name : ''); return sendJson(res, 200, { ...r, projects: marketingProjectsFor(accountId) }); }
+      try { const actor = planScenarioActor(req, accountId); return vlReadOnce(() => { const r = syncMarketingProjectNeeds(accountId, actor ? actor.name : ''); return sendJson(res, 200, { ...r, projects: marketingProjectsFor(accountId) }); }); }
       catch (e){ console.error('[marketing-projects] sync failed:', e && e.stack || e); return sendJson(res, 500, { error: 'Identified needs could not be added: ' + (e && e.message || 'unknown error') }); }
     }
     // Subtasks: POST .../marketing-projects/:pid/tasks, PATCH/DELETE .../marketing-projects/:pid/tasks/:tid (2026-10-11).
