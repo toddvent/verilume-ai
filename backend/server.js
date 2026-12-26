@@ -8086,7 +8086,7 @@ function syncMarketingProjectNeeds(accountId, actorName){
       .run(generateId('MPJ'), accountId, String(name).slice(0, 120), String(supports || '').slice(0, 200), '', '', '', '', impact || null, null, urgency || null, 'Backlog', '', (String(notes || '').slice(0, 1000 - String(exampleText || '').length) + String(exampleText || '')).slice(0, 1000), actorName || 'Verilume', now, now, area, key);
     added++;
   };
-  try { buildTrainTheBrain(accountId).setup.steps.forEach(st => st.items.forEach(i => upsert('ttb:' + st.key + ':' + i.label, 'train', st.title + ': ' + i.label, st.title, i.gain, null, null, !!i.done))); } catch (e){ console.warn('[marketing-projects] train needs skipped:', e.message); }
+  try { buildTrainTheBrain(accountId, { setupOnly: true }).setup.steps.forEach(st => st.items.forEach(i => upsert('ttb:' + st.key + ':' + i.label, 'train', st.title + ': ' + i.label, st.title, i.gain, null, null, !!i.done))); } catch (e){ console.warn('[marketing-projects] train needs skipped:', e.message); }
   if (seSearchConnected(accountId)){ try { db.prepare("UPDATE search_priorities SET status = 'done', doneAt = ?, updatedAt = ? WHERE accountId = ? AND sourceKey = 'bp:seo_gsc' AND status <> 'done' AND status <> 'dismissed'").run(now, now, accountId); } catch (e){} }
   try { GSC_BEST_PRACTICES.filter(i => SG_LOCAL.has(i.key)).forEach(i => db.prepare("UPDATE marketing_projects SET status = 'Archived', updated = ? WHERE accountId = ? AND status = 'Backlog' AND sourcekey LIKE 'srch:%' AND name LIKE ?").run(now, accountId, '%' + i.title)); } catch (e){}
   try {
@@ -21521,7 +21521,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-sepack-55';
+const BUILD_STAMP = '2026-12-31-sepack-56';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -26317,7 +26317,7 @@ async function writeWelcomeText(facts){
 }
 function welcomeFirstSteps(accountId){
   try {
-    const t = buildTrainTheBrain(accountId); const items = [].concat(...t.setup.steps.map(s => s.items));
+    const t = buildTrainTheBrain(accountId, { setupOnly: true }); const items = [].concat(...t.setup.steps.map(s => s.items));
     return { doneCount: items.filter(i => i.done).length, total: items.length, minutesLeft: t.setup.remainingMinutes, next: items.filter(i => !i.done).slice(0, 3).map(i => ({ label: i.label, gain: i.gain })) };
   } catch (e){ return { doneCount: 0, total: 0, minutesLeft: null, next: [] }; }
 }
@@ -26471,15 +26471,61 @@ const CATALOG_EXEMPT = new Set(['account_market_facts', 'member_session_tasks', 
 // Lists every table that carries an accountId and is neither in the catalog nor exempt, so a new data set cannot go unnoticed.
 function catalogCoverage(){
   let tables = [];
-  try { tables = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map(r => r.name).filter(n => { try { return db.prepare(`SELECT name FROM pragma_table_info('${n}')`).all().some(c => String(c.name).toLowerCase() === 'accountid'); } catch (e) { return false; } }); }
-  catch (e) {
-    try { tables = db.prepare("SELECT DISTINCT table_name AS name FROM information_schema.columns WHERE table_schema = 'public' AND LOWER(column_name) = 'accountid'").all().map(r => r.name); } catch (e2) { return null; }
-  }
+  tables = Object.keys(vlAccountCols()); if (!tables.length) return null;
   const known = new Set(DATA_CATALOG.map(c => c.table));
   return tables.filter(t => !known.has(t) && !CATALOG_EXEMPT.has(t)).sort();
 }
 try { const gap = catalogCoverage(); if (gap && gap.length) console.warn('[data-catalog] tables with an accountId but no catalog entry or exemption:', gap.join(', ')); } catch (e) {}
-function buildTrainTheBrain(accountId){
+global.__acctCols = null; // later tables are created below this line, so read the list again on first use
+// 2026-12-31 (sepack-56): which tables carry an account column, and how it is spelled. Older tables use accountid, newer "accountId";
+// guessing wrong cost one failed round trip per table. Read once and kept for ten minutes.
+function vlAccountCols(){
+  const c = global.__acctCols; if (c && Date.now() - c.t < 600000) return c.v;
+  const v = {};
+  try {
+    if (process.env.DATABASE_URL){
+      db.prepare("SELECT table_name AS t, column_name AS c FROM information_schema.columns WHERE table_schema = 'public' AND lower(column_name) = 'accountid'").all().forEach(r => { v[String(aliasVal(r, 't'))] = String(aliasVal(r, 'c')); });
+    } else {
+      db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().forEach(r => {
+        if (!/^[A-Za-z0-9_]+$/.test(r.name)) return;
+        const col = db.prepare('PRAGMA table_info("' + r.name + '")').all().find(x => String(x.name).toLowerCase() === 'accountid'); if (col) v[r.name] = col.name;
+      });
+    }
+  } catch (e){ console.log('[account-cols] ' + e.message); return v; }
+  global.__acctCols = { t: Date.now(), v }; return v;
+}
+// Row counts for many tables in one round trip. Tables without an account column count as 0.
+function vlCountByAccount(tables, accountId){
+  const cols = vlAccountCols(); const out = {}; const have = tables.filter(t => cols[t] && /^[A-Za-z0-9_]+$/.test(t));
+  const one = (t, i) => 'SELECT ' + i + ' AS i, COUNT(*) AS n FROM "' + t + '" WHERE "' + cols[t] + '" = ?';
+  const take = (r, list) => { const t = list[Number(aliasVal(r, 'i'))]; if (t) out[t] = Number(aliasVal(r, 'n')) || 0; };
+  for (let k = 0; k < have.length; k += 60){
+    const part = have.slice(k, k + 60);
+    try { db.prepare(part.map(one).join(' UNION ALL ')).all(...part.map(() => accountId)).forEach(r => take(r, part)); }
+    catch (e){ part.forEach(t => { try { take(db.prepare(one(t, 0)).get(accountId), [t]); } catch (e2) {} }); }
+  }
+  return out;
+}
+// Within one synchronous report build, an identical read is answered from the first result. Any write clears it.
+function vlReadOnce(fn){
+  if (db.__readOnce) return fn();
+  const prep = db.prepare, exec = db.exec; const seen = new Map();
+  const copy = v => Array.isArray(v) ? v.map(r => (r && typeof r === 'object') ? Object.assign({}, r) : r) : (v && typeof v === 'object') ? Object.assign({}, v) : v;
+  db.__readOnce = true;
+  db.prepare = sql => {
+    const st = prep.call(db, sql); const read = /^\s*select\b/i.test(sql);
+    const via = m => (...a) => {
+      if (!read){ seen.clear(); return st[m](...a); }
+      const k = m + '|' + sql + '|' + JSON.stringify(a);
+      if (!seen.has(k)) seen.set(k, st[m](...a));
+      return copy(seen.get(k));
+    };
+    return { all: via('all'), get: via('get'), run: (...a) => { seen.clear(); return st.run(...a); } };
+  };
+  if (exec) db.exec = sql => { seen.clear(); return exec.call(db, sql); };
+  try { return fn(); } finally { db.prepare = prep; if (exec) db.exec = exec; db.__readOnce = false; }
+}
+function buildTrainTheBrain(accountId, opts){
   const cnt = (sql, ...a) => { try { const r = db.prepare(sql).get(...a); return Number(r && (r.n !== undefined ? r.n : Object.values(r)[0])) || 0; } catch (e) { return 0; } };
   let acct = null; try { acct = db.prepare('SELECT * FROM accounts WHERE accountId = ?').get(accountId); } catch (e) {}
   const A = k => aliasVal(acct, k);
@@ -26490,7 +26536,7 @@ function buildTrainTheBrain(accountId){
   const samples = cnt('SELECT COUNT(*) AS n FROM brand_writing_samples WHERE accountId = ?', accountId);
   const examples = cnt('SELECT COUNT(*) AS n FROM brand_copy_website_examples WHERE accountId = ?', accountId);
   const team = cnt('SELECT COUNT(*) AS n FROM team_members WHERE accountId = ?', accountId);
-  const rowsOf = t => cnt(`SELECT COUNT(*) AS n FROM ${t} WHERE accountId = ?`, accountId);
+  const rowsOf = t => cnt(`SELECT COUNT(*) AS n FROM ${t} WHERE "${vlAccountCols()[t] || 'accountId'}" = ?`, accountId);
   const yes = v => !!(v && v !== '0' && v !== 0);
   const geoAud = (() => {
     const listOf = v => { try { const j = JSON.parse(v); if (Array.isArray(j)) return j.filter(Boolean).map(String); } catch (e){} return String(v || '').split(/[;,]/).map(x => x.trim()).filter(Boolean); };
@@ -26558,6 +26604,7 @@ function buildTrainTheBrain(accountId){
   steps.forEach(st => { st.done = st.items.every(i => i.done); st.doneCount = st.items.filter(i => i.done).length; });
   const remainingMinutes = steps.filter(st => !st.done).reduce((a, st) => a + st.minutes, 0);
   // What the Brain has learned lately, newest first, each entry tagged with the dashboard it came from.
+  if (opts && opts.setupOnly) return { setup: { steps, remainingMinutes, doneCount: steps.filter(s => s.done).length, total: steps.length } };
   let learnings = [];
   try {
     learnings = db.prepare('SELECT sourceType, status, reason, createdAt, decidedAt, decidedBy, contentJson FROM ai_brain_contributions WHERE accountId = ? ORDER BY createdAt DESC LIMIT 40').all(accountId).map(r => {
@@ -26576,13 +26623,14 @@ function buildTrainTheBrain(accountId){
   push('SELECT selectedAt FROM campaign_copy_interviews WHERE accountId = ? AND selectedCandidateKey IS NOT NULL ORDER BY selectedAt DESC LIMIT 20', r => ({ what: 'Campaign copy winner', dashboard: 'Customer Experiences', action: 'Picked', reason: null, at: aliasVal(r, 'selectedAt') }));
   learnings.sort((a, b) => String(b.at).localeCompare(String(a.at))); learnings = learnings.slice(0, 40);
   // Data consumed: row counts and latest period for each catalog entry, from the account's own tables.
+  const acctCols = vlAccountCols(); const counts = vlCountByAccount(DATA_CATALOG.map(c => c.table), accountId);
   const consumed = DATA_CATALOG.map(c => {
-    const rows = cnt(`SELECT COUNT(*) AS n FROM ${c.table} WHERE accountId = ?`, accountId);
+    const rows = counts[c.table] || 0; const ac = '"' + (acctCols[c.table] || 'accountId') + '"';
     let latest = null;
-    if (rows && c.period === 'ym'){ try { const r = db.prepare(`SELECT year, month FROM ${c.table} WHERE accountId = ? ORDER BY year DESC, month DESC LIMIT 1`).get(accountId); if (r && r.year){ latest = r.month ? `${r.year}-${String(r.month).padStart(2, '0')}` : String(r.year); } } catch (e) {} }
-    else if (rows && c.period === 'weekEnding'){ try { const r = db.prepare(`SELECT "weekEnding" FROM ${c.table} WHERE accountId = ? ORDER BY "weekEnding" DESC LIMIT 1`).get(accountId); if (r) latest = String(aliasVal(r, 'weekEnding')).slice(0, 10); } catch (e) {} }
-    else if (rows && c.period === 'year'){ try { const r = db.prepare(`SELECT year FROM ${c.table} WHERE accountId = ? ORDER BY year DESC LIMIT 1`).get(accountId); if (r) latest = String(r.year); } catch (e) {} }
-    else if (rows && c.period === 'period'){ try { const r = db.prepare(`SELECT period FROM ${c.table} WHERE accountId = ? AND period <> 'current' ORDER BY period DESC LIMIT 1`).get(accountId); if (r) latest = String(r.period); } catch (e) {} }
+    if (rows && c.period === 'ym'){ try { const r = db.prepare(`SELECT year, month FROM ${c.table} WHERE ${ac} = ? ORDER BY year DESC, month DESC LIMIT 1`).get(accountId); if (r && r.year){ latest = r.month ? `${r.year}-${String(r.month).padStart(2, '0')}` : String(r.year); } } catch (e) {} }
+    else if (rows && c.period === 'weekEnding'){ try { const r = db.prepare(`SELECT "weekEnding" FROM ${c.table} WHERE ${ac} = ? ORDER BY "weekEnding" DESC LIMIT 1`).get(accountId); if (r) latest = String(aliasVal(r, 'weekEnding')).slice(0, 10); } catch (e) {} }
+    else if (rows && c.period === 'year'){ try { const r = db.prepare(`SELECT year FROM ${c.table} WHERE ${ac} = ? ORDER BY year DESC LIMIT 1`).get(accountId); if (r) latest = String(r.year); } catch (e) {} }
+    else if (rows && c.period === 'period'){ try { const r = db.prepare(`SELECT period FROM ${c.table} WHERE ${ac} = ? AND period <> 'current' ORDER BY period DESC LIMIT 1`).get(accountId); if (r) latest = String(r.period); } catch (e) {} }
     return { key: c.key, label: c.label, dashboard: c.dashboard, grain: c.grain, kind: c.kind, keywords: c.keywords, usedBy: c.usedBy, status: c.status, rows, latest };
   });
   let uncataloged = [];
@@ -26591,7 +26639,7 @@ function buildTrainTheBrain(accountId){
   const _uc = global.__ttbUncat.get(accountId);
   if (_uc && Date.now() - _uc.t < 600000) uncataloged = _uc.v;
   else {
-    try { (catalogCoverage() || []).forEach(t => { const n = cnt(`SELECT COUNT(*) AS n FROM ${t} WHERE accountId = ?`, accountId); if (n) uncataloged.push({ table: t, rows: n }); }); } catch (e) {}
+    try { const list = catalogCoverage() || []; const un = vlCountByAccount(list, accountId); list.forEach(t => { if (un[t]) uncataloged.push({ table: t, rows: un[t] }); }); } catch (e) {}
     global.__ttbUncat.set(accountId, { t: Date.now(), v: uncataloged });
   }
   const mk = getAccountMarket(accountId);
@@ -59167,10 +59215,10 @@ Submit the rewritten copy with the submit_copy tool.`;
 
       // ---- Search Console data, page payload, brand list, priorities (2026-10-04) ----
       if (req.method === 'GET' && sub === 'dashboard' && parts.length === 5){
-        try { return sendJson(res, 200, seDashboard(req, accountId, account)); } catch (e){ console.warn('[search-everywhere/dashboard] failed:', e.message); return sendJson(res, 500, { error: 'Could not build the Search Everywhere dashboard.' }); }
+        try { return sendJson(res, 200, vlReadOnce(() => seDashboard(req, accountId, account))); } catch (e){ console.warn('[search-everywhere/dashboard] failed:', e.message); return sendJson(res, 500, { error: 'Could not build the Search Everywhere dashboard.' }); }
       }
       if (req.method === 'GET' && sub === 'page' && parts.length === 5){
-        try { return sendJson(res, 200, gscPayload(req, accountId, account)); } catch (e){ console.warn('[search-everywhere/page] failed:', e.message); return sendJson(res, 500, { error: 'Could not build the Search Everywhere page.' }); }
+        try { return sendJson(res, 200, vlReadOnce(() => gscPayload(req, accountId, account))); } catch (e){ console.warn('[search-everywhere/page] failed:', e.message); return sendJson(res, 500, { error: 'Could not build the Search Everywhere page.' }); }
       }
       if (sub === 'site-readiness' && parts.length === 5){
         if (req.method === 'GET') return sendJson(res, 200, { result: getSiteReadiness(accountId) });
