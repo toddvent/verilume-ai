@@ -7951,6 +7951,7 @@ function marketingProjectsFor(accountId){
   const taskRows = db.prepare('SELECT * FROM marketing_project_tasks WHERE accountId = ?').all(accountId);
   const byProject = {}; taskRows.sort((a, b) => String(a.created).localeCompare(String(b.created))).forEach(t => { (byProject[t.projectid] = byProject[t.projectid] || []).push(t); });
   const rows = db.prepare('SELECT * FROM marketing_projects WHERE accountId = ?').all(accountId).map(r => marketingProjectOut(r, byProject[r.id]));
+  try { const dr = {}; db.prepare('SELECT taskid, draftjson FROM search_copy_drafts WHERE accountid = ?').all(accountId).forEach(x => { if (x.taskid) dr[x.taskid] = JSON.parse(x.draftjson); }); rows.forEach(p => p.tasks.forEach(t => { if (dr[t.id]) t.draft = dr[t.id]; })); } catch (e){}
   const open = r => r.status !== 'Done' && r.status !== 'Archived';
   rows.sort((a, b) => (open(b) - open(a)) || (b.score - a.score) || String(a.delivery || '9999').localeCompare(String(b.delivery || '9999')) || String(a.name).localeCompare(String(b.name)));
   // Each area keeps its own priority order.
@@ -21374,7 +21375,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-sepack-35';
+const BUILD_STAMP = '2026-12-31-sepack-36';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -36058,7 +36059,8 @@ function seDashboard(req, accountId, account){
   } catch (e){ out.projects = null; }
   try { const f = db.prepare("SELECT COUNT(*) AS n FROM search_questions WHERE accountId = ? AND status = 'approved'").get(accountId); out.faqApproved = f ? Number(f.n) || 0 : 0; } catch (e){ out.faqApproved = 0; }
   out.insights = seInsights(accountId, account);
-  out.fixPlans = seFixPlans(accountId, account || {}, { ins: out.insights, technical: out.technical, page: out.page });
+  out.fixPlans = seFixPlans(accountId, account || {}, { ins: out.insights, technical: out.technical, page: out.page, lost: out.lostRevenue });
+  out.copyDrafts = seCopyDrafts(accountId);
   out.fixProjects = {}; Object.keys(out.fixPlans).forEach(k => { out.fixProjects[k] = sePlanProject(accountId, 'fix:' + k); });
   out.recommend = seRecommend(accountId, account, { ai: out.aiAnswers, opp: out.opportunity, lost: out.lostRevenue, ins: out.insights });
   return out;
@@ -36137,7 +36139,7 @@ function seAutoRun(accountId, actor, force){
   }
   try { if (process.env.ANTHROPIC_API_KEY && aicSiteHost(account) && (actor === 'activation' || seNamesDue(accountId))){ const r = seNamesStart(accountId, account); if (r.started) out.names = true; } } catch (e){ console.warn('[se-names]', e && e.message); }
   try { if (seSiteStart(accountId, account, force ? 3600000 : 6 * 86400000, actor || 'weekly').started) out.site = true; } catch (e){ console.warn('[se-site]', e && e.message); }
-  try { if (serpConfigured() && account.paidTier && account.paidTier !== 'spark' && !seJobState(accountId, 'serp') && serpTodo(accountId).length){ if (seJobStart(accountId, 'serp', 0, st => seSerpRun(accountId, st)).started) out.ranks = true; } } catch (e){ console.warn('[se-rank]', e && e.message); }
+  try { if (serpConfigured() && account.paidTier && account.paidTier !== 'spark' && !seJobState(accountId, 'serp') && (serpTodo(accountId).length || serpVolumeTodo(accountId).length)){ if (seJobStart(accountId, 'serp', 0, st => seSerpRun(accountId, st)).started) out.ranks = true; } } catch (e){ console.warn('[se-rank]', e && e.message); }
   out.started = out.scan || out.checks > 0 || !!out.names || !!out.site || !!out.ranks;
   out.note = out.checks ? '' : notes.join(' ') || (out.started ? '' : 'Both checks are already current.'); // say why no answer check was queued, even when something else started
   return out;
@@ -36374,31 +36376,75 @@ function seRedditPlan(account, d){
   const legal = SE_ISSUE_PLAYS[0].re.test(themes.concat(threads).join(' '));
   const steps = [{ title: 'Read every thread and record each claim', owner: 'Communications', when: 'Week 1', how: ['Open each thread listed in this report.', 'In a spreadsheet, write one row per claim: thread link, date, what is said, what your records show.', 'Mark each claim true, partly true, false or not yet known.'], done: 'Every claim has a mark.' }];
   if (legal && !themes.some(t => SE_ISSUE_PLAYS[0].re.test(t))) steps.push({ title: 'Get legal sign-off on the allegations', owner: SE_ISSUE_PLAYS[0].owner, when: 'Week 1', how: SE_ISSUE_PLAYS[0].how, done: 'One approved statement and a named person who may post it.' });
-  themes.slice().sort((x, y) => SE_ISSUE_PLAYS[0].re.test(y) - SE_ISSUE_PLAYS[0].re.test(x)).forEach(t => { const p = SE_ISSUE_PLAYS.find(x => x.re.test(t)); steps.push({ title: 'Address: ' + t, owner: p.owner, when: p === SE_ISSUE_PLAYS[0] ? 'Week 1' : 'Weeks 2 to 3', how: p.how, done: p === SE_ISSUE_PLAYS[0] ? 'One approved statement and a named person who may post it.' : 'The answer is live on your website.' }); });
+  themes.slice().sort((x, y) => SE_ISSUE_PLAYS[0].re.test(y) - SE_ISSUE_PLAYS[0].re.test(x)).forEach(t => { const p = SE_ISSUE_PLAYS.find(x => x.re.test(t)); steps.push({ copy: p !== SE_ISSUE_PLAYS[0], title: 'Address: ' + t, owner: p.owner, when: p === SE_ISSUE_PLAYS[0] ? 'Week 1' : 'Weeks 2 to 3', how: p.how, done: p === SE_ISSUE_PLAYS[0] ? 'One approved statement and a named person who may post it.' : 'The answer is live on your website.' }); });
   steps.push({ title: 'Reply where it helps, openly as the company', owner: 'Communications', when: 'Week 3', how: ['Create or use a Reddit account that carries the company name.', 'Read the community rules and message the moderators before posting as a business.', 'Reply only where the thread is open and you have an approved answer. Move personal details to private messages.', 'Do not post as a customer, have staff pose as customers or pay for mentions.'], template: 'Hi, I am [name] and I work for ' + brand + '. I am sorry this was your experience. Here is what we can confirm: [approved facts]. Here is what we have changed or are doing: [action]. If you would like us to look at your case, please send us a private message with your reference number.', done: 'Each thread has a reply or a note saying why not.' });
   steps.push({ title: 'Ask all recent customers for honest reviews', owner: 'Marketing', when: 'Week 4 onward', how: ['Send the same request to every recent customer, not only happy ones.', 'Offer no reward and give no wording to copy.', 'Link to the review sites your customers already use.'], template: 'Thank you for choosing ' + brand + '. We would value an honest account of your experience, good or bad. You can leave it here: [link]. If something went wrong, reply to this email and we will look into it.', done: 'The request goes out after every purchase or trip.' });
   steps.push({ title: 'Check again each month', owner: 'Marketing', when: 'Monthly', how: ['In this report, click Ask Perplexity about Reddit.', 'Compare the tone, the issues raised and the threads with last month.', 'Add a task for any new claim.'], done: 'Three monthly checks recorded.' });
   return { steps, legal, impact: legal ? 5 : 3, effort: 3, urgency: legal ? 5 : 3, description: 'People researching ' + brand + ' can find these Reddit threads, and AI assistants may draw on them.' + (legal ? ' Some make serious allegations, which are not verified.' : '') };
 }
+const SE_DRAFT_HOLD = 'Holds draft copy. Not yet approved.';
+function sePlanRow(accountId, key){ return marketingProjectsFor(accountId).find(x => x.sourceKey === key && x.status !== 'Archived') || null; }
 function sePlanProject(accountId, key){
-  try { const p = marketingProjectsFor(accountId).find(x => x.sourceKey === key && x.status !== 'Archived'); return p ? { status: p.status, by: p.createdBy || '', on: String(p.created || '').slice(0, 10) } : null; } catch (e){ return null; }
+  try { const p = sePlanRow(accountId, key); if (!p || (p.status === 'Backlog' && String(p.notes).startsWith(SE_DRAFT_HOLD))) return null; return { status: p.status, by: p.createdBy || '', on: String(p.created || '').slice(0, 10) }; } catch (e){ return null; }
 }
+function sePlanCreate(accountId, actor, key, plan, name, note, status){
+  const now = new Date().toISOString(), id = generateId('MPJ'), who = actor || 'Verilume';
+  db.prepare('INSERT INTO marketing_projects (id, accountId, name, supports, assettypes, delivery, productgroup, creativegroup, impact, effort, urgency, status, owner, notes, createdby, created, updated, area, sourcekey) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+    .run(id, accountId, name, 'AI answers', '', '', '', '', plan.impact || null, plan.effort || null, plan.urgency || null, status, '', String(note).slice(0, 1000), who, now, now, 'search', key);
+  plan.steps.forEach((st, i) => db.prepare('INSERT INTO marketing_project_tasks (id, accountId, projectid, title, status, assignee, due, created, updated) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
+    .run(generateId('MPT'), accountId, id, seTaskTitle(st), 'To do', '', null, new Date(Date.now() + i).toISOString(), now));
+  return id;
+}
+function seTaskTitle(st){ return (st.when + ', ' + st.owner + ': ' + st.title).slice(0, 200); }
 function sePlanApprove(accountId, actor, key, plan, name, note){
   if (!plan) return { error: 'There is nothing to act on yet.' };
   if (sePlanProject(accountId, key)) return { ok: true, already: true };
-  const now = new Date().toISOString(), id = generateId('MPJ'), who = actor || 'Verilume';
-  db.prepare('INSERT INTO marketing_projects (id, accountId, name, supports, assettypes, delivery, productgroup, creativegroup, impact, effort, urgency, status, owner, notes, createdby, created, updated, area, sourcekey) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
-    .run(id, accountId, name, 'AI answers', '', '', '', '', plan.impact || null, plan.effort || null, plan.urgency || null, 'In progress', '', ('Approved by ' + who + ' on ' + now.slice(0, 10) + '. ' + note).slice(0, 1000), who, now, now, 'search', key);
-  plan.steps.forEach((st, i) => db.prepare('INSERT INTO marketing_project_tasks (id, accountId, projectid, title, status, assignee, due, created, updated) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
-    .run(generateId('MPT'), accountId, id, (st.when + ', ' + st.owner + ': ' + st.title).slice(0, 200), 'To do', '', null, new Date(Date.now() + i).toISOString(), now));
+  const who = actor || 'Verilume', now = new Date().toISOString(), text = 'Approved by ' + who + ' on ' + now.slice(0, 10) + '. ' + note;
+  const held = sePlanRow(accountId, key);
+  if (held){ db.prepare('UPDATE marketing_projects SET status = ?, notes = ?, updated = ? WHERE id = ? AND accountId = ?').run('In progress', text.slice(0, 1000), now, held.id, accountId); return { ok: true }; }
+  sePlanCreate(accountId, actor, key, plan, name, text, 'In progress');
   return { ok: true };
+}
+function seCopyDrafts(accountId){
+  const out = {}; try { db.prepare('SELECT plankey, steptitle, draftjson, createdat FROM search_copy_drafts WHERE accountid = ? ORDER BY createdat').all(accountId).forEach(r => { try { (out[r.plankey] = out[r.plankey] || {})[r.steptitle] = Object.assign(JSON.parse(r.draftjson), { on: String(r.createdat).slice(0, 10) }); } catch (e){} }); } catch (e){}
+  return out;
+}
+// The plan behind a Prioritize Execution panel, with the key and name its Search board project uses.
+function sePlanFor(req, accountId, account, kind){
+  if (kind === 'redditplan') return { key: 'redditplan', name: 'Reddit reputation response', plan: seReddit(accountId, account).plan };
+  if (kind === 'answersplan'){ let opp = null; try { opp = aicOpportunity(accountId, account); } catch (e){} return { key: 'answersplan', name: 'Get cited in AI answers', plan: seAnswerPlan(account, opp) }; }
+  if (kind.startsWith('fix_')){ const k = kind.slice(4); const d = seDashboard(req, accountId, account); const p = d.fixPlans && d.fixPlans[k]; return { key: 'fix:' + k, name: p ? p.name : '', plan: p }; }
+  return { plan: null };
+}
+async function seDraftCopy(req, accountId, account, actor, body){
+  const kind = String(body.plan || ''); const f = sePlanFor(req, accountId, account, kind);
+  const st = f.plan && f.plan.steps.find(x => x.title === String(body.step || ''));
+  if (!st || !st.copy) return { error: 'That step is no longer in the plan. Refresh and try again.' };
+  if (!process.env.ANTHROPIC_API_KEY) return { error: 'Drafting is not set up on the server.' };
+  const facts = db.prepare("SELECT factText FROM brain_facts WHERE accountId = ? AND status = 'active'").all(accountId).map(x => String(aliasVal(x, 'factText') || '').trim()).filter(Boolean).map((x, i) => (i + 1) + '. ' + x).join('\n').slice(0, 6000);
+  let out;
+  try {
+    out = await callClaudeForJSON({ model: ANTHROPIC_STANDARD_MODEL, maxTokens: 1800, timeoutMs: 80000, toolName: 'submit_copy', toolDescription: 'Submit draft web copy for one task.',
+      content: 'Write draft public copy for this marketing task.\nCompany: ' + seCleanCompany(account.company) + '\nWebsite: ' + String(account.websiteUrl || '') + '\nTask: ' + st.title + (st.keyword ? '\nSearch or question to serve: ' + st.keyword : '') + '\nHow the task is done: ' + st.how.join(' ') + (st.link ? '\nTop listing now (do not copy it): ' + st.link.text : '') +
+        '\n\nApproved facts about the company (the only facts you may state):\n' + (facts || '(none on file)') +
+        '\n\nRules: never invent a price, date, number, award, itinerary, feature or promise. Where a needed fact is missing, leave a [bracketed placeholder] and list it in missingFacts. Page title up to 60 characters. Meta description up to 155 characters. Public copy of 80 to 180 words in plain language. Three suggested images, each with its alt text. No em dashes, no emoji, no hype words.',
+      schema: { type: 'object', properties: { pageTitle: { type: 'string' }, metaDescription: { type: 'string' }, heading: { type: 'string' }, publicCopy: { type: 'string' }, images: { type: 'array', items: { type: 'object', properties: { image: { type: 'string' }, alt: { type: 'string' } }, required: ['image', 'alt'] } }, missingFacts: { type: 'array', items: { type: 'string' } } }, required: ['pageTitle', 'metaDescription', 'heading', 'publicCopy', 'images', 'missingFacts'] } });
+  } catch (e){ console.warn('[se-copy]', e && e.message); return { error: 'The draft could not be written. Try again in a moment.' }; }
+  const t = v => String(v || '').replace(/\s*\u2014\s*/g, ', ').trim();
+  const draft = { pageTitle: t(out.pageTitle).slice(0, 80), metaDescription: t(out.metaDescription).slice(0, 200), heading: t(out.heading).slice(0, 120), publicCopy: t(out.publicCopy).slice(0, 2500), images: (out.images || []).slice(0, 3).map(x => ({ image: t(x.image).slice(0, 160), alt: t(x.alt).slice(0, 160) })), missingFacts: (out.missingFacts || []).slice(0, 8).map(x => t(x).slice(0, 160)) };
+  // Save it with the project: use the plan's project, or make one that is clearly not yet approved.
+  if (!sePlanRow(accountId, f.key)) sePlanCreate(accountId, actor, f.key, f.plan, f.name, SE_DRAFT_HOLD + ' ' + (f.plan.description || ''), 'Backlog');
+  const proj = sePlanRow(accountId, f.key); const task = proj && proj.tasks.find(x => x.title === seTaskTitle(st));
+  db.prepare('DELETE FROM search_copy_drafts WHERE accountid = ? AND plankey = ? AND steptitle = ?').run(accountId, kind, st.title);
+  db.prepare('INSERT INTO search_copy_drafts (id, accountid, plankey, steptitle, taskid, draftjson, createdat, createdby) VALUES (?, ?, ?, ?, ?, ?, ?, ?)').run(generateId('SCD'), accountId, kind, st.title, task ? task.id : null, JSON.stringify(draft), new Date().toISOString(), actor || 'Verilume');
+  return { ok: true, draft };
 }
 function seAnswerPlan(account, opp){
   const lost = ((opp && opp.lostQuestions) || []).slice(0, 5); if (!lost.length) return null;
   const brand = seCleanCompany(account.company) || 'your company';
-  const steps = lost.map((q, i) => ({ title: 'Publish an answer to "' + String(q.question).slice(0, 120) + '"', owner: 'Content', when: i < 2 ? 'Weeks 1 to 2' : 'Weeks 3 to 4', how: ['Use the question as the page or FAQ heading, worded the way a customer asks it.', 'Answer it in the first two sentences. Then add proof: numbers, dates, names and terms you can stand behind.', 'Put it on the page that sells what the question is about and link to it from your menu or FAQ.', 'Have the person who knows the facts approve it before it goes live.'], template: q.question + ' [Direct answer in two sentences]. At ' + brand + ', [the fact that proves it, with a number or date]. [What the customer can do next].', done: 'The answer is live and approved.' }));
+  const steps = lost.map((q, i) => ({ copy: true, keyword: q.question, title: 'Publish an answer to "' + String(q.question).slice(0, 120) + '"', owner: 'Content', when: i < 2 ? 'Weeks 1 to 2' : 'Weeks 3 to 4', how: ['Use the question as the page or FAQ heading, worded the way a customer asks it.', 'Answer it in the first two sentences. Then add proof: numbers, dates, names and terms you can stand behind.', 'Put it on the page that sells what the question is about and link to it from your menu or FAQ.', 'Have the person who knows the facts approve it before it goes live.'], template: q.question + ' [Direct answer in two sentences]. At ' + brand + ', [the fact that proves it, with a number or date]. [What the customer can do next].', done: 'The answer is live and approved.' }));
   const hosts = []; lost.forEach(q => (q.sources || []).forEach(x => { if (x.host && !hosts.includes(x.host)) hosts.push(x.host); }));
-  if (hosts.length) steps.push({ title: 'Get included on the sites the assistants rely on', owner: 'PR and Communications', when: 'Weeks 3 to 6', how: ['Open each of these sites and see how it covers your competitors: ' + hosts.slice(0, 6).join(', ') + '.', 'Directory or review site: claim or create your profile and correct every detail.', 'Publisher: send the editor one useful, factual pitch with something new, such as data or an expert.', 'Do not pay for undisclosed mentions or write your own reviews.'], template: 'Hello [name], your piece on [topic] covers [subject]. ' + brand + ' can add [specific fact, data or expert]. Would that be useful for an update? [your name and contact]', done: 'Each site has a profile, a pitch sent or a note saying why not.' });
+  if (hosts.length) steps.push({ copy: true, title: 'Get included on the sites the assistants rely on', owner: 'PR and Communications', when: 'Weeks 3 to 6', how: ['Open each of these sites and see how it covers your competitors: ' + hosts.slice(0, 6).join(', ') + '.', 'Directory or review site: claim or create your profile and correct every detail.', 'Publisher: send the editor one useful, factual pitch with something new, such as data or an expert.', 'Do not pay for undisclosed mentions or write your own reviews.'], template: 'Hello [name], your piece on [topic] covers [subject]. ' + brand + ' can add [specific fact, data or expert]. Would that be useful for an update? [your name and contact]', done: 'Each site has a profile, a pitch sent or a note saying why not.' });
   steps.push({ title: 'Make sure assistants can read the new pages', owner: 'Web team', when: 'Week 4', how: ['Confirm each page loads without sign-in and is not blocked in robots.txt.', 'Add it to the sitemap and ask your web team to submit it in Google Search Console.'], done: 'Every new page is in the sitemap and open to crawlers.' });
   steps.push({ title: 'Check the answers again', owner: 'Marketing', when: 'Every week', how: ['The AI answers check runs weekly. Open this report and compare the questions where you are cited.', 'Allow several weeks. Rework any answer that is still not cited.'], done: 'Four weekly checks reviewed.' });
   return { steps, impact: 4, effort: 3, urgency: 3, description: 'AI assistants name or cite competitors, not you, on ' + lost.length + ' question' + (lost.length === 1 ? '' : 's') + ' customers ask.' };
@@ -36407,6 +36453,8 @@ function seAnswerPlan(account, opp){
 // Impact, effort and urgency are rule-based estimates, 1 to 5. A report gets a plan only when its saved data shows something to fix.
 function seFixStep(title, owner, when, how, done){ return { title, owner, when, how, done }; }
 function seShortUrl(u){ return String(u || '').replace(/^https?:\/\//, '').slice(0, 90); }
+// Share of searches that click a result in position three. An assumption used only to size the opportunity, shown with every figure.
+const SE_TOP3_SHARE = 0.08;
 function seFixPlans(accountId, account, d){
   const out = {}, ins = d.ins || {};
   const add = (key, name, impact, effort, urgency, description, steps) => { out[key] = { name, impact, effort, urgency, description, steps }; };
@@ -36420,26 +36468,33 @@ function seFixPlans(accountId, account, d){
       slow.slice(0, 5).map(x => seFixStep('Speed up ' + seShortUrl(x.url), 'Web team', 'Weeks 1 to 3', ['Open the page in Google PageSpeed Insights and copy the top three suggestions.', 'Start with large images and video: resize, compress and load below-screen items later.', 'Remove or delay scripts and tags nobody uses.', 'Run this report again after release.'], 'The phone score is 50 or higher.'))); });
   run(() => { const a = ins.accuracy || {}; if (!a.wrong) return;
     add('se-ai-accuracy', 'Correct wrong AI answers', 5, 2, 4, a.wrong + ' saved AI answer' + (a.wrong === 1 ? ' conflicts' : 's conflict') + ' with your approved facts. Customers may be reading wrong information about you.',
-      (a.issues || []).slice(0, 5).map(q => seFixStep('Correct the answer to "' + String(q.question).slice(0, 110) + '"', 'Content', 'Weeks 1 to 2', ((q.issues || []).slice(0, 2).map(i => 'Wrong: ' + i.claim + ' Your fact: ' + i.fact)).concat(['State the correct fact in plain words on the page about this subject, with the date.', 'Correct the same fact on directories and profiles that show the old one.']), 'The correct fact is live everywhere you control.'))
+      (a.issues || []).slice(0, 5).map(q => Object.assign({ copy: true }, seFixStep('Correct the answer to "' + String(q.question).slice(0, 110) + '"', 'Content', 'Weeks 1 to 2', ((q.issues || []).slice(0, 2).map(i => 'Wrong: ' + i.claim + ' Your fact: ' + i.fact)).concat(['State the correct fact in plain words on the page about this subject, with the date.', 'Correct the same fact on directories and profiles that show the old one.']), 'The correct fact is live everywhere you control.')))
         .concat([seFixStep('Check the answers again', 'Marketing', 'Weekly', ['Compare this report after the next weekly checks. Assistants can take weeks to update.'], 'The conflict count falls.')])); });
   run(() => { const m = ins.mentions || {}; if (!m.ranAt) return; const miss = (m.listings || []).filter(x => !x.found).slice(0, 6); if (!miss.length) return;
     add('se-mentions', 'Claim and complete missing listings', 3, 2, 2, miss.length + ' listing site' + (miss.length === 1 ? ' was' : 's were') + ' not seen in the sources checked. Confirm each on the site, since not seen does not prove it is missing.',
-      miss.map(x => seFixStep('Check your listing on ' + x.label, 'Marketing', 'Weeks 1 to 4', ['Search the site for your company name.', 'If there is a profile, claim it. If not, create one.', 'Use the same name, address, phone, website and description everywhere.'], 'The profile is claimed and correct, or noted as not relevant.'))); });
+      miss.map(x => Object.assign({ copy: true }, seFixStep('Check your listing on ' + x.label, 'Marketing', 'Weeks 1 to 4', ['Search the site for your company name.', 'If there is a profile, claim it. If not, create one.', 'Use the same name, address, phone, website and description everywhere.'], 'The profile is claimed and correct, or noted as not relevant.')))); });
   run(() => { const l = ins.links || {}; const o = l.ready ? (l.opportunities || []).slice(0, 5) : []; if (!o.length) return;
     add('se-links', 'Add internal links to key pages', 3, 1, 2, o.length + ' page' + (o.length === 1 ? '' : 's') + ' would benefit from links on your own site. This is low effort and needs no spend.',
-      o.map(x => seFixStep('Link to ' + String(x.target.title).slice(0, 100), 'Content', 'Weeks 1 to 2', ['Target page: ' + seShortUrl(x.target.url), 'Add a link from: ' + (x.links || []).slice(0, 3).map(y => seShortUrl(y.url)).join(', '), 'Use link words like "' + x.anchor + '", in a sentence that reads naturally.'], 'The links are live.'))); });
+      o.map(x => Object.assign({ copy: true }, seFixStep('Link to ' + String(x.target.title).slice(0, 100), 'Content', 'Weeks 1 to 2', ['Target page: ' + seShortUrl(x.target.url), 'Add a link from: ' + (x.links || []).slice(0, 3).map(y => seShortUrl(y.url)).join(', '), 'Use link words like "' + x.anchor + '", in a sentence that reads naturally.'], 'The links are live.')))); });
   run(() => { const y = (ins.competitors || {}).you; if (!y) return; const st = [];
     if (y.blocksAi && y.blocksAi.length) st.push(seFixStep('Decide whether to keep blocking AI crawlers', 'Web team and Legal', 'Week 1', ['Your robots.txt blocks: ' + y.blocksAi.join(', ') + '.', 'If you want to appear in their answers, remove the block for those names.'], 'A decision is recorded and applied.'));
     if (!y.structuredData) st.push(seFixStep('Add structured data', 'Web team', 'Weeks 2 to 3', ['Add Organization, Product and FAQ markup to the matching pages.', 'Test each page in the Google Rich Results Test.'], 'Test passes on the main pages.'));
-    if (!y.pricesInText) st.push(seFixStep('Show prices or starting prices as text', 'Marketing and Web team', 'Weeks 2 to 3', ['Put a price or "from" price in page text, not only in images or a booking tool.', 'State what is included.'], 'Prices are readable on the main product pages.'));
+    if (!y.pricesInText) st.push(Object.assign({ copy: true }, seFixStep('Show prices or starting prices as text', 'Marketing and Web team', 'Weeks 2 to 3', ['Put a price or "from" price in page text, not only in images or a booking tool.', 'State what is included.'], 'Prices are readable on the main product pages.')));
     if (y.separateBooking) st.push(seFixStep('Keep key facts on your main site', 'Web team', 'Weeks 3 to 4', ['Your booking or checkout sits on a separate site. Repeat the facts customers need on your own pages.'], 'Product pages stand on their own.'));
     if (st.length) add('se-competitors', 'Make the site easier for AI to read', 4, 3, 3, 'The readability check found ' + st.length + ' gap' + (st.length === 1 ? '' : 's') + ' that can limit how AI assistants read and describe your offer.', st); });
   run(() => { const p = d.page || {}; const c = p.cards && p.cards.ctr; if (!c || !(c.changePts < 0)) return; const q = (p.topNonBrand || []).slice().sort((a, b) => (b.impressions || 0) - (a.impressions || 0)).slice(0, 5); if (!q.length) return;
     add('se-ctr', 'Win back clicks from search results', 4, 2, 3, 'Click rate is down ' + Math.abs(c.changePts) + ' points against the same dates last year. Better titles and descriptions on the pages behind your biggest searches can help, though AI answers may also be taking clicks.',
-      q.map(x => seFixStep('Rewrite the title and description for "' + x.query + '"', 'Content', 'Weeks 1 to 2', ['Find the page that ranks for this search.', 'Title: up to 60 characters, the search words first, then one reason to choose you.', 'Description: up to 155 characters with a fact and a next step.'], 'New title and description are live. Compare click rate after four weeks.'))); });
-  run(() => { const rows = ((ins.ranks || {}).rows || []).filter(r => !r.you || r.you > 3).slice(0, 5); if (!rows.length) return;
+      q.map(x => Object.assign({ copy: true, keyword: x.query }, seFixStep('Rewrite the title and description for "' + x.query + '"', 'Content', 'Weeks 1 to 2', ['Find the page that ranks for this search.', 'Title: up to 60 characters, the search words first, then one reason to choose you.', 'Description: up to 155 characters with a fact and a next step.'], 'New title and description are live. Compare click rate after four weeks.')))); });
+  run(() => { const vpc = ((d.lost || {}).vpc || {}).valuePerClick;
+    const worth = r => vpc != null && r.volume > 0 ? Math.round(r.volume * 12 * SE_TOP3_SHARE * vpc) : null;
+    const rows = ((ins.ranks || {}).rows || []).filter(r => !r.you || r.you > 3).sort((a, b) => (worth(b) || 0) - (worth(a) || 0) || (b.volume || 0) - (a.volume || 0)).slice(0, 5); if (!rows.length) return;
     add('se-rankings', 'Improve pages to reach the top of Google', 4, 4, 3, rows.length + ' tracked search' + (rows.length === 1 ? ' is' : 'es are') + ' below the top three or not on page one.',
-      rows.map(r => Object.assign(seFixStep('Improve the page for "' + r.keyword + '"', 'Content and Web team', 'Weeks 2 to 6', [r.advice, r.top ? 'Open the top listing and note what it answers that your page does not.' : 'Open the pages ranking above you and list what they answer that yours does not.', 'Add those answers, put the search words in the title and heading, and link to the page from related pages.'], 'Position improves over the next weekly checks.'), r.top ? { link: { label: 'Top listing now', url: r.top.url, text: r.top.host + (r.top.title ? ': ' + r.top.title : '') } } : {}))); });
+      rows.map(r => Object.assign(seFixStep('Improve the page for "' + r.keyword + '"', 'Content and Web team', 'Weeks 2 to 6', [r.advice, r.top ? 'Open the top listing and note what it answers that your page does not.' : 'Open the pages ranking above you and list what they answer that yours does not.', 'Add those answers, put the search words in the title and heading, and link to the page from related pages.'], 'Position improves over the next weekly checks.'), r.top ? { link: { label: 'Top listing now', url: r.top.url, text: r.top.host + (r.top.title ? ': ' + r.top.title : '') } } : {}, { copy: true, keyword: r.keyword, searches: r.volume > 0 ? r.volume : null, value: worth(r) }))); 
+    const total = rows.reduce((t, r) => t + (worth(r) || 0), 0);
+    if (total) Object.assign(out['se-rankings'], { value: total, valueBasis: 'Monthly Google searches, times 12, times ' + Math.round(SE_TOP3_SHARE * 100) + '% of searches clicking a third place result (assumption), times $' + vpc.toFixed(2) + ' revenue per organic visit from your analytics and transactions. An opportunity size, not a forecast.' });
+    else out['se-rankings'].valueNote = vpc == null ? 'No value estimate yet. Missing: ' + (((d.lost || {}).vpc || {}).missing || ['revenue data']).join(', ') + '.' : 'No value estimate yet. Search volumes arrive with the next rankings check.';
+  });
+  run(() => { const t = (d.lost || {}).today; if (out['se-ctr'] && t && t.ctrEffectRevenue > 0) Object.assign(out['se-ctr'], { value: t.ctrEffectRevenue, valueBasis: 'Clicks missed because click rate fell from last year, at your revenue per organic visit, for a full year. Part of the fall may be AI answers, which new titles cannot recover.' }); });
   return out;
 }
 function seFixApprove(req, accountId, account, actor, key){
@@ -36484,6 +36539,46 @@ createTableIfNeeded(`
 `);
 const SERP_MAX_PER_RUN = 25, SERP_RECHECK_DAYS = 7;
 const serpConfigured = () => !!(process.env.DATAFORSEO_LOGIN && process.env.DATAFORSEO_PASSWORD);
+createTableIfNeeded(`
+  CREATE TABLE IF NOT EXISTS search_volumes (
+    accountid TEXT NOT NULL,
+    keyword TEXT NOT NULL,
+    volume INTEGER,
+    checkedat TEXT NOT NULL,
+    PRIMARY KEY (accountid, keyword)
+  );
+  CREATE TABLE IF NOT EXISTS search_copy_drafts (
+    id TEXT PRIMARY KEY,
+    accountid TEXT NOT NULL,
+    plankey TEXT NOT NULL,
+    steptitle TEXT NOT NULL,
+    taskid TEXT,
+    draftjson TEXT NOT NULL,
+    createdat TEXT NOT NULL,
+    createdby TEXT
+  );
+`);
+// Monthly Google searches per tracked keyword, refreshed every 30 days. One request covers all of them.
+function serpVolumes(accountId){
+  const m = {}; try { db.prepare('SELECT keyword, volume, checkedat FROM search_volumes WHERE accountid = ?').all(accountId).forEach(r => { m[r.keyword] = { volume: r.volume == null ? null : Number(r.volume), at: r.checkedat }; }); } catch (e){}
+  return m;
+}
+function serpVolumeTodo(accountId){
+  if (!serpConfigured()) return [];
+  const have = serpVolumes(accountId), old = new Date(Date.now() - 30 * 86400000).toISOString();
+  return serpAdSetKeywords(accountId).map(x => gscNorm(x.keyword)).filter(k => k && k.length <= 80 && k.split(' ').length <= 10 && (!have[k] || have[k].at < old)).slice(0, 700);
+}
+async function serpVolumeRun(accountId){
+  const todo = serpVolumeTodo(accountId); if (!todo.length) return;
+  const auth = Buffer.from(process.env.DATAFORSEO_LOGIN + ':' + process.env.DATAFORSEO_PASSWORD).toString('base64');
+  const resp = await fetchWithTimeout('https://api.dataforseo.com/v3/keywords_data/google_ads/search_volume/live', { method: 'POST', headers: { 'Content-Type': 'application/json', 'Authorization': 'Basic ' + auth }, body: JSON.stringify([{ keywords: todo, location_code: Number(process.env.DATAFORSEO_LOCATION_CODE || 2840), language_code: 'en' }]) }, 60000);
+  if (!resp.ok) throw new Error('Search volume HTTP ' + resp.status);
+  const data = await resp.json(); const task = data && data.tasks && data.tasks[0];
+  if (!task || task.status_code !== 20000) throw new Error('Search volume: ' + String(task && task.status_message || 'no result').slice(0, 160));
+  const got = {}; (task.result || []).forEach(r => { if (r && r.keyword) got[gscNorm(r.keyword)] = typeof r.search_volume === 'number' ? r.search_volume : null; });
+  const now = new Date().toISOString();
+  todo.forEach(k => { db.prepare('DELETE FROM search_volumes WHERE accountid = ? AND keyword = ?').run(accountId, k); db.prepare('INSERT INTO search_volumes (accountid, keyword, volume, checkedat) VALUES (?, ?, ?, ?)').run(accountId, k, got[k] == null ? null : got[k], now); });
+}
 async function serpAsk(keyword){
   const auth = Buffer.from(process.env.DATAFORSEO_LOGIN + ':' + process.env.DATAFORSEO_PASSWORD).toString('base64');
   const resp = await fetchWithTimeout('https://api.dataforseo.com/v3/serp/google/organic/live/advanced', { method: 'POST', headers: { 'Content-Type': 'application/json', 'Authorization': 'Basic ' + auth }, body: JSON.stringify([{ keyword, location_code: Number(process.env.DATAFORSEO_LOCATION_CODE || 2840), language_code: 'en', depth: 10 }]) }, 60000);
@@ -36526,6 +36621,7 @@ function seRanks(accountId, account){
   const posOf = (items, host) => { const hit = items.filter(i => is(i.url, host) && i.pos).sort((a, b) => a.pos - b.pos)[0]; return hit ? hit.pos : null; };
   const hist = {}; db.prepare('SELECT keyword, ranAt, itemsJson FROM serp_checks WHERE accountId = ? AND ok = 1 ORDER BY ranAt').all(accountId).forEach(r => { const k = gscNorm(aliasVal(r, 'keyword')); (hist[k] = hist[k] || []).push(r); });
   const items = r => { try { return JSON.parse(aliasVal(r, 'itemsJson') || '[]'); } catch (e){ return []; } };
+  const vols = serpVolumes(accountId);
   const rows = serpAdSetKeywords(accountId).filter(x => hist[gscNorm(x.keyword)]).map(x => {
     const h = hist[gscNorm(x.keyword)], last = h[h.length - 1], list = items(last);
     const you = posOf(list, own), before = h.length > 1 ? posOf(items(h[h.length - 2]), own) : undefined;
@@ -36536,9 +36632,9 @@ function seRanks(accountId, account){
     const change = before === undefined ? '' : before === you ? 'No change' : !before ? 'New on page one' : !you ? 'Left page one' : (before > you ? 'Up ' + (before - you) : 'Down ' + (you - before));
     const first = list.filter(i => i.pos && i.url).sort((a, b) => a.pos - b.pos)[0];
     const top = first ? { host: hostOf(first.url), url: first.url, title: String(first.title || '').slice(0, 140), you: is(first.url, own) } : null;
-    return { keyword: x.keyword, adset: x.adset, top, you, change, rivals: rivals.slice(0, 3), advice, ranAt: aliasVal(last, 'ranAt') };
+    return { keyword: x.keyword, adset: x.adset, volume: (vols[gscNorm(x.keyword)] || {}).volume, top, you, change, rivals: rivals.slice(0, 3), advice, ranAt: aliasVal(last, 'ranAt') };
   });
-  return { configured: serpConfigured(), own: !!own, competitors: comps.length, rows, waiting: serpTodo(accountId).length, max: SERP_MAX_PER_RUN, running: seJobState(accountId, 'serp'),
+  return { configured: serpConfigured(), own: !!own, competitors: comps.length, rows, waiting: serpTodo(accountId).length + (serpVolumeTodo(accountId).length ? 1 : 0), max: SERP_MAX_PER_RUN, running: seJobState(accountId, 'serp'),
     ranAt: rows.length ? rows.map(r => r.ranAt).sort().slice(-1)[0] : null };
 }
 function serpGscKeywords(accountId){
@@ -36546,6 +36642,7 @@ function serpGscKeywords(accountId){
 }
 async function seSerpRun(accountId, st){
   if (!serpConfigured()) return;
+  try { await serpVolumeRun(accountId); } catch (e){ console.warn('[se-volume]', e && e.message); }
   const todo = serpTodo(accountId); st.total = todo.length;
   const ins = db.prepare('INSERT INTO serp_checks (id, accountId, keyword, locationCode, ranAt, ok, errorText, itemsJson, cost) VALUES (?,?,?,?,?,?,?,?,?)');
   const loc = Number(process.env.DATAFORSEO_LOCATION_CODE || 2840); let fails = 0;
@@ -58826,6 +58923,7 @@ Submit the rewritten copy with the submit_copy tool.`;
           else if (what === 'partneradd'){ const b = (await readBody(req)) || {}; return sendJson(res, 200, sePartnerAdd(accountId, b.urls)); }
           else if (what === 'partnerremove'){ const b = (await readBody(req)) || {}; db.prepare('DELETE FROM search_partner_pages WHERE id = ? AND accountid = ?').run(String(b.id || ''), accountId); return sendJson(res, 200, { ok: true }); }
           else if (what.startsWith('fix_')){ const out = seFixApprove(req, accountId, account, actor, what.slice(4)); return sendJson(res, out.error ? 400 : 200, out); }
+          else if (what === 'draftcopy'){ const out = await seDraftCopy(req, accountId, account, actor, (await readBody(req)) || {}); return sendJson(res, out.error ? 400 : 200, out); }
           else if (what === 'answersplan'){ const out = seAnswersApprove(accountId, account, actor); return sendJson(res, out.error ? 400 : 200, out); }
           else if (what === 'redditplan'){ const out = seRedditApprove(accountId, account, actor); return sendJson(res, out.error ? 400 : 200, out); }
           else if (what === 'redditboard'){ return sendJson(res, 200, seRedditBoard(accountId, account, actor)); }
