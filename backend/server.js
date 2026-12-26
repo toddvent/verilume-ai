@@ -21374,7 +21374,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-sepack-32';
+const BUILD_STAMP = '2026-12-31-sepack-34';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -37067,7 +37067,7 @@ function seOptimize(accountId){
   const order = ['Brand Core', 'Brand Extended'];
   const adsets = Object.entries(sets).map(([name, a]) => { const t = sum(a); const isBrand = order.includes(name); const b = bench[isBrand ? 'brand' : 'non']; const avg = b.sessions ? b.leads / b.sessions : 0; const r = t.sessions ? t.leads / t.sessions : 0;
     const advice = name === 'Not in a defined ad set' ? 'These match no ad set. Use the recommendation on each one to place or exclude it.' : t.sessions < 100 ? 'Too few paid visits to judge.' : !t.leads ? 'No leads. Pause and check the landing page before spending more.' : r >= avg * 1.3 ? 'Converts well above average. Move budget here first.' : r <= avg * 0.5 ? 'Converts well below average. Lower bids and fix the landing page.' : 'Near average. Hold budget and test ads and landing pages.';
-    return { name, sessions: t.sessions, leads: t.leads, rate: rate(t), advice, count: a.length, keywords: a.sort((x, y) => y.sessions - x.sessions).slice(0, 200).map(o => ({ keyword: o.keyword, campaign: o.campaign, adgroup: o.adgroup, sessions: Math.round(o.sessions), leads: Math.round(o.leads), rate: o.rate, action: o.action, move: o.move, suggest: name === 'Not in a defined ad set' ? seSuggestSet(o, themes, bench.non.sessions ? bench.non.leads / bench.non.sessions : 0) : undefined })) };
+    return { name, sessions: t.sessions, leads: t.leads, rate: rate(t), advice, count: a.length, keywords: a.sort((x, y) => y.sessions - x.sessions).slice(0, 1000).map(o => ({ keyword: o.keyword, campaign: o.campaign, adgroup: o.adgroup, sessions: Math.round(o.sessions), leads: Math.round(o.leads), rate: o.rate, action: o.action, move: o.move, suggest: name === 'Not in a defined ad set' ? seSuggestSet(o, themes, bench.non.sessions ? bench.non.leads / bench.non.sessions : 0) : undefined })) };
   }).sort((a, b) => (order.indexOf(a.name) + 1 || 9) - (order.indexOf(b.name) + 1 || 9) || b.sessions - a.sessions);
   const add = themes.filter(t => !t.bought).map(t => ({ term: t.term, adset: t.adset }));
   const counts = {}; list.forEach(o => { counts[o.action] = (counts[o.action] || 0) + 1; });
