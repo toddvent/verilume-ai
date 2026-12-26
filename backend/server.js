@@ -21374,7 +21374,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-sepack-34';
+const BUILD_STAMP = '2026-12-31-sepack-35';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -36439,7 +36439,7 @@ function seFixPlans(accountId, account, d){
       q.map(x => seFixStep('Rewrite the title and description for "' + x.query + '"', 'Content', 'Weeks 1 to 2', ['Find the page that ranks for this search.', 'Title: up to 60 characters, the search words first, then one reason to choose you.', 'Description: up to 155 characters with a fact and a next step.'], 'New title and description are live. Compare click rate after four weeks.'))); });
   run(() => { const rows = ((ins.ranks || {}).rows || []).filter(r => !r.you || r.you > 3).slice(0, 5); if (!rows.length) return;
     add('se-rankings', 'Improve pages to reach the top of Google', 4, 4, 3, rows.length + ' tracked search' + (rows.length === 1 ? ' is' : 'es are') + ' below the top three or not on page one.',
-      rows.map(r => seFixStep('Improve the page for "' + r.keyword + '"', 'Content and Web team', 'Weeks 2 to 6', [r.advice, 'Open the pages ranking above you and list what they answer that yours does not.', 'Add those answers, put the search words in the title and heading, and link to the page from related pages.'], 'Position improves over the next weekly checks.'))); });
+      rows.map(r => Object.assign(seFixStep('Improve the page for "' + r.keyword + '"', 'Content and Web team', 'Weeks 2 to 6', [r.advice, r.top ? 'Open the top listing and note what it answers that your page does not.' : 'Open the pages ranking above you and list what they answer that yours does not.', 'Add those answers, put the search words in the title and heading, and link to the page from related pages.'], 'Position improves over the next weekly checks.'), r.top ? { link: { label: 'Top listing now', url: r.top.url, text: r.top.host + (r.top.title ? ': ' + r.top.title : '') } } : {}))); });
   return out;
 }
 function seFixApprove(req, accountId, account, actor, key){
@@ -36534,7 +36534,9 @@ function seRanks(accountId, account){
     const advice = !you ? (rivals.length ? 'A competitor is on page one and you are not. Cover it with paid and improve the page.' : 'You and your listed competitors are not on page one. Build or improve a page.')
       : you <= 3 ? (ahead ? 'You are near the top, behind a competitor. Improve the page.' : 'Hold. Paid is optional.') : (ahead ? 'A competitor is above you. Improve the page and test paid.' : 'On page one below the top. Improve the page.');
     const change = before === undefined ? '' : before === you ? 'No change' : !before ? 'New on page one' : !you ? 'Left page one' : (before > you ? 'Up ' + (before - you) : 'Down ' + (you - before));
-    return { keyword: x.keyword, adset: x.adset, you, change, rivals: rivals.slice(0, 3), advice, ranAt: aliasVal(last, 'ranAt') };
+    const first = list.filter(i => i.pos && i.url).sort((a, b) => a.pos - b.pos)[0];
+    const top = first ? { host: hostOf(first.url), url: first.url, title: String(first.title || '').slice(0, 140), you: is(first.url, own) } : null;
+    return { keyword: x.keyword, adset: x.adset, top, you, change, rivals: rivals.slice(0, 3), advice, ranAt: aliasVal(last, 'ranAt') };
   });
   return { configured: serpConfigured(), own: !!own, competitors: comps.length, rows, waiting: serpTodo(accountId).length, max: SERP_MAX_PER_RUN, running: seJobState(accountId, 'serp'),
     ranAt: rows.length ? rows.map(r => r.ranAt).sort().slice(-1)[0] : null };
