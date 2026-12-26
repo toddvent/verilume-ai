@@ -21375,7 +21375,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-sepack-36';
+const BUILD_STAMP = '2026-12-31-sepack-38';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -36485,14 +36485,14 @@ function seFixPlans(accountId, account, d){
   run(() => { const p = d.page || {}; const c = p.cards && p.cards.ctr; if (!c || !(c.changePts < 0)) return; const q = (p.topNonBrand || []).slice().sort((a, b) => (b.impressions || 0) - (a.impressions || 0)).slice(0, 5); if (!q.length) return;
     add('se-ctr', 'Win back clicks from search results', 4, 2, 3, 'Click rate is down ' + Math.abs(c.changePts) + ' points against the same dates last year. Better titles and descriptions on the pages behind your biggest searches can help, though AI answers may also be taking clicks.',
       q.map(x => Object.assign({ copy: true, keyword: x.query }, seFixStep('Rewrite the title and description for "' + x.query + '"', 'Content', 'Weeks 1 to 2', ['Find the page that ranks for this search.', 'Title: up to 60 characters, the search words first, then one reason to choose you.', 'Description: up to 155 characters with a fact and a next step.'], 'New title and description are live. Compare click rate after four weeks.')))); });
-  run(() => { const vpc = ((d.lost || {}).vpc || {}).valuePerClick;
-    const worth = r => vpc != null && r.volume > 0 ? Math.round(r.volume * 12 * SE_TOP3_SHARE * vpc) : null;
+  run(() => { const parts = (d.lost || {}).vpc || {}; const vpc = parts.valuePerClick; const eco = seKeywordEconomics(accountId, parts);
+    const worth = r => eco.ready ? eco.worth(r.volume, r.adset) : vpc != null && r.volume > 0 ? Math.round(r.volume * 12 * SE_TOP3_SHARE * vpc) : null;
     const rows = ((ins.ranks || {}).rows || []).filter(r => !r.you || r.you > 3).sort((a, b) => (worth(b) || 0) - (worth(a) || 0) || (b.volume || 0) - (a.volume || 0)).slice(0, 5); if (!rows.length) return;
     add('se-rankings', 'Improve pages to reach the top of Google', 4, 4, 3, rows.length + ' tracked search' + (rows.length === 1 ? ' is' : 'es are') + ' below the top three or not on page one.',
-      rows.map(r => Object.assign(seFixStep('Improve the page for "' + r.keyword + '"', 'Content and Web team', 'Weeks 2 to 6', [r.advice, r.top ? 'Open the top listing and note what it answers that your page does not.' : 'Open the pages ranking above you and list what they answer that yours does not.', 'Add those answers, put the search words in the title and heading, and link to the page from related pages.'], 'Position improves over the next weekly checks.'), r.top ? { link: { label: 'Top listing now', url: r.top.url, text: r.top.host + (r.top.title ? ': ' + r.top.title : '') } } : {}, { copy: true, keyword: r.keyword, searches: r.volume > 0 ? r.volume : null, value: worth(r) }))); 
+      rows.map(r => Object.assign(seFixStep('Improve the page for "' + r.keyword + '"', 'Content and Web team', 'Weeks 2 to 6', [r.advice, r.top ? 'Open the top listing and note what it answers that your page does not.' : 'Open the pages ranking above you and list what they answer that yours does not.', 'Add those answers, put the search words in the title and heading, and link to the page from related pages.'], 'Position improves over the next weekly checks.'), r.top ? { link: { label: 'Top listing now', url: r.top.url, text: r.top.host + (r.top.title ? ': ' + r.top.title : '') } } : {}, { copy: true, keyword: r.keyword, searches: r.volume > 0 ? r.volume : null, value: worth(r), numbers: eco.ready ? eco.note(r.adset) : null }))); 
     const total = rows.reduce((t, r) => t + (worth(r) || 0), 0);
-    if (total) Object.assign(out['se-rankings'], { value: total, valueBasis: 'Monthly Google searches, times 12, times ' + Math.round(SE_TOP3_SHARE * 100) + '% of searches clicking a third place result (assumption), times $' + vpc.toFixed(2) + ' revenue per organic visit from your analytics and transactions. An opportunity size, not a forecast.' });
-    else out['se-rankings'].valueNote = vpc == null ? 'No value estimate yet. Missing: ' + (((d.lost || {}).vpc || {}).missing || ['revenue data']).join(', ') + '.' : 'No value estimate yet. Search volumes arrive with the next rankings check.';
+    if (total) Object.assign(out['se-rankings'], { value: total, valueBasis: 'Monthly Google searches, times 12, times ' + Math.round(SE_TOP3_SHARE * 100) + '% of searches clicking a third place result (assumption), times ' + (eco.ready ? 'the visit to lead rate of each keyword\'s paid ad set, times your lead to booking rate and revenue per booking' : '$' + vpc.toFixed(2) + ' revenue per organic visit from your analytics and transactions') + '. An opportunity size, not a forecast.' });
+    else out['se-rankings'].valueNote = vpc == null && !eco.ready ? 'No value estimate yet. Missing: ' + (((d.lost || {}).vpc || {}).missing || ['revenue data']).join(', ') + '.' : 'No value estimate yet. Search volumes arrive with the next rankings check.';
   });
   run(() => { const t = (d.lost || {}).today; if (out['se-ctr'] && t && t.ctrEffectRevenue > 0) Object.assign(out['se-ctr'], { value: t.ctrEffectRevenue, valueBasis: 'Clicks missed because click rate fell from last year, at your revenue per organic visit, for a full year. Part of the fall may be AI answers, which new titles cannot recover.' }); });
   return out;
@@ -36579,6 +36579,26 @@ async function serpVolumeRun(accountId){
   const now = new Date().toISOString();
   todo.forEach(k => { db.prepare('DELETE FROM search_volumes WHERE accountid = ? AND keyword = ?').run(accountId, k); db.prepare('INSERT INTO search_volumes (accountid, keyword, volume, checkedat) VALUES (?, ?, ?, ?)').run(accountId, k, got[k] == null ? null : got[k], now); });
 }
+// Since 30 October 2026 Google often returns result links as google.com/goto?url=... redirects. They are turned back into real addresses with DataForSEO's
+// converter; if that fails, the site name Google shows under the result (breadcrumb) still identifies the site.
+const SERP_WRAPPED = /(^|\/\/)(www\.)?google\.[a-z.]+\/goto\?/i;
+async function serpRealUrls(items, auth){
+  const out = new Map(); items.forEach(i => { if (!SERP_WRAPPED.test(i.url)) out.set(i, i.url); });
+  const wrapped = items.filter(i => !out.has(i)).slice(0, 100); if (!wrapped.length) return out;
+  try {
+    const full = u => /^https?:/i.test(u) ? u : 'https://' + u.replace(/^\/\//, '');
+    const resp = await fetchWithTimeout('https://api.dataforseo.com/v3/appendix/goto_url_converter', { method: 'POST', headers: { 'Content-Type': 'application/json', 'Authorization': 'Basic ' + auth }, body: JSON.stringify([{ goto_urls: wrapped.map(i => full(i.url)) }]) }, 45000);
+    const data = resp.ok ? await resp.json() : null; const list = (data && data.tasks && data.tasks[0] && data.tasks[0].result) || [];
+    const by = {}; list.forEach(r => { if (r && r.goto && r.url && !SERP_WRAPPED.test(r.url)) by[r.goto] = r.url; });
+    wrapped.forEach(i => { const u = by[full(i.url)] || by[i.url]; if (u) out.set(i, u); });
+  } catch (e){ console.warn('[se-serp] link converter:', e && e.message); }
+  wrapped.forEach(i => { if (out.has(i)) return; const m = String(i.breadcrumb || '').trim().match(/^(https?:\/\/)?(([a-z0-9-]+\.)+[a-z]{2,})(?![a-z0-9])/i); if (m) out.set(i, 'https://' + m[2].toLowerCase() + '/'); });
+  return out;
+}
+// Checks saved with disguised links are wrong (every site read as google.com). Set them aside so they are run again.
+function serpDropWrapped(accountId){
+  try { db.prepare("UPDATE serp_checks SET ok = 0, errorText = ?, itemsJson = NULL WHERE accountId = ? AND ok = 1 AND itemsJson LIKE '%/goto?%'").run('An earlier check could not read Google\'s result links and was discarded. Run the check again.', accountId); } catch (e){ console.warn('[se-serp] cleanup:', e && e.message); }
+}
 async function serpAsk(keyword){
   const auth = Buffer.from(process.env.DATAFORSEO_LOGIN + ':' + process.env.DATAFORSEO_PASSWORD).toString('base64');
   const resp = await fetchWithTimeout('https://api.dataforseo.com/v3/serp/google/organic/live/advanced', { method: 'POST', headers: { 'Content-Type': 'application/json', 'Authorization': 'Basic ' + auth }, body: JSON.stringify([{ keyword, location_code: Number(process.env.DATAFORSEO_LOCATION_CODE || 2840), language_code: 'en', depth: 10 }]) }, 60000);
@@ -36586,7 +36606,11 @@ async function serpAsk(keyword){
   const data = await resp.json();
   const task = data && data.tasks && data.tasks[0];
   if (!task || task.status_code !== 20000) throw new Error('DataForSEO: ' + String(task && task.status_message || data && data.status_message || 'no result').slice(0, 160));
-  const res = task.result && task.result[0]; const items = ((res && res.items) || []).filter(i => i && i.type === 'organic' && i.url).map(i => ({ pos: i.rank_group || i.rank_absolute || null, url: i.url, domain: i.domain || null, title: i.title ? String(i.title).slice(0, 140) : null }));
+  const res = task.result && task.result[0]; const raw = ((res && res.items) || []).filter(i => i && i.type === 'organic' && i.url);
+  const real = await serpRealUrls(raw, auth);
+  const items = raw.map(i => ({ pos: i.rank_group || i.rank_absolute || null, url: real.get(i) || null, title: i.title ? String(i.title).slice(0, 140) : null })).filter(i => i.url);
+  // Never record a result we cannot read: a missing site would look like "not on page one".
+  if (raw.length - items.length > 1) throw new Error('Google disguised the result links and they could not be read. Try again later.');
   return { items, cost: typeof task.cost === 'number' ? task.cost : null };
 }
 function serpQuestionKeywords(accountId){
@@ -36609,11 +36633,13 @@ function serpKeywords(accountId){
 }
 function serpTodo(accountId){
   const week = new Date(Date.now() - 6 * 86400000).toISOString(), day = new Date(Date.now() - 86400000).toISOString();
-  const skip = {}; db.prepare('SELECT keyword, ranAt, ok FROM serp_checks WHERE accountId = ?').all(accountId).forEach(r => { if (aliasVal(r, 'ranAt') > (Number(aliasVal(r, 'ok')) === 1 ? week : day)) skip[aliasVal(r, 'keyword')] = 1; });
+  serpDropWrapped(accountId);
+  const skip = {}; db.prepare('SELECT keyword, ranAt, ok, errorText FROM serp_checks WHERE accountId = ?').all(accountId).forEach(r => { if (/earlier check could not read/.test(String(aliasVal(r, 'errorText') || ''))) return; if (aliasVal(r, 'ranAt') > (Number(aliasVal(r, 'ok')) === 1 ? week : day)) skip[aliasVal(r, 'keyword')] = 1; });
   return serpKeywords(accountId).slice(0, SERP_MAX_PER_RUN).filter(k => !skip[k]); // the weekly set is capped, not walked further down the list
 }
 // Where the account and its competitors sit in Google's top 10 for each checked ad set keyword, against the check before.
 function seRanks(accountId, account){
+  serpDropWrapped(accountId);
   const hostOf = u => (repHost(/^https?:/i.test(String(u)) ? u : 'https://' + u) || '').toLowerCase();
   const own = account && account.websiteUrl ? hostOf(account.websiteUrl) : '';
   const comps = aicCompetitorList(accountId).filter(c => c.host);
@@ -36653,6 +36679,7 @@ async function seSerpRun(accountId, st){
   }
 }
 function seSerpSummary(accountId, aiThreadKeys){
+  serpDropWrapped(accountId);
   const latest = {}; db.prepare('SELECT * FROM serp_checks WHERE accountId = ? ORDER BY ranAt').all(accountId).forEach(r => { latest[aliasVal(r, 'keyword')] = r; });
   const rows = Object.values(latest); const okRows = rows.filter(r => Number(aliasVal(r, 'ok')) === 1);
   const threads = {}; let withReddit = 0; let spend = 0;
@@ -37103,13 +37130,36 @@ function seSuggestSet(k, themes, avg){
   if (k.leads / k.sessions >= avg) return { to: 'new', text: 'Converts at or above average. Give it an ad set of its own.' };
   return { text: 'Converts below average. Exclude it if you do not sell this, or place it with a matching page.' };
 }
+function seSearchHistory(accountId){
+  const w = ga4Weekly(accountId, 'search'); if (w.source !== 'connected') return w;
+  let up = []; try { up = db.prepare('SELECT * FROM ' + GA4_WEEKLY_UPLOAD_TABLE.search + ' WHERE accountId = ?').all(accountId); } catch (e){ up = []; }
+  const have = new Set(w.rows.map(r => Number(r.year) * 100 + Number(r.week)));
+  return { rows: w.rows.concat(up.filter(r => !have.has(Number(r.year) * 100 + Number(r.week)))), source: w.source };
+}
+// What a ranking keyword is worth: its ad set's paid visit-to-lead rate (key events are leads), then lead to booking and revenue per booking.
+function seKeywordEconomics(accountId, vpcParts){
+  const out = { rateFor: () => null, costPerBooking: null, ready: false };
+  try {
+    const o = seOptimize(accountId, { years: true }); const sets = {}; let ns = 0, nl = 0;
+    (o.adsets || []).forEach(a => { sets[a.name] = a; if (!/^Brand /.test(a.name)){ ns += a.sessions; nl += a.leads; } });
+    const l2b = vpcParts && vpcParts.leadToBooking, rpb = vpcParts && vpcParts.revenuePerBooking;
+    out.rateFor = adset => { const a = sets[adset]; if (a && a.sessions >= 100 && a.leads > 0) return { rate: a.leads / a.sessions, from: a.name + ' ad set' }; return ns >= 100 && nl > 0 ? { rate: nl / ns, from: 'all non-brand paid keywords' } : null; };
+    const c = (o.cost || []).find(x => x.channel === 'Non-Brand Search'); if (c && c.cpl && l2b) out.costPerBooking = c.cpl / l2b;
+    out.worth = (volume, adset) => { const r = out.rateFor(adset); return r && l2b && rpb && volume > 0 ? Math.round(volume * 12 * SE_TOP3_SHARE * r.rate * l2b * rpb) : null; };
+    out.note = adset => { const r = out.rateFor(adset); if (!r) return null; const money = v => '$' + Math.round(v).toLocaleString('en-US');
+      return 'Visit to lead ' + (Math.round(r.rate * 1000) / 10) + '% (' + r.from + ', paid search, last year and this year).' + (out.costPerBooking ? ' Non-brand paid cost per booking about ' + money(out.costPerBooking) + (rpb ? ', against ' + money(rpb) + ' revenue per booking.' : '.') : ''); };
+    out.ready = !!(l2b && rpb && ns >= 100 && nl > 0);
+  } catch (e){ console.warn('[se-economics]', e && e.message); }
+  return out;
+}
 // Paid keyword actions: GA4 Google Ads visits and lead events by keyword, sorted into the campaign structure. GA4 carries no cost per keyword.
-function seOptimize(accountId){
-  const w = ga4Weekly(accountId, 'search'); if (!w.rows.length) return { ready: false, note: 'No paid keyword data yet. Turn on the Google Ads search set in the Google Analytics connection, or upload the Google Ads search file in Train the Brain.' };
+function seOptimize(accountId, o2){
+  const years = !!(o2 && o2.years); // last year and this year, connected data plus uploaded weeks it does not cover
+  const w = years ? seSearchHistory(accountId) : ga4Weekly(accountId, 'search'); if (!w.rows.length) return { ready: false, note: 'No paid keyword data yet. Turn on the Google Ads search set in the Google Analytics connection, or upload the Google Ads search file in Train the Brain.' };
   const n = v => Number(v) || 0; const key = (c, g, k) => [c, g, k].map(x => String(x || '').toLowerCase().trim()).join('\u0001');
   const def = r1KeyEventDef(accountId); const wanted = new Set(def.events.map(e => e.toLowerCase()));
   let rows = null, basis = 'all', from = null, to = null;
-  if (wanted.size){ // lead events the account defined, counted per keyword over the days both sets cover
+  if (wanted.size && !years){ // lead events the account defined, counted per keyword over the days both sets cover
     const since = pdAddDays(pdToday(), -182);
     const ev = db.prepare("SELECT day, d1, d2, d3, d4, m1 FROM account_ga4_detail WHERE accountid = ? AND kind = 'search_events' AND day >= ?").all(accountId, since);
     if (ev.length){
@@ -37120,7 +37170,7 @@ function seOptimize(accountId){
     }
   }
   if (!rows){
-    const weeks = Array.from(new Set(w.rows.map(r => n(r.year) * 100 + n(r.week)))).sort((a, b) => b - a).slice(0, 26); const keep = new Set(weeks);
+    const all = Array.from(new Set(w.rows.map(r => n(r.year) * 100 + n(r.week)))).sort((a, b) => b - a); const first = (new Date().getUTCFullYear() - 1) * 100; const weeks = years ? all.filter(x => x > first) : all.slice(0, 26); const keep = new Set(weeks);
     rows = w.rows.filter(r => keep.has(n(r.year) * 100 + n(r.week))).map(r => ({ c: r.adcampaign, g: r.adgroup, k: r.keyword, sessions: n(r.sessions), leads: n(r.keyevents) }));
   }
   const agg = new Map();
