@@ -2689,6 +2689,24 @@ function leadTypeForForm(formKey, settings){
   if (m && LEAD_TYPES.includes(m)) return { leadType: m, suggested: false };
   return { leadType: suggestLeadTypeForForm(formKey), suggested: true };
 }
+// What sits under one publisher's "All search" line: the agency's paid search detail rows when they name a campaign or market for that publisher, otherwise its months.
+function searchDrill(all, used, row, group, fin){
+  const same = r => (r.publisher || 'Not named in the file').toLowerCase() === row.publisher.toLowerCase();
+  const name = r => [r.region, r.tactic, r.creativeOffer].map(x => String(x || '').trim()).filter((x, i, a) => x && a.indexOf(x) === i).join(' · ');
+  const detail = all.filter(r => r.grain === 'detail' && r.channel === 'Paid Search (total)' && same(r) && name(r));
+  let kids, label, note = '';
+  if (detail.length){
+    kids = group(detail, r => ({ name: name(r) })).sort((a, b) => b.spend - a.spend); label = 'Campaign detail';
+    const covered = kids.reduce((t, k) => t + k.spend, 0);
+    if (row.spend > 0 && Math.abs(covered - row.spend) > row.spend * 0.01) note = 'The campaign detail in the agency file adds up to $' + Math.round(covered).toLocaleString('en-US') + ' of the $' + Math.round(row.spend).toLocaleString('en-US') + ' shown for ' + row.publisher + '.';
+  } else {
+    const M = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    kids = group(used.filter(same), r => ({ key: r.year * 100 + r.month, name: M[r.month - 1] + ' ' + r.year })).sort((a, b) => a.key - b.key); label = 'By month';
+    note = 'The agency file has no campaign detail for ' + row.publisher + ' in these dates, so this shows months.';
+  }
+  const total = kids.reduce((t, k) => t + k.spend, 0);
+  return { childLabel: label, childNote: note, children: kids.slice(0, 100).map(k => fin(k, total)) };
+}
 // Channel resolution for an agency row — generic vocabulary only.
 function resolveDigitalChannel(sourceChannel, tactic, keywordType){
   const c = String(sourceChannel || '').toLowerCase();
@@ -21375,7 +21393,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-sepack-38';
+const BUILD_STAMP = '2026-12-31-sepack-39';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -62403,6 +62421,7 @@ Submit the rewritten copy with the submit_copy tool.`;
       const totalSpend = rows.reduce((a, r) => a + r.spend, 0);
       rows.forEach(r => fin(r, totalSpend));
       rows.sort((a, b) => b.spend - a.spend);
+      if (view === 'search') rows.filter(r => r.keywordType === 'All search').forEach(r => Object.assign(r, searchDrill(all, used, r, group, fin)));
       const T = rows.reduce((a, r) => { a.spend += r.spend; a.impressions += r.impressions; a.clicks += r.clicks; a.leads += r.leads; a.calls += r.calls; return a; }, { spend: 0, impressions: 0, clicks: 0, leads: 0, calls: 0 });
       const totals = fin(Object.assign({}, T), T.spend);
       const mon = Array.from(new Set(used.map(r => r.year * 100 + r.month))).sort();
