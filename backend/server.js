@@ -7993,6 +7993,7 @@ function marketingGoal(r, prio){
   if (MARKETING_GOALS.includes(r.goal)) return r.goal;
   const g = marketingGuideKey(r, prio); if (g){ const bp = GSC_BEST_PRACTICES.find(x => x.key === g); if (bp) return bp.area; }
   const k = String(r.sourcekey || '');
+  if (k.indexOf('srch:') === 0 && String((prio || {})[k.slice(5)] || '') === 'brand:faq') return 'aeo';
   if (/^(se:ai:|reddit:|redditplan|target:|answersplan|fix:se-(ai-accuracy|mentions|competitors))/.test(k)) return 'geo';
   if (/^brief:/.test(k)) return 'aeo';
   return 'seo';
@@ -8022,6 +8023,7 @@ function marketingProjectsFor(accountId){
 }
 // One list (2026-12-26): marketing_projects holds status, priority and business value. Search priorities and Brand checks mirror it, both ways.
 const SE_TEAM_VALUE = 'Entered by your team';
+const SE_QUALITY = /^brand:(name|voice)$/; // brand quality work sits with marketing projects, not Search Everywhere
 const sePmStatus = s => ({ in_progress: 'In progress', done: 'Done', dismissed: 'Archived' }[s] || 'Backlog');
 const sePrioStatus = s => ({ 'In progress': 'in_progress', Blocked: 'in_progress', Done: 'done', Archived: 'dismissed' }[s] || 'new');
 function seBrandItemsSet(accountId, checkKey, fixed, actor){
@@ -8049,7 +8051,7 @@ function seProjectFromPriority(accountId, priorityId, actor, setStatus){
     const ex = db.prepare('SELECT id, status FROM marketing_projects WHERE accountId = ? AND sourcekey = ?').get(accountId, key);
     if (ex){ if (setStatus && ex.status !== status && !(status === 'In progress' && ex.status === 'Blocked')) db.prepare('UPDATE marketing_projects SET status = ?, updated = ? WHERE id = ? AND accountId = ?').run(status, now, ex.id, accountId); return; }
     db.prepare('INSERT INTO marketing_projects (id, accountId, name, supports, assettypes, delivery, productgroup, creativegroup, impact, effort, urgency, status, owner, notes, createdby, created, updated, area, sourcekey) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
-      .run(generateId('MPJ'), accountId, String(pr.title).slice(0, 120), 'Search Everywhere ' + (pr.priorityLevel || ''), '', '', '', '', { High: 5, Medium: 3, Low: 1 }[pr.impactLabel] || null, null, { P1: 5, P2: 3, P3: 2 }[pr.priorityLevel] || null, status, '', String(pr.detail || '').slice(0, 1000), actor || 'Verilume', now, now, 'search', key);
+      .run(generateId('MPJ'), accountId, String(pr.title).slice(0, 120), 'Search Everywhere ' + (pr.priorityLevel || ''), '', '', '', '', { High: 5, Medium: 3, Low: 1 }[pr.impactLabel] || null, null, { P1: 5, P2: 3, P3: 2 }[pr.priorityLevel] || null, status, '', String(pr.detail || '').slice(0, 1000), actor || 'Verilume', now, now, SE_QUALITY.test(String(aliasVal(pr, 'sourceKey') || '')) ? 'project' : 'search', key);
   } catch (e){ console.warn('[pm-priority]', e && e.message); }
 }
 // Business value is filled only where the data supports it: estimated extra clicks x revenue per organic visit. A team figure always wins.
@@ -8107,6 +8109,7 @@ function syncMarketingProjectNeeds(accountId, actorName){
     push(seTechnical(accountId, gscHealthNow(accountId), true), 'technical'); push(seContent(accountId, opp, true), 'content');
   } catch (e){ console.warn('[marketing-projects] search findings skipped:', e.message); }
   seProjectValues(accountId);
+  try { db.prepare("SELECT id, sourceKey FROM search_priorities WHERE accountId = ? AND sourceKey IN ('brand:name', 'brand:voice')").all(accountId).forEach(x => db.prepare("UPDATE marketing_projects SET area = 'project' WHERE accountId = ? AND sourcekey = ? AND area = 'search'").run(accountId, 'srch:' + x.id)); } catch (e){}
   return { added, closed };
 }
 function rateCardHealCasing(){
@@ -21301,6 +21304,9 @@ const FD_REGISTRY = [
   { key: 'se-health', mount: 'se-health', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], tab: 'brand', tabLabel: 'Search Everywhere', title: 'Search health: index and site check', subjects: ['channel'], needs: ['list','number'], words: ['index','indexed pages','site check','site readiness','technical seo','search health','site scan'] },
   { key: 'se-nonbrand', mount: 'se-nonbrand', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], tab: 'brand', tabLabel: 'Search Everywhere', title: 'Top non-brand searches', subjects: ['channel'], needs: ['list','compare'], words: ['top non-brand searches','five non-brand searches','non brand search list'] },
   { key: 'se-content-updates', mount: 'se-content-updates', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], tab: 'brand', tabLabel: 'Search Everywhere', title: 'Content updates', subjects: ['channel'], needs: ['list'], words: ['content updates','distributed releases','gaps done'] },
+  { key: 'se-name-searches', mount: 'se-name-searches', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], tab: 'brand', tabLabel: 'Search Everywhere', title: 'Searches for your name', subjects: ['channel'], needs: ['list'], words: ['searches for your name','brand search terms','what people search','name searches'] },
+  { key: 'se-faq-check', mount: 'se-faq-check', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], tab: 'brand', tabLabel: 'Search Everywhere', title: 'FAQ accuracy check', subjects: ['channel'], needs: ['list'], words: ['faq check','approved faqs','faq accuracy'] },
+  { key: 'se-name-voice', mount: 'se-name-voice', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], tab: 'brand', tabLabel: 'Customer Experiences', title: 'Brand name and voice quality', subjects: ['channel'], needs: ['list'], words: ['brand quality','name consistency','voice check','brand voice on website'] },
   { key: 'se-brand-checks', mount: 'se-brand-checks', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], tab: 'brand', tabLabel: 'Search Everywhere', title: 'Brand checks', subjects: ['channel'], needs: ['list'], words: ['brand checks','brand consistency','name spelling','website brand check'] },
   { key: 'se-ai-answers', mount: 'se-ai-answers', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], tab: 'brand', tabLabel: 'Search Everywhere', title: 'AI answers: your citations and competitors', subjects: ['channel'], needs: ['list','compare','number'], words: ['ai answers','citations','cited in ai','geo','aeo','competitors in ai answers','share of voice','chatgpt','perplexity'] },
   { key: 'se-lost-revenue', mount: 'se-lost-revenue', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], tab: 'brand', tabLabel: 'Search Everywhere', title: 'Search revenue at risk', subjects: ['channel'], needs: ['number','trend','compare'], words: ['lost revenue','revenue at risk','lost search revenue','search shift','ai search impact','traditional search decline'] },
@@ -21515,7 +21521,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-sepack-50';
+const BUILD_STAMP = '2026-12-31-sepack-51';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -35774,6 +35780,31 @@ function gscQTitleServer(q){ const t = String(q || '').trim(); return t.charAt(0
 const GSC_WORD_IDEAS = ['price', 'cost', 'fees', 'deals', 'discount', 'financing', 'worth', 'safety', 'insurance', 'warranty', 'returns', 'booking', 'contact', 'hours', 'careers'];
 const GSC_REPUTATION_WORDS = ['reviews', 'review', 'complaints', 'complaint', 'cancel', 'cancellation', 'refund', 'problems', 'problem', 'scam', 'login', 'lawsuit', 'legit'];
 function gscUrlKey(u){ try { const x = new URL(u); return x.hostname.replace(/^www\./, '') + x.pathname.replace(/\/+$/, '').toLowerCase(); } catch (e){ return String(u || '').toLowerCase().replace(/^https?:\/\/(www\.)?/, '').replace(/[?#].*$/, '').replace(/\/+$/, ''); } }
+// Every full search term that contains the company's name, against the names the team confirmed (2026-12-26).
+function seNameSearches(accountId){
+  const confirmed = gscConfirmedTerms(accountId).slice().sort((a, b) => b.length - a.length); if (!confirmed.length) return null;
+  const rows = db.prepare("SELECT dimKey, clicks, impressions, ctr, avgPosition FROM gsc_rows WHERE accountId = ? AND kind = 'queries' AND isBrand = 1").all(accountId).sort((a, b) => (Number(b.impressions) || 0) - (Number(a.impressions) || 0));
+  const aRow = db.prepare('SELECT auditJson FROM website_audits WHERE accountId = ? ORDER BY ranAt DESC LIMIT 1').get(accountId);
+  let pages = []; try { pages = JSON.parse(aliasVal(aRow, 'auditJson')).pages || []; } catch (e){}
+  const said = new Set(gscNorm(pages.map(p => [p.title, p.metaDescription].concat(Array.isArray(p.questionHeadings) ? p.questionHeadings : []).filter(Boolean).join(' ')).join(' ')).split(' ').map(gscStem));
+  const lead = seBrandLead(accountId); const used = new Set(); let clicks = 0, impressions = 0;
+  const list = rows.map(r => {
+    const n = ' ' + gscNorm(r.dimKey) + ' '; const name = confirmed.find(t => n.includes(' ' + t + ' ')) || null; confirmed.forEach(t => { if (n.includes(' ' + t + ' ')) used.add(t); });
+    let rest = name ? n.replace(' ' + name + ' ', ' ') : lead ? n.replace(' ' + lead + ' ', ' ') : ' '; rest = rest.replace(/\s+/g, ' ').trim();
+    clicks += Number(r.clicks) || 0; impressions += Number(r.impressions) || 0;
+    return { term: r.dimKey, clicks: Number(r.clicks) || 0, impressions: Number(r.impressions) || 0, ctr: Number(r.impressions) ? (Number(r.clicks) || 0) / Number(r.impressions) : null, position: Number(aliasVal(r, 'avgPosition')) || null, name, added: rest, onSite: rest && pages.length ? rest.split(' ').every(w => said.has(gscStem(w))) : null };
+  });
+  return { period: seQueryPeriod(accountId), count: list.length, clicks, impressions, unconfirmed: list.filter(x => !x.name).length, rows: list.slice(0, 200), unused: confirmed.filter(t => !used.has(t)) };
+}
+function seNameDecide(accountId, b){
+  const term = String(b.term || '').replace(/\s+/g, ' ').trim().slice(0, 80); if (!term) return { error: 'Choose a search term.' };
+  if (b.decision === 'notus') return sePlaceTerms(accountId, { to: 'exclude', terms: [term] });
+  if (b.decision !== 'add') return { error: 'unknown action' };
+  const id = gscAddTerm(accountId, term, 'confirmed', 'Added by your team'); if (!id) return { error: 'A brand name needs at least three characters.' };
+  db.prepare("UPDATE search_brand_terms SET status = 'confirmed' WHERE id = ? AND accountId = ?").run(id, accountId);
+  gscReclassify(accountId); gscSyncPriorities(accountId);
+  return { ok: true };
+}
 function gscBrandCheckData(accountId, account, expanded){
   const aRow = db.prepare('SELECT ranAt, auditJson FROM website_audits WHERE accountId = ? ORDER BY ranAt DESC LIMIT 1').get(accountId);
   let audit = null; if (aRow){ try { audit = JSON.parse(aRow.auditJson); } catch (e){} }
@@ -59153,7 +59184,7 @@ Submit the rewritten copy with the submit_copy tool.`;
       if (sub === 'brand-checks'){
         if (req.method === 'GET' && parts.length === 5){
           if (!db.prepare('SELECT 1 FROM website_audits WHERE accountId = ? LIMIT 1').get(accountId)) seSiteStart(accountId, account, 0, 'auto'); // first visit: run it rather than ask for it
-          return sendJson(res, 200, Object.assign(gscBrandCheckData(accountId, account, new URL(req.url, 'http://x').searchParams.get('expand') === '1'), { siteRunning: !!seSiteRuns[accountId] }));
+          return sendJson(res, 200, Object.assign(gscBrandCheckData(accountId, account, new URL(req.url, 'http://x').searchParams.get('expand') === '1'), { siteRunning: !!seSiteRuns[accountId], searches: (() => { try { return seNameSearches(accountId); } catch (e){ console.warn('[se-name-searches]', e && e.message); return null; } })() }));
         }
         if (req.method === 'POST' && parts.length === 6){
           const body = await readBody(req); const act = parts[5];
@@ -59179,6 +59210,7 @@ Submit the rewritten copy with the submit_copy tool.`;
             seProjectFromPriority(accountId, pr.id, '', true);
             return sendJson(res, 200, { ok: true });
           }
+          if (act === 'name'){ const r = seNameDecide(accountId, body); return sendJson(res, r.error ? 400 : 200, r); }
           if (act === 'words'){
             const w = String(body.word || '').replace(/\s+/g, ' ').trim().slice(0, 40);
             if (body.action === 'remove'){ db.prepare('DELETE FROM search_brand_words WHERE id = ? AND accountId = ?').run(String(body.id || ''), accountId); return sendJson(res, 200, { ok: true }); }
