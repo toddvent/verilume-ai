@@ -21335,6 +21335,9 @@ const FD_REGISTRY = [
   { key: 'se-reddit', mount: 'se-reddit', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], tab: 'brand', tabLabel: 'Search Everywhere', title: 'Reddit in AI answers', subjects: ['channel'], needs: ['number','trend','compare'], words: ['reddit','subreddit','reddit threads','reddit citations','reddit monitoring','community citations','reddit in ai answers'] },
   { key: 'se-bing', mount: 'se-bing', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], tab: 'brand', tabLabel: 'Search Everywhere', title: 'Bing: rankings and visits', subjects: ['channel'], needs: ['number','trend','compare'], words: ['bing','bing rankings','bing traffic','bing search','microsoft search'] },
   { key: 'se-yahoo', mount: 'se-yahoo', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], tab: 'brand', tabLabel: 'Search Everywhere', title: 'Yahoo: rankings and visits', subjects: ['channel'], needs: ['number','trend','compare'], words: ['yahoo','yahoo rankings','yahoo traffic','yahoo search'] },
+  { key: 'se-reviews-google', mount: 'se-reviews-google', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], tab: 'brand', tabLabel: 'Search Everywhere', title: 'Google reviews: you and your competitors', subjects: ['channel'], needs: ['number','compare'], words: ['google reviews','google rating','reviews','star rating','review replies'] },
+  { key: 'se-reviews-tripadvisor', mount: 'se-reviews-tripadvisor', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], tab: 'brand', tabLabel: 'Search Everywhere', title: 'Tripadvisor reviews: you and your competitors', subjects: ['channel'], needs: ['number','compare'], words: ['tripadvisor reviews','tripadvisor rating','reviews','star rating','review replies'] },
+  { key: 'se-reviews-trustpilot', mount: 'se-reviews-trustpilot', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], tab: 'brand', tabLabel: 'Search Everywhere', title: 'Trustpilot reviews: you and your competitors', subjects: ['channel'], needs: ['number','compare'], words: ['trustpilot reviews','trustpilot rating','reviews','star rating','review replies'] },
   { key: 'se-links', mount: 'se-links', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], tab: 'brand', tabLabel: 'Search Everywhere', title: 'Internal linking opportunities', subjects: ['channel'], needs: ['number','compare'], words: ['internal links','internal linking','link suggestions','orphan pages','anchor text','page relevance','striking distance'] },
   { key: 'se-targets', mount: 'se-targets', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], tab: 'brand', tabLabel: 'Search Everywhere', title: 'Link and mention targets', subjects: ['channel'], needs: ['number','compare'], words: ['backlinks','link building','where to get links','link targets','mention targets','citation sources','digital pr'] },
   { key: 'se-referrals', mount: 'se-referrals', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], tab: 'brand', tabLabel: 'Search Everywhere', title: 'Visits from AI assistants and websites', subjects: ['channel'], needs: ['number','compare'], words: ['referral traffic','ai referrals','chatgpt traffic','perplexity traffic','partner traffic'] },
@@ -21541,7 +21544,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-sepack-74';
+const BUILD_STAMP = '2026-12-31-sepack-75';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -35266,7 +35269,7 @@ function gscParseFile(csvText, fileName, kindOverride){
     for (const r of body){
       const day = String(col(r, 'date') || '').trim(); if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) continue;
       if (kind === 'web_daily'){ let ctr = srchNum(col(r, 'ctr')); if (ctr != null) ctr = ctr / 100; daily.push({ day, clicks: gscInt(col(r, 'clicks')), impressions: gscInt(col(r, 'impressions')), ctr, avgPosition: srchNum(col(r, 'position')) }); }
-      else if (kind === 'ai_daily') daily.push({ day, impressions: gscInt(col(r, 'impressions')) });
+      else if (kind === 'ai_daily') daily.push({ day, clicks: gscInt(col(r, 'clicks')), impressions: gscInt(col(r, 'impressions')) });
       else daily.push({ day, indexed: gscInt(col(r, 'indexed')), notIndexed: gscInt(col(r, 'not indexed')), impressions: gscInt(col(r, 'impressions')) });
     }
     if (!daily.length) return { error: 'No dated rows found in this file.', kind };
@@ -36322,13 +36325,13 @@ function gscPayload(req, accountId, account, lite){
     if (aiDays && aiDays.a && range){
       const from = aiDays.a > range.from ? aiDays.a : range.from; const through = aiDays.b < range.through ? aiDays.b : range.through;
       if (from <= through){
-        const tot = db.prepare("SELECT SUM(impressions) AS i, COUNT(*) AS n FROM gsc_daily WHERE accountId = ? AND series = 'ai' AND day >= ? AND day <= ?").get(accountId, from, through);
+        const tot = db.prepare("SELECT SUM(impressions) AS i, SUM(clicks) AS c, COUNT(*) AS n FROM gsc_daily WHERE accountId = ? AND series = 'ai' AND day >= ? AND day <= ?").get(accountId, from, through);
         const web = gscWebSum(accountId, from, through);
-        const months = db.prepare("SELECT substr(day, 1, 7) AS m, SUM(impressions) AS i, COUNT(*) AS n FROM gsc_daily WHERE accountId = ? AND series = 'ai' AND day >= ? AND day <= ? GROUP BY substr(day, 1, 7) ORDER BY m").all(accountId, from, through).map(r => ({ month: r.m, impressions: r.i, days: r.n }));
+        const months = db.prepare("SELECT substr(day, 1, 7) AS m, SUM(impressions) AS i, SUM(clicks) AS c, COUNT(*) AS n FROM gsc_daily WHERE accountId = ? AND series = 'ai' AND day >= ? AND day <= ? GROUP BY substr(day, 1, 7) ORDER BY m").all(accountId, from, through).map(r => ({ month: r.m, impressions: r.i, clicks: r.c == null ? null : Number(r.c), days: r.n }));
         const pageOf = u => { try { const x = new URL(u); return x.pathname + x.search; } catch (e){ return u; } };
         const pages = db.prepare("SELECT dimKey, impressions FROM gsc_rows WHERE accountId = ? AND kind = 'ai_pages' ORDER BY impressions DESC LIMIT 5").all(accountId).map(r => ({ page: pageOf(r.dimKey), impressions: r.impressions }));
         const countries = db.prepare("SELECT dimKey, impressions FROM gsc_rows WHERE accountId = ? AND kind = 'ai_countries' ORDER BY impressions DESC LIMIT 5").all(accountId).map(r => ({ country: r.dimKey, impressions: r.impressions }));
-        out.ai = { from, through, startedOn: aiDays.a, impressions: tot.i || 0, webImpressions: web.impressions || 0, share: web.impressions ? (tot.i || 0) / web.impressions : null, months, pages, countries };
+        out.ai = { from, through, startedOn: aiDays.a, clicks: tot.c == null ? null : Number(tot.c), impressions: tot.i || 0, webImpressions: web.impressions || 0, share: web.impressions ? (tot.i || 0) / web.impressions : null, months, pages, countries };
       }
     }
   } catch (e){ console.warn('[search-everywhere] ai block failed:', e.message); }
@@ -36753,12 +36756,14 @@ function seAutoRun(accountId, actor, force){
   try { if (seSiteStart(accountId, account, force ? 3600000 : 6 * 86400000, actor || 'weekly').started) out.site = true; } catch (e){ console.warn('[se-site]', e && e.message); }
   try { if (serpConfigured() && account.paidTier && account.paidTier !== 'spark' && !seJobState(accountId, 'serp') && (serpTodo(accountId).length || serpVolumeTodo(accountId).length)){ if (seJobStart(accountId, 'serp', 0, st => seSerpRun(accountId, st)).started) out.ranks = true; } } catch (e){ console.warn('[se-rank]', e && e.message); }
   Object.keys(SERP_ENGINES).forEach(e => { try { if (serpConfigured() && account.paidTier && account.paidTier !== 'spark' && !seJobState(accountId, 'serp-' + e) && serpEngineTodo(accountId, e).length){ if (seJobStart(accountId, 'serp-' + e, 0, st => seEngineRun(accountId, e, st)).started) out.ranks = true; } } catch (err){ console.warn('[se-engine]', err && err.message); } });
+  Object.keys(REVIEW_PLATFORMS).forEach(pl => { try { if (serpConfigured() && account.paidTier && account.paidTier !== 'spark' && !seJobState(accountId, 'reviews-' + pl) && reviewDue(accountId, account, pl).length){ if (seJobStart(accountId, 'reviews-' + pl, 0, st => seReviewsRun(accountId, account, pl, st)).started) out.ranks = true; } } catch (err){ console.warn('[reviews]', err && err.message); } });
   out.started = out.scan || out.checks > 0 || !!out.names || !!out.site || !!out.ranks;
   out.note = out.checks ? '' : notes.join(' ') || (out.started ? '' : 'Both checks are already current.'); // say why no answer check was queued, even when something else started
   return out;
 }
 let seAutoBusy = false;
 function seAutoTick(){
+  seReviewsSweep().catch(() => {});
   if (seAutoBusy || String(process.env.AIC_WEEKLY || '') === '0') return; seAutoBusy = true;
   try {
     let ran = 0;
@@ -37398,6 +37403,154 @@ function seEngines(accountId, account){
   });
   return out;
 }
+// ---- Reviews from Google, Tripadvisor and Trustpilot through the same DataForSEO login, for the client and listed competitors. ----
+// DataForSEO queues a review check and returns it later, so a check is posted, stored as pending, and collected when ready.
+const REVIEW_PLATFORMS = { google: { label: 'Google', depth: 100 }, tripadvisor: { label: 'Tripadvisor', depth: 100 }, trustpilot: { label: 'Trustpilot', depth: 100 } };
+const REVIEW_MAX_BUSINESSES = 10;
+createTableIfNeeded(`
+  CREATE TABLE IF NOT EXISTS review_checks (
+    id TEXT PRIMARY KEY,
+    accountid TEXT NOT NULL,
+    platform TEXT NOT NULL,
+    business TEXT NOT NULL,
+    taskid TEXT,
+    status TEXT NOT NULL,
+    postedat TEXT NOT NULL,
+    checkedat TEXT,
+    title TEXT,
+    rating REAL,
+    total INTEGER,
+    itemsjson TEXT,
+    errortext TEXT,
+    cost REAL
+  );
+  CREATE TABLE IF NOT EXISTS review_listings (
+    accountid TEXT NOT NULL,
+    platform TEXT NOT NULL,
+    business TEXT NOT NULL,
+    value TEXT NOT NULL,
+    PRIMARY KEY (accountid, platform, business)
+  );
+`);
+function reviewBusinesses(accountId, account){
+  const own = String(account && account.company || '').replace(/\s*\(live\)\s*/ig, ' ').trim();
+  const out = own ? [{ name: own, host: aicSiteHost(account) || null, own: true }] : [];
+  aicCompetitorList(accountId).forEach(c => { if (out.length < REVIEW_MAX_BUSINESSES && !out.some(o => o.name.toLowerCase() === c.name.toLowerCase())) out.push({ name: c.name, host: c.host, own: false }); });
+  return out;
+}
+function reviewOverrides(accountId, platform){
+  const m = {}; try { db.prepare('SELECT business, value FROM review_listings WHERE accountid = ? AND platform = ?').all(accountId, platform).forEach(r => { m[r.business] = r.value; }); } catch (e){}
+  return m;
+}
+// What to ask for: the saved match when there is one, else the business name (Google, Tripadvisor) or website (Trustpilot).
+function reviewTask(platform, business, saved){
+  const v = String(saved || '').trim(), loc = Number(process.env.DATAFORSEO_LOCATION_CODE || 2840), depth = REVIEW_PLATFORMS[platform].depth;
+  if (platform === 'trustpilot'){
+    let d = v || business.host || ''; const m = /trustpilot\.[a-z.]+\/review\/([^/?#]+)/i.exec(d); if (m) d = m[1];
+    d = d.replace(/^https?:\/\//i, '').replace(/[/?#].*$/, '').trim();
+    return d ? { domain: d, depth, sort_by: 'recency' } : null;
+  }
+  if (platform === 'google'){
+    const t = { location_code: loc, language_code: 'en', depth, sort_by: 'newest' };
+    if (/^ChIJ[\w-]+$/.test(v)) t.place_id = v; else if (/^\d{8,}$/.test(v)) t.cid = v; else t.keyword = v || business.name;
+    return t;
+  }
+  const m = /tripadvisor\.[a-z.]+\/([^?#]+\.html)/i.exec(v);
+  return m ? { url_path: m[1], depth, sort_by: 'most_recent' } : { keyword: v || business.name, location_code: loc, depth, sort_by: 'most_recent' };
+}
+async function reviewCall(path, body){
+  const auth = Buffer.from(process.env.DATAFORSEO_LOGIN + ':' + process.env.DATAFORSEO_PASSWORD).toString('base64');
+  const resp = await fetchWithTimeout('https://api.dataforseo.com/v3/business_data/' + path, body ? { method: 'POST', headers: { 'Content-Type': 'application/json', 'Authorization': 'Basic ' + auth }, body: JSON.stringify(body) } : { method: 'GET', headers: { 'Authorization': 'Basic ' + auth } }, 60000);
+  if (!resp.ok){ let b = ''; try { b = (await resp.text()).slice(0, 160); } catch (e){} throw new Error('HTTP ' + resp.status + (b ? ': ' + b : '')); }
+  const data = await resp.json(); const task = data && data.tasks && data.tasks[0];
+  if (!task) throw new Error('DataForSEO: ' + String(data && data.status_message || 'no result').slice(0, 160));
+  return task;
+}
+function reviewRows(accountId, platform){
+  try { return db.prepare('SELECT * FROM review_checks WHERE accountid = ? AND platform = ? ORDER BY postedat').all(accountId, platform); } catch (e){ return []; }
+}
+// Due: never checked, checked more than 6 days ago, or failed more than a day ago. A pending check is not asked again for a day.
+function reviewDue(accountId, account, platform){
+  const rows = reviewRows(accountId, platform), saved = reviewOverrides(accountId, platform);
+  const week = new Date(Date.now() - 6 * 86400000).toISOString(), day = new Date(Date.now() - 86400000).toISOString();
+  return reviewBusinesses(accountId, account).filter(b => {
+    if (!reviewTask(platform, b, saved[b.name])) return false;
+    return !rows.some(r => r.business === b.name && r.postedat > (r.status === 'ok' || r.checkedat ? week : day)); // a listing that was not found is asked again weekly
+  });
+}
+async function reviewPost(accountId, account, platform){
+  const saved = reviewOverrides(accountId, platform);
+  const ins = db.prepare('INSERT INTO review_checks (id, accountid, platform, business, taskid, status, postedat, errortext, cost) VALUES (?,?,?,?,?,?,?,?,?)');
+  for (const b of reviewDue(accountId, account, platform)){
+    let taskid = null, status = 'error', err = null, cost = null;
+    try {
+      const t = await reviewCall(platform + '/reviews/task_post', [reviewTask(platform, b, saved[b.name])]);
+      if (t.status_code === 20100 && t.id){ taskid = t.id; status = 'pending'; cost = typeof t.cost === 'number' ? t.cost : null; } else err = String(t.status_message || 'not accepted').slice(0, 200);
+    } catch (e){ err = String(e && e.message || e).slice(0, 200); }
+    ins.run(generateId('RVW'), accountId, platform, b.name, taskid, status, new Date().toISOString(), err, cost);
+  }
+}
+async function reviewCollect(accountId, platform){
+  for (const r of reviewRows(accountId, platform).filter(x => x.status === 'pending' && x.taskid)){
+    try {
+      const t = await reviewCall(platform + '/reviews/task_get/' + encodeURIComponent(r.taskid));
+      if (t.status_code === 40601 || t.status_code === 40602){ // still queued; give up after three days
+        if (r.postedat < new Date(Date.now() - 3 * 86400000).toISOString()) db.prepare("UPDATE review_checks SET status = 'error', errortext = 'The check never finished.' WHERE id = ?").run(r.id);
+        continue;
+      }
+      const res = t.status_code === 20000 && t.result && t.result[0];
+      if (!res){ db.prepare("UPDATE review_checks SET status = 'error', errortext = ?, checkedat = ? WHERE id = ?").run(String(t.status_message || 'No listing found.').slice(0, 200), new Date().toISOString(), r.id); continue; }
+      const items = (res.items || []).filter(Boolean).slice(0, 100).map(i => ({
+        date: String(i.timestamp || '').slice(0, 10) || null, rating: i.rating && i.rating.value != null ? Number(i.rating.value) : null,
+        title: i.title && platform !== 'google' ? String(i.title).slice(0, 140) : null, text: String(i.review_text || '').slice(0, 600),
+        author: String(i.profile_name || (i.user_profile && i.user_profile.name) || '').slice(0, 80) || null,
+        url: /^https?:\/\//i.test(String(i.review_url || i.url || '')) ? String(i.review_url || i.url) : null,
+        replied: !!(i.owner_answer || (Array.isArray(i.responses) && i.responses.length)) }));
+      db.prepare("UPDATE review_checks SET status = 'ok', checkedat = ?, title = ?, rating = ?, total = ?, itemsjson = ?, errortext = NULL WHERE id = ?")
+        .run(new Date().toISOString(), res.title ? String(res.title).slice(0, 160) : null, res.rating && res.rating.value != null ? Number(res.rating.value) : null, res.reviews_count != null ? Number(res.reviews_count) : null, JSON.stringify(items), r.id);
+    } catch (e){ console.warn('[reviews] collect:', e && e.message); }
+  }
+}
+async function seReviewsRun(accountId, account, platform, st){
+  if (!serpConfigured()) return;
+  await reviewCollect(accountId, platform);
+  await reviewPost(accountId, account, platform);
+  for (let i = 0; i < 8 && reviewRows(accountId, platform).some(r => r.status === 'pending'); i++){ await new Promise(r => setTimeout(r, 15000)); await reviewCollect(accountId, platform); }
+}
+let reviewSweeping = false;
+// Picks up checks that finished after the run that asked for them.
+async function seReviewsSweep(){
+  if (reviewSweeping || !serpConfigured()) return; reviewSweeping = true;
+  try {
+    for (const r of db.prepare("SELECT DISTINCT accountid, platform FROM review_checks WHERE status = 'pending' LIMIT 30").all()){ await reviewCollect(r.accountid, r.platform); try { sotInvalidate(r.accountid); } catch (e){} }
+  } catch (e){ console.warn('[reviews] sweep:', e && e.message); } finally { reviewSweeping = false; }
+}
+function seReviews(accountId, account){
+  const businesses = reviewBusinesses(accountId, account), out = {};
+  Object.keys(REVIEW_PLATFORMS).forEach(platform => {
+    const rows = reviewRows(accountId, platform), saved = reviewOverrides(accountId, platform);
+    out[platform] = { name: REVIEW_PLATFORMS[platform].label, configured: serpConfigured(), running: seJobState(accountId, 'reviews-' + platform),
+      pending: rows.filter(r => r.status === 'pending').length, waiting: serpConfigured() ? reviewDue(accountId, account, platform).length : 0,
+      businesses: businesses.map(b => {
+        const mine = rows.filter(r => r.business === b.name), ok = mine.filter(r => r.status === 'ok').slice(-1)[0], latest = mine.slice(-1)[0];
+        let items = []; try { items = ok ? JSON.parse(ok.itemsjson || '[]') : []; } catch (e){}
+        return { name: b.name, own: b.own, match: saved[b.name] || '', needs: !reviewTask(platform, b, saved[b.name]), title: ok ? ok.title : null, rating: ok && ok.rating != null ? Number(ok.rating) : null, total: ok && ok.total != null ? Number(ok.total) : null,
+          checkedAt: ok ? ok.checkedat : null, pending: !!latest && latest.status === 'pending', error: latest && latest.status === 'error' ? latest.errortext : null,
+          read: items.length, low: items.filter(i => i.rating != null && i.rating <= 2).length, lowNoReply: items.filter(i => i.rating != null && i.rating <= 2 && !i.replied).length,
+          reviews: items.slice(0, b.own ? 25 : 10) };
+      }) };
+  });
+  return out;
+}
+// Saves which listing is meant for a business and drops what was read for the old one.
+function seReviewMatch(accountId, account, body){
+  const platform = String(body.platform || ''), business = String(body.business || ''), value = String(body.value || '').trim().slice(0, 300);
+  if (!REVIEW_PLATFORMS[platform] || !reviewBusinesses(accountId, account).some(b => b.name === business)) return { error: 'Unknown listing.' };
+  db.prepare('DELETE FROM review_listings WHERE accountid = ? AND platform = ? AND business = ?').run(accountId, platform, business);
+  if (value) db.prepare('INSERT INTO review_listings (accountid, platform, business, value) VALUES (?,?,?,?)').run(accountId, platform, business, value);
+  db.prepare('DELETE FROM review_checks WHERE accountid = ? AND platform = ? AND business = ?').run(accountId, platform, business);
+  return { ok: true };
+}
 function serpGscKeywords(accountId){
   try { return db.prepare("SELECT dimKey, SUM(impressions) AS imp FROM gsc_rows WHERE accountId = ? AND kind = 'queries' AND isBrand = 0 GROUP BY dimKey ORDER BY imp DESC LIMIT 150").all(accountId).map(r => String(aliasVal(r, 'dimKey') || '').trim()).filter(k => k.length >= 4); } catch (e){ return []; }
 }
@@ -37521,6 +37674,7 @@ function seInsights(accountId, account){
   try { out.mentions = aiMentionsSummary(accountId, account); } catch (e){ out.mentions = null; }
   try { out.competitors = seCompetitorScanSummary(accountId); } catch (e){ out.competitors = null; }
   try { out.engines = seEngines(accountId, account); } catch (e){ console.warn('[se-engine]', e && e.message); out.engines = null; }
+  try { out.reviews = seReviews(accountId, account); } catch (e){ console.warn('[reviews]', e && e.message); out.reviews = null; }
   try { out.reddit = seReddit(accountId, account); } catch (e){ console.warn('[se-reddit]', e && e.message); out.reddit = null; }
   try { out.links = seInternalLinks(accountId, account); } catch (e){ console.warn('[se-links]', e && e.message); out.links = null; }
   try { const h = seLinkHealth(accountId); delete h.heavy; delete h.anchorCount; out.linkHealth = h; } catch (e){ console.warn('[se-link-health]', e && e.message); out.linkHealth = null; }
@@ -59924,6 +60078,8 @@ Submit the rewritten copy with the submit_copy tool.`;
           else if (what === 'mentions'){ if (!process.env.PERPLEXITY_API_KEY) return sendJson(res, 400, { error: 'Add a PERPLEXITY_API_KEY to the server settings first.' }); r = seJobStart(accountId, 'mentions', 3, st => aiMentionsRun(accountId, account, st)); }
           else if (what === 'serp'){ if (!serpConfigured()) return sendJson(res, 400, { error: 'Add DATAFORSEO_LOGIN and DATAFORSEO_PASSWORD to the server settings first.' }); r = seJobStart(accountId, 'serp', 0, st => seSerpRun(accountId, st)); }
           else if (what === 'serp-bing' || what === 'serp-yahoo'){ if (!serpConfigured()) return sendJson(res, 400, { error: 'Add DATAFORSEO_LOGIN and DATAFORSEO_PASSWORD to the server settings first.' }); r = seJobStart(accountId, what, 0, st => seEngineRun(accountId, what.slice(5), st)); }
+          else if (/^reviews-(google|tripadvisor|trustpilot)$/.test(what)){ if (!serpConfigured()) return sendJson(res, 400, { error: 'Add DATAFORSEO_LOGIN and DATAFORSEO_PASSWORD to the server settings first.' }); r = seJobStart(accountId, what, 0, st => seReviewsRun(accountId, account, what.slice(8), st)); }
+          else if (what === 'reviewmatch'){ const b = (await readBody(req)) || {}; const out = seReviewMatch(accountId, account, b); return sendJson(res, out.error ? 400 : 200, out); }
           else if (what === 'ilinkboard' || what === 'targetboard'){ return sendJson(res, 200, seLinksBoard(accountId, account, actor, what === 'ilinkboard' ? 'ilink' : 'target')); }
           else if (what === 'refresh'){ return sendJson(res, 200, seAutoRun(accountId, actor || 'user', true)); }
           else if (what === 'names'){ r = seNamesStart(accountId, account); if (r.note) return sendJson(res, 400, { error: r.note }); }
