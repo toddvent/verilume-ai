@@ -21326,6 +21326,7 @@ const FD_REGISTRY = [
   { key: 'se-brand-checks', mount: 'se-brand-checks', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], tab: 'brand', tabLabel: 'Search Everywhere', title: 'Brand checks', subjects: ['channel'], needs: ['list'], words: ['brand checks','brand consistency','name spelling','website brand check'] },
   { key: 'se-ai-answers', mount: 'se-ai-answers', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], tab: 'brand', tabLabel: 'Search Everywhere', title: 'AI answers: your citations and competitors', subjects: ['channel'], needs: ['list','compare','number'], words: ['ai answers','citations','cited in ai','geo','aeo','competitors in ai answers','share of voice','chatgpt','perplexity'] },
   { key: 'se-lost-revenue', mount: 'se-lost-revenue', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], tab: 'brand', tabLabel: 'Search Everywhere', title: 'Search revenue at risk', subjects: ['channel'], needs: ['number','trend','compare'], words: ['lost revenue','revenue at risk','lost search revenue','search shift','ai search impact','traditional search decline'] },
+  { key: 'se-investment', mount: 'se-investment', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], tab: 'brand', tabLabel: 'Search Everywhere', title: 'Search investment over three years', subjects: ['channel'], needs: ['number','trend','compare'], words: ['search investment','seo investment','aeo investment','geo investment','does search pay back','three year value','payback','added cost'] },
   { key: 'se-ai-trend', mount: 'se-ai-trend', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], tab: 'brand', tabLabel: 'Search Everywhere', title: 'AI answers: citation trend', subjects: ['channel'], needs: ['number','trend','compare'], words: ['ai citation trend','ai visibility trend','citations over time','geo trend','cited in ai answers over time'] },
   { key: 'se-ai-accuracy', mount: 'se-ai-accuracy', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], tab: 'brand', tabLabel: 'Search Everywhere', title: 'AI answers checked against your facts', subjects: ['channel'], needs: ['number','trend','compare'], words: ['ai accuracy','wrong price in ai','ai misinformation','approved facts check','ai hallucination','aeo accuracy'] },
   { key: 'se-mentions', mount: 'se-mentions', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], tab: 'brand', tabLabel: 'Search Everywhere', title: 'Third-party mentions and listings', subjects: ['channel'], needs: ['number','trend','compare'], words: ['third party mentions','listings','reviews listed','directory listings','tripadvisor listing','press mentions','geo listings'] },
@@ -21537,7 +21538,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-sepack-63';
+const BUILD_STAMP = '2026-12-31-sepack-64';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -36549,6 +36550,7 @@ function seDashboard(req, accountId, account){
   out.technical = seTechnical(accountId, page && page.health);
   out.content = seContent(accountId, opp);
   out.lostRevenue = seLostRevenue(accountId, status.latestDay);
+  try { out.investment = seSearchCase(accountId); } catch (e){ console.warn('[search-case]', e.message); }
   try {
     const wk = db.prepare('SELECT weekStart, externalJson FROM brain_dump_weeks WHERE accountId = ? ORDER BY weekStart DESC LIMIT 1').get(accountId);
     const ext = wk && JSON.parse(aliasVal(wk, 'externalJson') || 'null'); const comp = ext && ext.competitors;
