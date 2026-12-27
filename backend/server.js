@@ -8311,6 +8311,8 @@ const ONBOARDING_CORE_QUESTIONS = [
   { key: 'thirdPartyCloses', label: 'Does a third party (agent, dealer, advisor) close the transaction?', type: 'select',
     options: ['Yes, and we can trace it back to our marketing', 'Yes, but we cannot trace it back', 'No — we close direct'] },
   { key: 'averageOrderValue', label: 'Average order value ($)', type: 'number' },
+  { key: 'netIncomePerBooking', label: 'Net income you keep from one booking ($)', type: 'number' },
+  { key: 'searchWorkCostPerYear', label: 'Yearly cost to carry out SEO, AEO and GEO work ($)', type: 'number' },
   { key: 'avgTimeToTransaction', label: 'Average time from first exposure to transaction (days)', type: 'number' },
   { key: 'seasonality', label: 'Does demand have strong seasonality?', type: 'select',
     options: ['Yes, strongly seasonal', 'Some seasonality', 'Little to no seasonality'] },
@@ -16611,6 +16613,7 @@ function buildTrainTheBrainDataBlock(accountId){
   const add = (label, fn, n) => { try { const t = fn(); if (t) parts.push(cap(t, n)); } catch (e){ console.warn('[ttb-context] ' + label + ' failed:', e.message); } };
   add('data sets', () => dqSetsContextBlock(accountId, null), 6000);
   add('transactions', () => dqContextBlock(accountId, null), 4000);
+  add('search investment case', () => seSearchCaseBlock(accountId), 1200);
   add('search console', () => gscContextBlock(accountId, null), 2500);
   add('forecast model', () => forecastContextBlock(accountId), 3500);
   if (!parts.length) return '';
@@ -21521,7 +21524,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-sepack-58';
+const BUILD_STAMP = '2026-12-31-sepack-62';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -26934,6 +26937,7 @@ function gscContextBlock(accountId, question){
   const account = db.prepare('SELECT * FROM accounts WHERE accountId = ?').get(accountId) || {};
   const d = gscPayload({ url: '/' }, accountId, account, true); const L = [];
   const f = n => Math.round(Number(n) || 0).toLocaleString('en-US');
+  if (question){ const sc = seSearchCaseBlock(accountId); if (sc) L.push(sc); }
   L.push(`SEARCH EVERYWHERE (organic Google search, from uploaded Search Console files; data through ${d.range && d.range.dataThrough || 'unknown'}; period ${d.range && d.range.label}). Numbers are from the account's records only; never estimate beyond them.`);
   const c = d.cards || {};
   if (c.clicks && c.impressions) L.push(`OVERALL WEB SEARCH: ${f(c.clicks.value)} clicks, ${f(c.impressions.value)} impressions, click rate ${(c.ctr.value * 100).toFixed(2)}%${c.clicks.prior != null ? `; same dates last year ${f(c.clicks.prior)} clicks, ${f(c.impressions.prior)} impressions` : '; no prior-year comparison covers this period'}.`);
@@ -36265,6 +36269,58 @@ const SE_MARKET = {
 };
 function seTechKeys(){ return new Set(['seo_gsc', 'seo_health', 'seo_titles', 'seo_vitals', 'seo_store_locator', 'aeo_local_schema', 'aeo_org_schema', 'aeo_product_schema', 'geo_crawl', 'geo_feeds']); }
 function seContentKeys(){ return new Set(['seo_pages', 'seo_content', 'seo_loc_pages', 'aeo_faq', 'aeo_facts', 'aeo_direct', 'aeo_approved', 'aeo_call_answers', 'aeo_loc_faq', 'geo_fresh', 'geo_third', 'ttb_facts', 'ttb_keywords', 'ttb_groups']); }
+// Average booking value over the last 12 months. A transaction file has one row per traveller, so rows are added up by transaction code and each
+// code is counted once; a booking is never valued per traveller. Codes with no revenue are left out. Without a file, the monthly summary is used.
+function seBookingValue(accountId){
+  const now = new Date(); const last = now.getUTCFullYear() * 12 + now.getUTCMonth(), cutoff = last - 12;
+  const inWindow = (y, m) => { const idx = Number(y) * 12 + Number(m) - 1; return idx > cutoff && idx <= last; };
+  const rows = guestBookingsCached(accountId);
+  if (rows.length){
+    const settings = getTransactionSettings(accountId); const codes = new Map();
+    rows.forEach(r => {
+      if (!inWindow(r.year, r.month) || !rowCounts(r, settings)) return;
+      const code = String(aliasVal(r, 'bookingCode') || '').trim(); if (!code) return;
+      const c = codes.get(code) || { g: 0, n: 0 }; c.g += Number(aliasVal(r, 'grossRevenue')) || 0; c.n += Number(aliasVal(r, 'netRevenue')) || 0; codes.set(code, c);
+    });
+    let revenue = 0, net = 0, bookings = 0; codes.forEach(c => { if (c.g > 0){ revenue += c.g; net += c.n; bookings++; } });
+    return { revenue, net, bookings, unique: true };
+  }
+  let t = 0, rv = 0;
+  txnMonthSums(accountId).forEach(x => { if (inWindow(x.year, x.month)){ t += Number(x.t) || 0; rv += Number(x.rv) || 0; } });
+  return { revenue: rv, bookings: t, unique: false };
+}
+// Does the search work pay for itself? Judged on net income, never on revenue. The same wording is used by Train the Brain, the Search
+// Everywhere assessment and the AI Brain so a client hears one answer.
+function seSearchCase(accountId){
+  const status = gscStatus(accountId); if (!status.latestDay) return null;
+  const lost = seLostRevenue(accountId, status.latestDay); const rpb = lost.vpc && lost.vpc.revenuePerBooking;
+  let core = {}; try { core = getOnboardingSurvey(accountId).core || {}; } catch (e){}
+  const num = v => { const x = Number(String(v == null ? '' : v).replace(/[,$\s]/g, '')); return Number.isFinite(x) && x > 0 ? x : null; };
+  const out = { ready: false, netPerBooking: num(core.netIncomePerBooking), netSource: 'your entry', costPerYear: num(core.searchWorkCostPerYear) };
+  if (!out.netPerBooking){
+    try { const v = seBookingValue(accountId); if (v.unique && v.bookings >= 20 && v.net > 0 && v.net < v.revenue){ out.netPerBooking = v.net / v.bookings; out.netSource = 'net revenue in your transaction file, which is not profit'; } } catch (e){}
+  }
+  const money = v => '$' + Math.round(v).toLocaleString('en-US');
+  if (!lost.ready || !rpb || !lost.baseClicks){ out.text = 'Whether search work pays back cannot be judged yet. It needs revenue at risk, which needs your conversion and booking data.'; return out; }
+  if (!out.netPerBooking){ out.text = 'Whether search work pays back cannot be judged yet. Enter the net income you keep from one booking in Train the Brain.'; return out; }
+  if (out.netPerBooking >= rpb){ out.text = `The net income per booking (${money(out.netPerBooking)}) is not below the average booking value (${money(rpb)}). Check the entry in Train the Brain.`; return out; }
+  const share = out.netPerBooking / rpb, f = Math.pow(0.9, 1 / 12), vpc = lost.vpc.valuePerClick;
+  const atRisk = months => { let t = 0; for (let k = 1; k <= months; k++) t += 1 - Math.pow(f, k); return lost.baseClicks / 12 * t * vpc; };
+  out.ready = true; out.netShare = share;
+  out.periods = [1, 3].map(y => ({ years: y, revenueAtRisk: Math.round(atRisk(12 * y)), netAtRisk: Math.round(atRisk(12 * y) * share), cost: out.costPerYear ? Math.round(out.costPerYear * y) : null }));
+  const verdict = x => x.cost == null ? '' : x.cost > x.netAtRisk ? 'loses money' : x.cost > x.netAtRisk / 2 ? 'pays back only if it prevents more than half of the decline' : 'pays back if it prevents at least half of the decline';
+  out.periods.forEach(x => { x.verdict = verdict(x); });
+  const [a, b] = out.periods;
+  const head = `On net income of ${money(out.netPerBooking)} a booking (${out.netSource}), the net income at risk is ${money(a.netAtRisk)} over 1 year and ${money(b.netAtRisk)} over 3 years.`;
+  out.text = out.costPerYear
+    ? `${head} At ${money(out.costPerYear)} a year to carry out, the work ${a.verdict} in 1 year and ${b.verdict} over 3 years.` + (b.cost > b.netAtRisk ? ' Do not fund a full program on this case. Do the low-cost fixes your team can handle.' : a.cost > a.netAtRisk ? ' It does not pay back within a year, so fund it only as a 3 year investment.' : '')
+    : `${head} Spend more than that and the work loses money, even if it stopped the whole decline. Enter your yearly cost in Train the Brain for a verdict.`;
+  return out;
+}
+function seSearchCaseBlock(accountId){
+  try { const c = seSearchCase(accountId); return c ? 'SEARCH INVESTMENT CASE (say this whenever you assess or recommend SEO, AEO or GEO work, and do not recommend a program that loses money on it. It counts only protecting today\'s organic bookings at a 10% yearly market decline, not phone bookings or new growth): ' + c.text : ''; }
+  catch (e){ console.warn('[search-case]', e.message); return ''; }
+}
 function seValuePerClick(accountId){
   const out = { convRate: null, leadToBooking: null, revenuePerBooking: null, valuePerClick: null, missing: [], basis: {} };
   try {
@@ -36281,9 +36337,8 @@ function seValuePerClick(accountId){
     else out.missing.push('lead to booking rate');
   } catch (e){ out.missing.push('lead to booking rate'); }
   try {
-    const now = new Date(); const cutoff = (now.getUTCFullYear() - 1) * 12 + now.getUTCMonth(); let t = 0, rv = 0;
-    txnMonthSums(accountId).forEach(x => { const idx = Number(x.year) * 12 + Number(x.month) - 1; if (idx > cutoff && idx <= now.getUTCFullYear() * 12 + now.getUTCMonth()){ t += Number(x.t) || 0; rv += Number(x.rv) || 0; } });
-    if (t >= 20 && rv > 0){ out.revenuePerBooking = rv / t; out.basis.rpb = `${Math.round(t).toLocaleString('en-US')} bookings and $${Math.round(rv).toLocaleString('en-US')} revenue, last 12 months`; }
+    const v = seBookingValue(accountId);
+    if (v && v.bookings >= 20 && v.revenue > 0){ out.revenuePerBooking = v.revenue / v.bookings; out.basis.rpb = `$${Math.round(v.revenue).toLocaleString('en-US')} revenue from ${v.bookings.toLocaleString('en-US')} ${v.unique ? 'unique bookings' : 'transactions in your monthly summary'}, last 12 months`; }
     else out.missing.push('revenue per booking');
   } catch (e){ out.missing.push('revenue per booking'); }
   if (out.convRate != null && out.leadToBooking != null && out.revenuePerBooking != null) out.valuePerClick = out.convRate * out.leadToBooking * out.revenuePerBooking;
@@ -36416,6 +36471,7 @@ function seContent(accountId, opp, all){
 }
 function seRecommend(accountId, account, d){
   const out = [];
+  try { const c = seSearchCase(accountId); if (c) out.push({ text: c.text, go: 'trainBrain' }); } catch (e){ console.warn('[search-case]', e.message); }
   try {
     const ac = d.ins && d.ins.accuracy;
     if (ac && ac.wrong > 0) out.push({ text: `${ac.wrong} AI answer${ac.wrong === 1 ? '' : 's'} state something that conflicts with your approved facts. Fix the source page, then recheck.`, go: 'searchOptimization' });
@@ -36463,6 +36519,7 @@ function seDashboard(req, accountId, account){
   Object.keys(out.fixPlans).forEach(k => seProjectValue(accountId, 'fix:' + k, out.fixPlans[k]));
   out.fixProjects = {}; Object.keys(out.fixPlans).forEach(k => { out.fixProjects[k] = sePlanProject(accountId, 'fix:' + k); });
   out.recommend = seRecommend(accountId, account, { ai: out.aiAnswers, opp: out.opportunity, lost: out.lostRevenue, ins: out.insights });
+  try { out.cardScores = seCardScores(accountId, page && !page.empty ? page : null, ai && ai.totals); } catch (e){ console.warn('[se-dashboard] scores failed:', e.message); }
   return out;
 }
 
@@ -42426,6 +42483,74 @@ function seDashBuild(accountId, account, spec){
   if (!v.pageFailed && !seBusy(accountId)) rcSet(accountId, SE_DASH_KEY + JSON.stringify(spec), BUILD_STAMP, JSON.stringify(v));
   return v;
 }
+// SEO, AEO and GEO card scores, worked out here with the saved dashboard so a visit never recalculates them.
+// Same checklist, weights and data rules as the goal pages in the portal (EK): change them together.
+const SE_SCORE_RULES = [
+  { key: 'seo_gsc', area: 'seo', w: 3, auto: e=>e.d?{r:"done"}:{r:"none"} },
+  { key: 'seo_health', area: 'seo', w: 3, auto: e=>{const t=e.d&&e.d.health;if(!t||t.indexed==null)return null;const n=(t.indexed||0)+(t.notIndexed||0);const a=n?t.indexed/n*100:null;if(a==null)return null;const o=(t.issues||[]).filter(e=>e.tier==="fix").length;return{r:a>=90&&!o?"done":a>=60?"started":"none"}} },
+  { key: 'seo_gbp', area: 'seo', w: 3 },
+  { key: 'seo_nap', area: 'seo', w: 3 },
+  { key: 'seo_loc_pages', area: 'seo', w: 3 },
+  { key: 'seo_pages', area: 'seo', w: 3 },
+  { key: 'seo_titles', area: 'seo', w: 2 },
+  { key: 'seo_content', area: 'seo', w: 2, auto: e=>{const t=e.d&&e.d.cards&&e.d.cards.nonBrandShare;if(!t)return null;return{r:t.value>=50?"done":t.value>=25?"started":"none"}} },
+  { key: 'seo_vitals', area: 'seo', w: 2 },
+  { key: 'seo_reviews', area: 'seo', w: 2 },
+  { key: 'seo_calls', area: 'seo', w: 2 },
+  { key: 'seo_store_locator', area: 'seo', w: 2 },
+  { key: 'seo_brand', area: 'seo', w: 1, auto: e=>e.d&&e.d.brand?{r:e.d.brand.confirmedCount>0?"done":"none"}:null },
+  { key: 'seo_links', area: 'seo', w: 1 },
+  { key: 'aeo_faq', area: 'aeo', w: 3, auto: e=>{const t=e.Q;if(!t||!t.questions||!t.questions.length)return null;const n=t.questions.filter(e=>e.status==="approved"||e.status==="answered").length,a=t.questions.length;return{r:n/a>=.6?"done":n>0?"started":"none"}} },
+  { key: 'aeo_facts', area: 'aeo', w: 3 },
+  { key: 'aeo_direct', area: 'aeo', w: 3 },
+  { key: 'aeo_approved', area: 'aeo', w: 2, auto: e=>{const t=e.Q;if(!t||!t.questions)return null;const n=t.approved?t.approved.length:0;return{r:n>=5?"done":n>0?"started":"none"}} },
+  { key: 'aeo_local_schema', area: 'aeo', w: 3 },
+  { key: 'aeo_org_schema', area: 'aeo', w: 2 },
+  { key: 'aeo_product_schema', area: 'aeo', w: 2 },
+  { key: 'aeo_call_answers', area: 'aeo', w: 2 },
+  { key: 'aeo_loc_faq', area: 'aeo', w: 2 },
+  { key: 'geo_crawl', area: 'geo', w: 3 },
+  { key: 'geo_cited', area: 'geo', w: 3, auto: e=>{const t=e.A&&e.A.totals;if(!t||!t.questions)return{r:"none"};return{r:t.cited/t.questions>=.5?"done":"started"}} },
+  { key: 'geo_listings', area: 'geo', w: 3 },
+  { key: 'geo_facts', area: 'geo', w: 3 },
+  { key: 'geo_third', area: 'geo', w: 2 },
+  { key: 'geo_fresh', area: 'geo', w: 2 },
+  { key: 'geo_feeds', area: 'geo', w: 2 },
+  { key: 'geo_central', area: 'geo', w: 2 },
+  { key: 'geo_compare', area: 'geo', w: 1 },
+  { key: 'geo_aio', area: 'geo', w: 2 },
+  { key: 'geo_accuracy', area: 'geo', w: 2 },
+  { key: 'ttb_facts', area: 'aeo', w: 3 },
+  { key: 'ttb_keywords', area: 'seo', w: 2 },
+  { key: 'ttb_groups', area: 'seo', w: 2 },
+  { key: 'ttb_lessons', area: 'seo', w: 1 }
+];
+function seCardScores(accountId, d, aiTotals){
+  const ratings = {};
+  try { db.prepare('SELECT modelkey, itemkey, rating FROM search_guide_ratings WHERE accountid = ?').all(accountId)
+    .sort((a, b) => (aliasVal(a, 'modelkey') === 'single') - (aliasVal(b, 'modelkey') === 'single'))
+    .forEach(r => { ratings[aliasVal(r, 'itemkey')] = r.rating; }); } catch (e){}
+  let projects = []; try { projects = marketingProjectsFor(accountId); } catch (e){}
+  let Q = null; try { Q = { questions: gscQuestionList(accountId), approved: db.prepare("SELECT id FROM search_questions WHERE accountId = ? AND status = 'approved'").all(accountId) }; } catch (e){}
+  const data = { d: d || null, Q, A: aiTotals ? { totals: aiTotals } : null };
+  const out = {};
+  for (const area of ['seo', 'aeo', 'geo']){
+    let got = 0, weight = 0, done = 0, n = 0;
+    for (const item of SE_SCORE_RULES){
+      if (item.area !== area || SG_LOCAL.has(item.key)) continue;
+      const a = item.auto ? item.auto(data) : null; let r;
+      if (a) r = a.r;
+      else {
+        const o = ratings[item.key] || 'none'; const p = projects.find(x => x.guideKey === item.key && x.status !== 'Archived');
+        r = o === 'na' ? 'na' : p && p.status === 'Done' ? 'done' : p && (p.status === 'In progress' || p.status === 'Blocked') ? 'started' : o;
+      }
+      if (r === 'na') continue;
+      weight += item.w; n++; got += item.w * (r === 'done' ? 1 : r === 'started' ? 0.5 : 0); if (r === 'done') done++;
+    }
+    out[area] = { pct: weight ? Math.round(got / weight * 100) : 0, done, n };
+  }
+  return out;
+}
 function seDashServe(req, accountId, account){
   return vlReadOnce(() => {
     const spec = seDashSpec(req, accountId);
@@ -42439,7 +42564,8 @@ function seDashServe(req, accountId, account){
           if (v.fixPlans){ v.fixProjects = {}; Object.keys(v.fixPlans).forEach(k => { v.fixProjects[k] = sePlanProject(accountId, 'fix:' + k); }); }
           if (v.aiPlan !== undefined) v.aiPlanProject = sePlanProject(accountId, 'answersplan');
           v.savedAt = aliasVal(row, 'builtat');
-          v.updating = aliasVal(row, 'url') !== BUILD_STAMP || Date.now() - Date.parse(v.savedAt) > 24 * 3600 * 1000;
+          // A visit never rebuilds. The background pass rebuilds after a change, a new release or the 3 AM ET run.
+          v.updating = false;
           return v;
         }
       } catch (e){ console.log('[se-saved] ' + e.message); }
@@ -42532,7 +42658,7 @@ async function handleRequestInner(req, res) {
       // Housekeeping writes that happen on page load (activity records, pins, notifications, warm-ups, chat) change no report data,
       // so they no longer clear the stored reports. The last path that did clear them is reported by data-freshness for diagnosis.
       if (!/(activity|audit|notification|pin|telemetry|track|heartbeat|presence|warm|voice|\bask\b|chat|session|log|seen|dismiss|feedback)/i.test(url.pathname)){
-        res.once('finish', () => { if (res.statusCode < 400){ try { global.__lastPurge = { path: req.method + ' ' + url.pathname, at: new Date().toISOString() }; try { db.prepare('INSERT INTO report_cache_runs (id, ranat, note) VALUES (?,?,?)').run('purge-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6), new Date().toISOString(), 'purge by ' + req.method + ' ' + url.pathname); db.prepare("DELETE FROM report_cache_runs WHERE id LIKE 'purge-%' AND ranat < ?").run(new Date(Date.now() - 6 * 3600 * 1000).toISOString()); } catch (e){} sotInvalidate(sotAcct); } catch (e){ console.warn('[sot] invalidate failed', e.message); } } });
+        res.once('finish', () => { if (res.statusCode < 400 && !res.vlNoChange){ try { global.__lastPurge = { path: req.method + ' ' + url.pathname, at: new Date().toISOString() }; try { db.prepare('INSERT INTO report_cache_runs (id, ranat, note) VALUES (?,?,?)').run('purge-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6), new Date().toISOString(), 'purge by ' + req.method + ' ' + url.pathname); db.prepare("DELETE FROM report_cache_runs WHERE id LIKE 'purge-%' AND ranat < ?").run(new Date(Date.now() - 6 * 3600 * 1000).toISOString()); } catch (e){} sotInvalidate(sotAcct); } catch (e){ console.warn('[sot] invalidate failed', e.message); } } });
       }
     }
     // Automatic activity record: every successful change a signed-in client member makes is stored against their member id with a date and time.
@@ -48294,6 +48420,7 @@ async function handleRequestInner(req, res) {
         const hit = global.__ttbCache.get(accountId);
         if (!fresh && hit && Date.now() - hit.t < 120000) return sendJson(res, 200, hit.v);
         const v = buildTrainTheBrain(accountId);
+        try { v.searchCase = seSearchCase(accountId); } catch (e){ console.warn('[search-case]', e.message); }
         global.__ttbCache.set(accountId, { t: Date.now(), v });
         return sendJson(res, 200, v);
       }
@@ -59558,7 +59685,7 @@ Submit the rewritten copy with the submit_copy tool.`;
           const body = await readBody(req);
           if (body.action === 'model'){
             if (!['local', 'single', 'franchise'].includes(body.model)) return sendJson(res, 400, { error: 'unknown business model' });
-            if (body.ifUnset && db.prepare('SELECT 1 FROM search_guide_model WHERE accountid = ?').get(accountId)) return sendJson(res, 200, { ok: true, model: gscSearchModel(accountId), kept: true });
+            if (body.ifUnset && db.prepare('SELECT 1 FROM search_guide_model WHERE accountid = ?').get(accountId)) { res.vlNoChange = true; return sendJson(res, 200, { ok: true, model: gscSearchModel(accountId), kept: true }); }
             gscSetSearchModel(accountId, body.model); try { gscSeedBestPractices(accountId); } catch (e){ console.warn('[search] best practices not seeded:', e.message); }
             return sendJson(res, 200, { ok: true, model: body.model });
           }
