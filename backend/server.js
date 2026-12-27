@@ -21567,7 +21567,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-sepack-95';
+const BUILD_STAMP = '2026-12-31-sepack-97';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -37044,7 +37044,7 @@ function seReddit(accountId, account){
   const onBoard = (() => { try { return marketingProjectsFor(accountId).filter(p => String(p.sourceKey || '').startsWith('reddit:') && p.status !== 'Archived').length; } catch (e){ return 0; } })();
   const out = { answers, withReddit, share: answers ? withReddit / answers : 0, perEngine: Object.keys(perEng).map(k => ({ key: k, label: aicProviderLabel(k), checked: perEng[k].checked, withReddit: perEng[k].withReddit })), weeks,
     subreddits: Object.values(subs).map(s => ({ sub: s.sub, threads: s.threads.size, answers: s.answers })).sort((a, b) => b.answers - a.answers).slice(0, 8),
-    threads: list.slice(0, 15), serp: seSerpSummary(accountId, new Set(list.map(t => t.key))), threadTotal: list.length, priorityCount: list.filter(t => t.priority).length, direct, onBoard, boardTasks: marketingProjectsFor(accountId).filter(p => String(p.sourceKey || '').startsWith('reddit:') && p.status !== 'Archived').map(p => ({ name: p.name, status: p.status, url: (String(p.notes || '').match(/https?:\/\/\S+$/) || [''])[0] })), perplexity: !!process.env.PERPLEXITY_API_KEY, running: seJobState(accountId, 'mentions'), boardRunning: seJobState(accountId, 'redditboard') };
+    threads: list.slice(0, 15), serp: seSerpSummary(accountId, new Set(list.map(t => t.key))), threadTotal: list.length, priorityCount: list.filter(t => t.priority).length, direct, onBoard, candidates: (() => { try { const have = new Set(marketingProjectsFor(accountId).map(p => p.sourceKey)); return seRedditCandidates({ threads: list, direct }).map(t => ({ title: t.title, sub: t.sub, url: t.url, why: t.why, added: have.has('reddit:' + t.key) })); } catch (e){ return []; } })(), boardTasks: marketingProjectsFor(accountId).filter(p => String(p.sourceKey || '').startsWith('reddit:') && p.status !== 'Archived').map(p => ({ name: p.name, status: p.status, url: (String(p.notes || '').match(/https?:\/\/\S+$/) || [''])[0] })), perplexity: !!process.env.PERPLEXITY_API_KEY, running: seJobState(accountId, 'mentions'), boardRunning: seJobState(accountId, 'redditboard') };
   out.plan = seRedditPlan(account || {}, out);
   out.planProject = sePlanProject(accountId, 'redditplan');
   return out;
@@ -37226,13 +37226,20 @@ function seAnswersApprove(accountId, account, actor){
   let opp = null; try { opp = aicOpportunity(accountId, account); } catch (e){}
   return sePlanApprove(accountId, actor, 'answersplan', seAnswerPlan(account, opp), 'Get cited in AI answers', 'Step-by-step instructions: Search Everywhere, AI answers report, Prioritize Execution.');
 }
+// The threads the "Add to Search Projects" button would add, each with the reason, shown on the report before anything is added.
+function seRedditCandidates(d){
+  const why = t => [t.engineCount >= 2 ? `${t.engines.join(' and ')} both link to it` : '', t.lost ? 'it appears in an answer where a competitor was named and your site was not linked' : ''].filter(Boolean).join('; ');
+  const cap = x => x ? x.charAt(0).toUpperCase() + x.slice(1) : x;
+  const cited = d.threads.filter(t => t.priority && t.sub).slice(0, 5).map(t => ({ key: t.key, sub: t.sub, title: t.title, url: t.url, why: cap(why(t)) + '.', engines: t.engines, questionCount: t.questionCount, competitors: t.competitors }));
+  const found = ((d.direct && d.direct.ok && d.direct.threads) || []).map(x => { const p = seRedditParse(x.url); return p && { key: p.key, sub: p.sub || x.sub, title: x.title, url: x.url, why: 'Found when Perplexity was asked what people on Reddit say about your brand.', found: true }; }).filter(Boolean);
+  const seen = new Set(); return cited.concat(found).filter(t => !seen.has(t.key) && seen.add(t.key));
+}
 function seRedditBoard(accountId, account, actor){
   const d = seReddit(accountId, account); const existing = {}; marketingProjectsFor(accountId).forEach(p => { if (p.sourceKey) existing[p.sourceKey] = 1; });
   const now = new Date().toISOString(); let added = 0;
   const brandRule = 'Read the thread, correct anything inaccurate about the brand, and reply openly as the brand, following the subreddit rules. Where a post alleges fraud or a scam, get legal and corporate communications sign-off before any reply. Do not post undisclosed promotion. ';
-  const cited = d.threads.filter(t => t.priority && t.sub).slice(0, 5).map(t => ({ key: t.key, sub: t.sub, title: t.title, notes: `Cited by ${t.engines.join(', ')} in ${t.questionCount} question${t.questionCount === 1 ? '' : 's'}. ${t.competitors.length ? 'Competitors in those answers: ' + t.competitors.join(', ') + '. ' : ''}${brandRule}${t.url}` }));
-  const found = ((d.direct && d.direct.ok && d.direct.threads) || []).map(x => { const p = seRedditParse(x.url); return p && { key: p.key, sub: p.sub || x.sub, title: x.title, notes: `Found when Perplexity was asked what people on Reddit say about the brand. ${brandRule}${x.url}` }; }).filter(Boolean);
-  cited.concat(found).forEach(t => {
+  const list = seRedditCandidates(d).map(t => ({ key: t.key, sub: t.sub, title: t.title, notes: (t.found ? 'Found when Perplexity was asked what people on Reddit say about the brand. ' : `Cited by ${t.engines.join(', ')} in ${t.questionCount} question${t.questionCount === 1 ? '' : 's'}. ${t.competitors.length ? 'Competitors in those answers: ' + t.competitors.join(', ') + '. ' : ''}`) + brandRule + t.url }));
+  list.forEach(t => {
     if (existing['reddit:' + t.key]) return; existing['reddit:' + t.key] = 1;
     db.prepare('INSERT INTO marketing_projects (id, accountId, name, supports, assettypes, delivery, productgroup, creativegroup, impact, effort, urgency, status, owner, notes, createdby, created, updated, area, sourcekey) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
       .run(generateId('MPJ'), accountId, ('Review Reddit thread' + (t.sub ? ' in r/' + t.sub : '') + (t.title ? ': ' + t.title : '')).slice(0, 120), 'AI answers', '', '', '', '', null, null, null, 'Backlog', '', t.notes.slice(0, 1000), actor || 'Verilume', now, now, 'search', 'reddit:' + t.key);
