@@ -5962,6 +5962,7 @@ const INVESTMENT_PLAYBOOK = [
   '5. Name who already does part of this work (PR, business development, customer service, sales and marketing, or whoever applies) and the one change asked of each.',
   '6. Present it as building team skills and a shared set of facts and data for work already under way, when that is true.',
   '7. Give a 90 day plan with an owner and first steps a beginner can follow, a review at 12 months, and what result would stop or shrink the spend.',
+  '8. Tie the plan to numbers that can be tracked: give each step the measure that shows progress. When project statuses or a project outlook are provided, separate completed work, work in active development and work not started, and count future value only for what the plan actually moves.',
   'For a hire: say what the role is worth, the full yearly cost, the months before it produces, and whether training or an outside partner would do it first. If it does not pay back, say so plainly.'
 ].join('\n');
 const AI_BRAIN_REPLY_SYSTEM = `You are the AI Brain, a marketing operations assistant embedded in a real campaign's Workspace hub, having a real back-and-forth conversation with the team — not writing a one-shot report. The user turn gives you the campaign's real current data (CAMPAIGN, REAL CHANNEL PLAN LINES, SPEND BY REGION, TOP MARKETS / DMA INDEXING, MATCH MARKET TEST, ACCOUNT-WIDE MARKETING BUDGET / HISTORICAL CAMPAIGN PERFORMANCE, THIS ACCOUNT'S TARGETING DATA, THIS ACCOUNT'S REAL MONTHLY PERFORMANCE REPORT), the conversation so far, and what the team just said.
@@ -21330,7 +21331,7 @@ const FD_REGISTRY = [
   { key: 'ga4-search-ads', mount: 'ga4-search-ads', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], title: 'Google Ads search traffic on the website', tab: 'dataScientist', tabLabel: 'Google Analytics (GA4)', subjects: ['channel'], needs: ['list', 'compare', 'number'], words: ['google ads search', 'search keywords', 'ad group sessions', 'search ads'] },
   { key: 'ga4-city', mount: 'ga4-city', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], title: 'Website traffic by city and DMA', tab: 'dataScientist', tabLabel: 'Google Analytics (GA4)', subjects: ['channel'], needs: ['list', 'compare', 'number'], words: ['city', 'dma', 'market', 'sessions by city', 'sessions by dma'] },
   { key: 'se-clicks', mount: 'se-clicks', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], tab: 'brand', tabLabel: 'Organic Performance', title: 'Organic clicks by month', subjects: ['channel'], needs: ['trend','compare','number'], words: ['organic clicks','search clicks','seo clicks','search console','organic traffic','clicks by month','search everywhere'] },
-  { key: 'se-ctr', mount: 'se-ctr', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], tab: 'brand', tabLabel: 'Organic Performance', title: 'Click rate by month', subjects: ['channel'], needs: ['trend','compare'], words: ['click rate','ctr','click through','search click rate','ai overviews click rate'] },
+  { key: 'se-ctr', mount: 'se-ctr', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], tab: 'brand', tabLabel: 'Organic Performance', title: 'Click rate from unpaid Google results, by month', subjects: ['channel'], needs: ['trend','compare'], words: ['click rate','ctr','click through','search click rate','ai overviews click rate'] },
   { key: 'se-brand', mount: 'se-brand', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], tab: 'brand', tabLabel: 'Organic Performance', title: 'Brand and non-brand searches', subjects: ['channel'], needs: ['list','compare','number'], words: ['non-brand','non brand','brand searches','top searches','search queries','non-brand share'] },
   { key: 'se-groups', mount: 'se-groups', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], tab: 'brand', tabLabel: 'Organic Performance', title: 'Search by ad set', subjects: ['channel'], needs: ['list','compare'], words: ['search by ad set','ad sets','search by product group','search groups','product group searches','search by group'] },
   { key: 'se-ai-google', mount: 'se-ai-google', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], tab: 'brand', tabLabel: 'Organic Performance', title: 'Google AI impressions', subjects: ['channel'], needs: ['trend','number'], words: ['google ai','ai overviews','ai mode','ai impressions','ai features'] },
@@ -21343,7 +21344,6 @@ const FD_REGISTRY = [
   { key: 'se-brand-checks', mount: 'se-brand-checks', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], tab: 'brand', tabLabel: 'Organic Performance', title: 'Brand checks', subjects: ['channel'], needs: ['list'], words: ['brand checks','brand consistency','name spelling','website brand check'] },
   { key: 'se-ai-answers', mount: 'se-ai-answers', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], tab: 'brand', tabLabel: 'Organic Performance', title: 'AI answers: your citations and competitors', subjects: ['channel'], needs: ['list','compare','number'], words: ['ai answers','citations','cited in ai','geo','aeo','competitors in ai answers','share of voice','chatgpt','perplexity'] },
   { key: 'se-lost-revenue', mount: 'se-lost-revenue', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], tab: 'brand', tabLabel: 'Organic Performance', title: 'Search Everywhere Revenue Opportunity', subjects: ['channel'], needs: ['number','trend','compare'], words: ['revenue opportunity','search opportunity','lost revenue','revenue at risk','lost search revenue','search shift','ai search impact','traditional search decline'] },
-  { key: 'se-investment', mount: 'se-investment', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], tab: 'brand', tabLabel: 'Organic Performance', title: 'Search investment over three years', subjects: ['channel'], needs: ['number','trend','compare'], words: ['search investment','seo investment','aeo investment','geo investment','does search pay back','three year value','payback','added cost'] },
   { key: 'se-ai-trend', mount: 'se-ai-trend', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], tab: 'brand', tabLabel: 'Organic Performance', title: 'AI answers: citation trend', subjects: ['channel'], needs: ['number','trend','compare'], words: ['ai citation trend','ai visibility trend','citations over time','geo trend','cited in ai answers over time'] },
   { key: 'se-ai-accuracy', mount: 'se-ai-accuracy', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], tab: 'brand', tabLabel: 'Organic Performance', title: 'AI answers checked against your facts', subjects: ['channel'], needs: ['number','trend','compare'], words: ['ai accuracy','wrong price in ai','ai misinformation','approved facts check','ai hallucination','aeo accuracy'] },
   { key: 'se-mentions', mount: 'se-mentions', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], tab: 'brand', tabLabel: 'Organic Performance', title: 'Third-party mentions and listings', subjects: ['channel'], needs: ['number','trend','compare'], words: ['third party mentions','listings','reviews listed','directory listings','tripadvisor listing','press mentions','geo listings'] },
@@ -21567,7 +21567,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-sepack-87';
+const BUILD_STAMP = '2026-12-31-sepack-88';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -27042,6 +27042,7 @@ function gscContextBlock(accountId, question){
   const d = gscPayload({ url: '/' }, accountId, account, true); const L = [];
   const f = n => Math.round(Number(n) || 0).toLocaleString('en-US');
   if (question){ const sc = seSearchCaseBlock(accountId); if (sc) L.push(sc); }
+  try { if (d.range && d.range.dataThrough){ const t = seProjectOutlookText(seProjectOutlook(accountId, seLostRevenue(accountId, d.range.dataThrough))); if (t) L.push(t); } } catch (e){ console.warn('[se-outlook]', e && e.message); }
   L.push(`SEARCH EVERYWHERE (organic Google search, from uploaded Search Console files; data through ${d.range && d.range.dataThrough || 'unknown'}; period ${d.range && d.range.label}). Numbers are from the account's records only; never estimate beyond them.`);
   const c = d.cards || {};
   if (c.clicks && c.impressions) L.push(`OVERALL WEB SEARCH: ${f(c.clicks.value)} clicks, ${f(c.impressions.value)} impressions, click rate ${(c.ctr.value * 100).toFixed(2)}%${c.clicks.prior != null ? `; same dates last year ${f(c.clicks.prior)} clicks, ${f(c.impressions.prior)} impressions` : '; no prior-year comparison covers this period'}.`);
@@ -27053,7 +27054,7 @@ function gscContextBlock(accountId, question){
   if (d.topNonBrand && d.topNonBrand.length) L.push('TOP NON-BRAND SEARCHES:\n' + d.topNonBrand.slice(0, 8).map(r => `- ${r.query}: ${f(r.impressions)} impressions, ${f(r.clicks)} clicks, position ${r.avgPosition ? Number(r.avgPosition).toFixed(1) : 'n/a'}`).join('\n'));
   const g = d.groups;
   if (g && g.hasGroups && g.groups){ L.push('NON-BRAND DEMAND BY PRODUCT GROUP / CREATIVE FOCUS (matched by words; the rest is shown as not in any group):\n' + g.groups.slice(0, 8).map(x => `- ${x.value} (${x.typeLabel.toLowerCase()}): ${f(x.impressions)} impressions, position ${x.avgPosition ? x.avgPosition.toFixed(1) : 'n/a'}${x.window ? ', ' + x.window.label : ''}`).join('\n') + (g.unmatched ? `\n- Not in any group: ${f(g.unmatched.impressions)} impressions (${Math.round(g.unmatched.share * 100)}% of non-brand)` : '')); }
-  if (d.ai && d.ai.impressions) L.push(`GOOGLE AI IMPRESSIONS (impressions only, no clicks, Google only): ${f(d.ai.impressions)} since ${d.ai.startedOn}, ${(d.ai.share * 100).toFixed(1)}% of web impressions.`);
+  if (d.ai && d.ai.impressions) L.push(`GOOGLE AI IMPRESSIONS (Google only${d.ai.clicks != null ? ', ' + f(d.ai.clicks) + ' clicks' : ''}): ${f(d.ai.impressions)} since ${d.ai.startedOn}, ${(d.ai.share * 100).toFixed(1)}% of web impressions.`);
   const pr = d.priorities;
   if (pr && pr.all && pr.all.length){ const act = pr.all.filter(x => !x.waiting && x.status !== 'done' && x.status !== 'dismissed').slice(0, 5); L.push(`SEARCH PRIORITIES: ${pr.active} active of limit ${pr.limit}, ${pr.waiting} waiting, ${pr.done} done.\n` + act.map(x => `- ${x.priority} ${x.title} [${x.status}${x.dueDate ? ', due ' + x.dueDate : ''}${x.window ? ', ' + x.window.label : ''}] ${x.impactLabel || ''}`).join('\n')); }
   try { const bc = gscBrandCheckData(accountId, account, false); const att = bc.checks.filter(x => x.status === 'attention'); if (att.length) L.push('BRAND CHECKS NEEDING ATTENTION:\n' + att.map(x => `- ${x.title}: ${x.summary}`.slice(0, 220)).join('\n')); } catch (e){}
@@ -31497,8 +31498,11 @@ async function gscPull(accountId){
       ['countries', { startDate: rowsFrom, endDate: end, dimensions: ['country'], type: 'web', dataState: 'final' }, 250, false],
       ['devices', { startDate: rowsFrom, endDate: end, dimensions: ['device'], type: 'web', dataState: 'final' }, 10, false]
     ];
+    // The AI report has its own start date: it began later than web search data, so it must not be cut to the web pull's short window.
+    const aiFirst = (db.prepare("SELECT MIN(day) AS d FROM gsc_daily WHERE accountId = ? AND series = 'ai'").get(accountId) || {}).d;
+    const aiFrom = !aiFirst || aiFirst > '2026-06-01' ? '2026-05-18' : dailyFrom;
     const aiJobs = [
-      ['ai_daily', { startDate: dailyFrom, endDate: end, dimensions: ['date'], type: 'web', scope: 'generativeAi', dataState: 'final' }, 25000, true],
+      ['ai_daily', { startDate: aiFrom, endDate: end, dimensions: ['date'], type: 'web', scope: 'generativeAi', dataState: 'final' }, 25000, true],
       ['ai_pages', { startDate: rowsFrom, endDate: end, dimensions: ['page'], type: 'web', scope: 'generativeAi', dataState: 'final' }, 1000, false],
       ['ai_countries', { startDate: rowsFrom, endDate: end, dimensions: ['country'], type: 'web', scope: 'generativeAi', dataState: 'final' }, 250, false],
       ['ai_devices', { startDate: rowsFrom, endDate: end, dimensions: ['device'], type: 'web', scope: 'generativeAi', dataState: 'final' }, 10, false]
@@ -36290,7 +36294,7 @@ function gscPayload(req, accountId, account, lite){
   try { if (aicSiteHost(account) && seNamesDue(accountId)) seNamesStart(accountId, account); } catch (e){ console.warn('[se-names] page start:', e && e.message); } // opening the page builds the list when none exists yet
   if (!lite) try { out.optimize = seOptimize(accountId); } catch (e){ console.warn('[se-optimize]', e && e.message); }
   if (!lite) try { out.themes = seThemes(accountId); out.campaign = seCampaign(accountId); } catch (e){ console.warn('[se-names] themes:', e && e.message); }
-  try { if (brandReady){ const c = out.campaign || seCampaign(accountId); out.terms = c.report; } } catch (e){ console.warn('[se-terms]', e && e.message); }
+  try { if (brandReady){ const c = out.campaign || seCampaign(accountId); out.terms = c.report; seAdSetValues(accountId, out.terms); } } catch (e){ console.warn('[se-terms]', e && e.message); }
   out.termPeriod = seQueryPeriod(accountId);
   gscSyncPriorities(accountId);
   try { gscSeedBestPractices(accountId); } catch (e){ console.warn('[search] best practices not seeded:', e.message); }
@@ -36554,6 +36558,25 @@ function seLostRevenue(accountId, latestDay){
   if (vpc == null) res.notes.push('Revenue per click needs: ' + res.vpc.missing.join(', ') + '. Clicks are shown without a dollar value until those are on file.');
   return res;
 }
+// What the top 20 content and technical projects stand to bring. The three year opportunity is shared across every content and
+// technical project by priority score (a planning estimate, not a measured forecast per project), then read by board status.
+const SE_OUTLOOK_STATUS = [['Done', 'Completed'], ['In progress', 'In active development'], ['Blocked', 'Blocked'], ['Backlog', 'Not started']];
+function seProjectOutlook(accountId, lr){
+  const base = lr && (lr.forward || []).find(f => f.key === 'base');
+  if (!base || !(base.opportunity36 > 0) || !(base.withWork36 > 0)) return null;
+  const all = marketingProjectsFor(accountId).filter(x => x.area === 'search' && x.status !== 'Archived' && (x.workType === 'content' || x.workType === 'technical'))
+    .sort((a, b) => b.score - a.score || (b.value || 0) - (a.value || 0) || String(a.name).localeCompare(String(b.name)));
+  if (!all.length) return null;
+  const weight = all.reduce((t, x) => t + (x.score || 1), 0), label = Object.fromEntries(SE_OUTLOOK_STATUS);
+  const rows = all.slice(0, 20).map(x => { const value = Math.round(base.opportunity36 * (x.score || 1) / weight); return { id: x.id, name: x.name, type: x.workType === 'content' ? 'Content' : 'Technical', status: label[x.status] || x.status, key: x.status, value, pct: Math.round(value / base.withWork36 * 1000) / 10, yearly: x.value || null }; });
+  const total = rows.reduce((t, x) => t + x.value, 0);
+  const groups = SE_OUTLOOK_STATUS.map(([key, name]) => { const l = rows.filter(x => x.key === key), v = l.reduce((t, x) => t + x.value, 0); return { name, count: l.length, value: v, pct: Math.round(v / base.withWork36 * 1000) / 10 }; }).filter(g => g.count);
+  return { rows, total, pct: Math.round(total / base.withWork36 * 1000) / 10, groups, projects: all.length, opportunity36: base.opportunity36, revenue36: base.withWork36 };
+}
+function seProjectOutlookText(o){
+  if (!o) return null; const money = v => '$' + Math.round(v).toLocaleString('en-US');
+  return `SEARCH PROJECT OUTLOOK (planning estimate, 3 years; the ${money(o.opportunity36)} opportunity is shared across ${o.projects} content and technical projects by priority score, not measured per project): the top ${o.rows.length} carry ${money(o.total)}, ${o.pct}% of the ${money(o.revenue36)} search revenue estimate. By board status: ${o.groups.map(g => `${g.name} ${g.count} project${g.count === 1 ? '' : 's'}, ${money(g.value)} (${g.pct}%)`).join('; ')}. When asked about progress or future value, quote value by status, and say that only completed and active work is under way.`;
+}
 function seWeek(accountId, account, latestDay, ai, opp){
   const bullets = []; const add = (tone, text) => { if (text) bullets.push({ tone, text }); };
   const fmt = n => Math.round(n).toLocaleString('en-US'); const pct = (a, b) => b ? Math.round(((a - b) / b) * 1000) / 10 : null;
@@ -36602,7 +36625,7 @@ function seWeek(accountId, account, latestDay, ai, opp){
 function seSearchConnected(accountId){ try { return !!gscStatus(accountId).hasData; } catch (e){ return false; } }
 function seTopItems(accountId, items, all){
   const on = {}; try { db.prepare("SELECT sourcekey, status FROM marketing_projects WHERE accountId = ? AND sourcekey IS NOT NULL").all(accountId).forEach(r => { on[r.sourcekey] = r.status; }); } catch (e){}
-  items.forEach(i => { if (!i.board) i.board = 'se:' + String(i.key || i.title).slice(0, 180); if (on[i.board] && on[i.board] !== 'Backlog') i.boardStatus = on[i.board]; });
+  items.forEach(i => { if (!i.board) i.board = 'se:' + String(i.key || i.title).slice(0, 180); if (on[i.board]){ i.projectStatus = on[i.board]; if (on[i.board] !== 'Backlog') i.boardStatus = on[i.board]; } });
   const list = items.filter(i => i.boardStatus !== 'Done' && i.boardStatus !== 'Archived').sort((a, b) => b.score - a.score);
   return all ? list : list.slice(0, 5);
 }
@@ -36686,6 +36709,7 @@ function seDashboard(req, accountId, account){
   out.technical = seTechnical(accountId, page && page.health);
   out.content = seContent(accountId, opp);
   out.lostRevenue = seLostRevenue(accountId, status.latestDay);
+  try { out.lostRevenue.projects = seProjectOutlook(accountId, out.lostRevenue); } catch (e){ console.warn('[se-outlook]', e && e.message); }
   try { out.investment = seSearchCase(accountId); } catch (e){ console.warn('[search-case]', e.message); }
   try {
     const wk = db.prepare('SELECT weekStart, externalJson FROM brain_dump_weeks WHERE accountId = ? ORDER BY weekStart DESC LIMIT 1').get(accountId);
@@ -38575,6 +38599,30 @@ function seSearchHistory(accountId){
   return { rows: w.rows.concat(up.filter(r => !have.has(Number(r.year) * 100 + Number(r.week)))), source: w.source };
 }
 // What a ranking keyword is worth: its ad set's paid visit-to-lead rate (key events are leads), then lead to booking and revenue per booking.
+// What each ad set is worth: its clicks x how often that kind of search becomes a sales lead x bookings x revenue.
+// The dollar figure is kept in the database only. The screen gets an index (most valuable ad set = 100), because the estimate is too rough to quote.
+let adValueReady = false;
+function seAdSetValues(accountId, report){
+  if (!report || !report.rows || !report.rows.length) return;
+  try {
+    const v = seValuePerClick(accountId), econ = seKeywordEconomics(accountId, v);
+    const skip = r => r.name === 'Marked not relevant' || r.name === 'Not in a defined ad set' || r.kind === 'Competitor';
+    const rated = report.rows.map(r => { if (skip(r)) return null; const paid = econ.rateFor(r.name); const rate = paid ? paid.rate : v.convRate; return rate ? { r, rate, score: (r.clicks || 0) * rate } : null; }).filter(Boolean);
+    const top = rated.reduce((m, x) => Math.max(m, x.score), 0);
+    if (!top){ report.valueNote = 'No value index yet: it needs sales leads recorded in your Google Analytics data.'; return; }
+    rated.forEach(x => { x.r.valueIndex = Math.round(x.score / top * 100); if (!x.r.valueIndex && x.score > 0) x.r.valueIndex = '<1'; });
+    report.valueNote = 'Value index: your most valuable ad set is 100. It combines clicks with how often that kind of search turns into a sales lead. Use it to compare ad sets, not as a revenue figure.';
+    if (!adValueReady){ createTableIfNeeded('CREATE TABLE IF NOT EXISTS search_adset_values (accountid TEXT NOT NULL, adset TEXT NOT NULL, dollars REAL, clicks INTEGER, leadrate REAL, period TEXT, calculatedat TEXT, PRIMARY KEY (accountid, adset))'); adValueReady = true; }
+    const per = v.leadToBooking && v.revenuePerBooking ? v.leadToBooking * v.revenuePerBooking : null, period = JSON.stringify(report.period || null);
+    rated.forEach(x => {
+      const dollars = per == null ? null : Math.round(x.score * per);
+      const old = db.prepare('SELECT dollars, clicks, period FROM search_adset_values WHERE accountid = ? AND adset = ?').get(accountId, x.r.name);
+      if (old && Number(old.dollars) === Number(dollars) && Number(old.clicks) === Number(x.r.clicks) && old.period === period) return;
+      db.prepare('INSERT INTO search_adset_values (accountid, adset, dollars, clicks, leadrate, period, calculatedat) VALUES (?,?,?,?,?,?,?) ON CONFLICT (accountid, adset) DO UPDATE SET dollars = excluded.dollars, clicks = excluded.clicks, leadrate = excluded.leadrate, period = excluded.period, calculatedat = excluded.calculatedat')
+        .run(accountId, x.r.name, dollars, x.r.clicks || 0, x.rate, period, new Date().toISOString());
+    });
+  } catch (e){ console.warn('[se-adset-value]', e && e.message); }
+}
 function seKeywordEconomics(accountId, vpcParts){
   const out = { rateFor: () => null, costPerBooking: null, ready: false };
   try {
@@ -43423,7 +43471,8 @@ function seDashSpec(req, accountId){
 function seDashBuild(accountId, account, spec){
   const v = seDashboard({ url: '/', headers: {}, vlSpec: spec }, accountId, account);
   v.savedAt = new Date().toISOString(); v.updating = false;
-  if (!v.pageFailed && !seBusy(accountId)) rcSet(accountId, SE_DASH_KEY + JSON.stringify(spec), BUILD_STAMP, JSON.stringify(v));
+  // Built during a check: saved too, marked for the background pass to redo once the check ends.
+  if (!v.pageFailed) rcSet(accountId, SE_DASH_KEY + JSON.stringify(spec), seBusy(accountId) ? 'busy' : BUILD_STAMP, JSON.stringify(v));
   return v;
 }
 // SEO, AEO and GEO card scores, worked out here with the saved dashboard so a visit never recalculates them.
@@ -43494,10 +43543,21 @@ function seCardScores(accountId, d, aiTotals){
   }
   return out;
 }
+// Progress of running checks, laid over a saved page so it does not have to be rebuilt to show them.
+function seDashRunning(accountId, v){
+  const set = (o, job) => { if (o) o.running = seJobState(accountId, job); };
+  if (v.aiAnswers){ const a = aicRunning[accountId]; v.aiAnswers.running = a ? { done: a.done, total: a.total } : null; }
+  const i = v.insights || {};
+  ['accuracy', 'mentions', 'competitors', 'briefs', 'partners', 'speed'].forEach(k => set(i[k], k));
+  if (i.reddit) set(i.reddit.serp, 'serp');
+  Object.keys(i.engines || {}).forEach(k => set(i.engines[k], 'serp-' + k));
+  Object.keys(i.reviews || {}).forEach(k => set(i.reviews[k], 'reviews-' + k));
+  Object.keys(i.dfs || {}).forEach(k => set(i.dfs[k], 'dfs-' + k));
+}
 function seDashServe(req, accountId, account){
   return vlReadOnce(() => {
     const spec = seDashSpec(req, accountId);
-    const wantFresh = new URL(req.url, 'http://x').searchParams.get('fresh') === '1' || seBusy(accountId);
+    const wantFresh = new URL(req.url, 'http://x').searchParams.get('fresh') === '1' && !seBusy(accountId);
     if (!wantFresh){
       try {
         const row = db.prepare('SELECT url, valuejson, builtat FROM report_cache WHERE accountid = ? AND cachekey = ?').get(accountId, SE_DASH_KEY + JSON.stringify(spec));
@@ -43506,6 +43566,10 @@ function seDashServe(req, accountId, account){
           // Project statuses change without the report changing, so they are always read now.
           if (v.fixPlans){ v.fixProjects = {}; Object.keys(v.fixPlans).forEach(k => { v.fixProjects[k] = sePlanProject(accountId, 'fix:' + k); }); }
           if (v.aiPlan !== undefined) v.aiPlanProject = sePlanProject(accountId, 'answersplan');
+          try { const on = {}; db.prepare('SELECT sourcekey, status FROM marketing_projects WHERE accountId = ? AND sourcekey IS NOT NULL').all(accountId).forEach(r => { on[r.sourcekey] = r.status; });
+            Object.keys(v).forEach(k => { if (Array.isArray(v[k])) v[k].forEach(i => { if (i && i.board) i.projectStatus = on[i.board] || null; }); }); } catch (e){}
+          seDashRunning(accountId, v);
+          try { if (v.lostRevenue) v.lostRevenue.projects = seProjectOutlook(accountId, v.lostRevenue); } catch (e){}
           v.savedAt = aliasVal(row, 'builtat');
           // A visit never rebuilds. The background pass rebuilds after a change, a new release or the 3 AM ET run.
           v.updating = false;
