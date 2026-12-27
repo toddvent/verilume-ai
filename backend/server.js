@@ -21333,6 +21333,8 @@ const FD_REGISTRY = [
   { key: 'se-mentions', mount: 'se-mentions', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], tab: 'brand', tabLabel: 'Search Everywhere', title: 'Third-party mentions and listings', subjects: ['channel'], needs: ['number','trend','compare'], words: ['third party mentions','listings','reviews listed','directory listings','tripadvisor listing','press mentions','geo listings'] },
   { key: 'se-competitors', mount: 'se-competitors', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], tab: 'brand', tabLabel: 'Search Everywhere', title: 'Competitor AI readability', subjects: ['channel'], needs: ['number','trend','compare'], words: ['competitor readiness','competitor structured data','competitor robots','competitor ai crawl','ai readability'] },
   { key: 'se-reddit', mount: 'se-reddit', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], tab: 'brand', tabLabel: 'Search Everywhere', title: 'Reddit in AI answers', subjects: ['channel'], needs: ['number','trend','compare'], words: ['reddit','subreddit','reddit threads','reddit citations','reddit monitoring','community citations','reddit in ai answers'] },
+  { key: 'se-bing', mount: 'se-bing', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], tab: 'brand', tabLabel: 'Search Everywhere', title: 'Bing: rankings and visits', subjects: ['channel'], needs: ['number','trend','compare'], words: ['bing','bing rankings','bing traffic','bing search','microsoft search'] },
+  { key: 'se-yahoo', mount: 'se-yahoo', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], tab: 'brand', tabLabel: 'Search Everywhere', title: 'Yahoo: rankings and visits', subjects: ['channel'], needs: ['number','trend','compare'], words: ['yahoo','yahoo rankings','yahoo traffic','yahoo search'] },
   { key: 'se-links', mount: 'se-links', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], tab: 'brand', tabLabel: 'Search Everywhere', title: 'Internal linking opportunities', subjects: ['channel'], needs: ['number','compare'], words: ['internal links','internal linking','link suggestions','orphan pages','anchor text','page relevance','striking distance'] },
   { key: 'se-targets', mount: 'se-targets', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], tab: 'brand', tabLabel: 'Search Everywhere', title: 'Link and mention targets', subjects: ['channel'], needs: ['number','compare'], words: ['backlinks','link building','where to get links','link targets','mention targets','citation sources','digital pr'] },
   { key: 'se-referrals', mount: 'se-referrals', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], tab: 'brand', tabLabel: 'Search Everywhere', title: 'Visits from AI assistants and websites', subjects: ['channel'], needs: ['number','compare'], words: ['referral traffic','ai referrals','chatgpt traffic','perplexity traffic','partner traffic'] },
@@ -21539,7 +21541,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-sepack-71';
+const BUILD_STAMP = '2026-12-31-sepack-72';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -36750,6 +36752,7 @@ function seAutoRun(accountId, actor, force){
   try { if (process.env.ANTHROPIC_API_KEY && aicSiteHost(account) && (actor === 'activation' || seNamesDue(accountId))){ const r = seNamesStart(accountId, account); if (r.started) out.names = true; } } catch (e){ console.warn('[se-names]', e && e.message); }
   try { if (seSiteStart(accountId, account, force ? 3600000 : 6 * 86400000, actor || 'weekly').started) out.site = true; } catch (e){ console.warn('[se-site]', e && e.message); }
   try { if (serpConfigured() && account.paidTier && account.paidTier !== 'spark' && !seJobState(accountId, 'serp') && (serpTodo(accountId).length || serpVolumeTodo(accountId).length)){ if (seJobStart(accountId, 'serp', 0, st => seSerpRun(accountId, st)).started) out.ranks = true; } } catch (e){ console.warn('[se-rank]', e && e.message); }
+  Object.keys(SERP_ENGINES).forEach(e => { try { if (serpConfigured() && account.paidTier && account.paidTier !== 'spark' && !seJobState(accountId, 'serp-' + e) && serpEngineTodo(accountId, e).length){ if (seJobStart(accountId, 'serp-' + e, 0, st => seEngineRun(accountId, e, st)).started) out.ranks = true; } } catch (err){ console.warn('[se-engine]', err && err.message); } });
   out.started = out.scan || out.checks > 0 || !!out.names || !!out.site || !!out.ranks;
   out.note = out.checks ? '' : notes.join(' ') || (out.started ? '' : 'Both checks are already current.'); // say why no answer check was queued, even when something else started
   return out;
@@ -37279,12 +37282,19 @@ function serpTodo(accountId){
 // Where the account and its competitors sit in Google's top 10 for each checked ad set keyword, against the check before.
 function seRanks(accountId, account){
   serpDropWrapped(accountId);
+  const built = serpRankRows(accountId, account, db.prepare('SELECT keyword, ranAt, itemsJson FROM serp_checks WHERE accountId = ? AND ok = 1 ORDER BY ranAt').all(accountId));
+  const rows = built.rows;
+  return { configured: serpConfigured(), own: built.own, competitors: built.competitors, rows, waiting: serpTodo(accountId).length + (serpVolumeTodo(accountId).length ? 1 : 0), max: SERP_MAX_PER_RUN, running: seJobState(accountId, 'serp'),
+    ranAt: rows.length ? rows.map(r => r.ranAt).sort().slice(-1)[0] : null };
+}
+// One row per checked ad set keyword from saved search results, oldest first. Used for Google, Bing and Yahoo alike.
+function serpRankRows(accountId, account, saved){
   const hostOf = u => (repHost(/^https?:/i.test(String(u)) ? u : 'https://' + u) || '').toLowerCase();
   const own = account && account.websiteUrl ? hostOf(account.websiteUrl) : '';
   const comps = aicCompetitorList(accountId).filter(c => c.host);
   const is = (url, host) => { const h = hostOf(url); return !!host && (h === host || h.endsWith('.' + host)); };
   const posOf = (items, host) => { const hit = items.filter(i => is(i.url, host) && i.pos).sort((a, b) => a.pos - b.pos)[0]; return hit ? hit.pos : null; };
-  const hist = {}; db.prepare('SELECT keyword, ranAt, itemsJson FROM serp_checks WHERE accountId = ? AND ok = 1 ORDER BY ranAt').all(accountId).forEach(r => { const k = gscNorm(aliasVal(r, 'keyword')); (hist[k] = hist[k] || []).push(r); });
+  const hist = {}; saved.forEach(r => { const k = gscNorm(aliasVal(r, 'keyword')); (hist[k] = hist[k] || []).push(r); });
   const items = r => { try { return JSON.parse(aliasVal(r, 'itemsJson') || '[]'); } catch (e){ return []; } };
   const vols = serpVolumes(accountId);
   const rows = serpAdSetKeywords(accountId).filter(x => hist[gscNorm(x.keyword)]).map(x => {
@@ -37299,8 +37309,91 @@ function seRanks(accountId, account){
     const top = first ? { host: hostOf(first.url), url: first.url, title: String(first.title || '').slice(0, 140), you: is(first.url, own) } : null;
     return { keyword: x.keyword, adset: x.adset, volume: (vols[gscNorm(x.keyword)] || {}).volume, top, you, change, rivals: rivals.slice(0, 3), advice, ranAt: aliasVal(last, 'ranAt') };
   });
-  return { configured: serpConfigured(), own: !!own, competitors: comps.length, rows, waiting: serpTodo(accountId).length + (serpVolumeTodo(accountId).length ? 1 : 0), max: SERP_MAX_PER_RUN, running: seJobState(accountId, 'serp'),
-    ranAt: rows.length ? rows.map(r => r.ranAt).sort().slice(-1)[0] : null };
+  return { own: !!own, competitors: comps.length, rows };
+}
+// ---- Bing and Yahoo: the same DataForSEO login as Google, same keywords, checked weekly. Visits come from the client's Google Analytics. ----
+const SERP_ENGINES = { bing: 'Bing', yahoo: 'Yahoo' };
+createTableIfNeeded(`
+  CREATE TABLE IF NOT EXISTS serp_engine_checks (
+    id TEXT PRIMARY KEY,
+    accountid TEXT NOT NULL,
+    engine TEXT NOT NULL,
+    keyword TEXT NOT NULL,
+    ranat TEXT NOT NULL,
+    ok INTEGER NOT NULL DEFAULT 0,
+    errortext TEXT,
+    itemsjson TEXT,
+    cost REAL
+  );
+`);
+// Bing and Yahoo can return a tracking link in place of the page address. Returns the real address, or null when it cannot be read.
+function serpPlainUrl(url){
+  try {
+    const u = new URL(url), h = u.hostname.toLowerCase();
+    if (h === 'r.search.yahoo.com'){ const m = /\/RU=([^/]+)/.exec(u.pathname); return m ? decodeURIComponent(m[1]) : null; }
+    if (/(^|\.)bing\.com$/.test(h) && u.pathname.startsWith('/ck/')){ const v = u.searchParams.get('u') || ''; if (!v.startsWith('a1')) return null; const out = Buffer.from(v.slice(2), 'base64').toString('utf8'); return /^https?:\/\//i.test(out) ? out : null; }
+    return url;
+  } catch (e){ return null; }
+}
+async function serpAskEngine(engine, keyword){
+  const auth = Buffer.from(process.env.DATAFORSEO_LOGIN + ':' + process.env.DATAFORSEO_PASSWORD).toString('base64');
+  const resp = await fetchWithTimeout('https://api.dataforseo.com/v3/serp/' + engine + '/organic/live/advanced', { method: 'POST', headers: { 'Content-Type': 'application/json', 'Authorization': 'Basic ' + auth }, body: JSON.stringify([{ keyword, location_code: Number(process.env.DATAFORSEO_LOCATION_CODE || 2840), language_code: 'en', depth: 10 }]) }, 60000);
+  if (!resp.ok){ let b = ''; try { b = (await resp.text()).slice(0, 160); } catch (e2){} throw new Error('HTTP ' + resp.status + (b ? ': ' + b : '')); }
+  const data = await resp.json(); const task = data && data.tasks && data.tasks[0];
+  if (!task || task.status_code !== 20000) throw new Error('DataForSEO: ' + String(task && task.status_message || data && data.status_message || 'no result').slice(0, 160));
+  const res = task.result && task.result[0]; const raw = ((res && res.items) || []).filter(i => i && i.type === 'organic' && i.url);
+  const items = raw.map(i => ({ pos: i.rank_group || i.rank_absolute || null, url: serpPlainUrl(i.url), title: i.title ? String(i.title).slice(0, 140) : null })).filter(i => i.url);
+  if (raw.length - items.length > 1) throw new Error('The result links could not be read. Try again later.');
+  return { items, cost: typeof task.cost === 'number' ? task.cost : null };
+}
+function serpEngineSaved(accountId, engine){
+  try { return db.prepare('SELECT keyword, ranat, ok, errortext, itemsjson, cost FROM serp_engine_checks WHERE accountid = ? AND engine = ? ORDER BY ranat').all(accountId, engine); } catch (e){ return []; }
+}
+function serpEngineTodo(accountId, engine){
+  const week = new Date(Date.now() - 6 * 86400000).toISOString(), day = new Date(Date.now() - 86400000).toISOString(), skip = {};
+  serpEngineSaved(accountId, engine).forEach(r => { if (r.ranat > (Number(r.ok) === 1 ? week : day)) skip[r.keyword] = 1; });
+  return serpKeywords(accountId).slice(0, SERP_MAX_PER_RUN).filter(k => !skip[k]);
+}
+async function seEngineRun(accountId, engine, st){
+  if (!serpConfigured()) return;
+  const todo = serpEngineTodo(accountId, engine); st.total = todo.length;
+  const ins = db.prepare('INSERT INTO serp_engine_checks (id, accountid, engine, keyword, ranat, ok, errortext, itemsjson, cost) VALUES (?,?,?,?,?,?,?,?,?)');
+  let fails = 0;
+  for (const k of todo){
+    try { const r = await serpAskEngine(engine, k); ins.run(generateId('SRP'), accountId, engine, k, new Date().toISOString(), 1, null, JSON.stringify(r.items), r.cost); fails = 0; }
+    catch (e){ ins.run(generateId('SRP'), accountId, engine, k, new Date().toISOString(), 0, String(e && e.message || e).slice(0, 200), null, null); if (++fails >= 3) break; }
+    st.done++;
+  }
+}
+// Visits from one search engine by month, from Google Analytics source and medium.
+const SE_ENGINE_SOURCE = { bing: /^(bing|([a-z0-9-]+\.)?bing\.com)$/, yahoo: /^(yahoo|([a-z0-9-]+\.)?search\.yahoo(\.[a-z.]+)?)$/ };
+function seEngineVisits(accountId){
+  const last = db.prepare('SELECT MAX(day) AS d FROM account_ga4_daily WHERE accountid = ?').get(accountId);
+  if (!last || !last.d) return { ready: false };
+  const to = String(last.d).slice(0, 10), from = pdAddDays(to, -487).slice(0, 7) + '-01';
+  const months = {}, blank = () => ({ visits: 0, keyEvents: 0, paid: 0 });
+  db.prepare('SELECT substr(day, 1, 7) AS m, sourcemedium AS sm, SUM(sessions) AS s, SUM(keyevents) AS k FROM account_ga4_daily WHERE accountid = ? AND day >= ? AND day <= ? GROUP BY substr(day, 1, 7), sourcemedium').all(accountId, from, to).forEach(r => {
+    const parts = String(r.sm || '').toLowerCase().split(' / '), src = parts[0].trim(), med = (parts[1] || '').trim(), s = Number(r.s) || 0, k = Number(r.k) || 0;
+    const paid = /cpc|ppc|paid/.test(med), organic = med === 'organic';
+    const mo = months[r.m] = months[r.m] || { month: r.m, allOrganic: 0, bing: blank(), yahoo: blank() };
+    if (organic) mo.allOrganic += s;
+    Object.keys(SE_ENGINE_SOURCE).forEach(e => { if (!SE_ENGINE_SOURCE[e].test(src)) return; if (organic){ mo[e].visits += s; mo[e].keyEvents += k; } else if (paid) mo[e].paid += s; });
+  });
+  return { ready: true, from, to, months: Object.values(months).sort((a, b) => a.month.localeCompare(b.month)) };
+}
+function seEngines(accountId, account){
+  const visits = (() => { try { return seEngineVisits(accountId); } catch (e){ console.warn('[se-engine] visits:', e && e.message); return { ready: false }; } })();
+  const google = {}; try { seRanks(accountId, account).rows.forEach(r => { google[gscNorm(r.keyword)] = r.you || null; }); } catch (e){}
+  const out = {};
+  Object.keys(SERP_ENGINES).forEach(e => {
+    const saved = serpEngineSaved(accountId, e), built = serpRankRows(accountId, account, saved.filter(r => Number(r.ok) === 1).map(r => ({ keyword: r.keyword, ranAt: r.ranat, itemsJson: r.itemsjson })));
+    built.rows.forEach(r => { r.google = google[gscNorm(r.keyword)]; });
+    const bad = saved.length && Number(saved[saved.length - 1].ok) !== 1 ? saved[saved.length - 1].errortext : null;
+    out[e] = { name: SERP_ENGINES[e], configured: serpConfigured(), own: built.own, competitors: built.competitors, rows: built.rows, max: SERP_MAX_PER_RUN, error: bad,
+      waiting: serpConfigured() ? serpEngineTodo(accountId, e).length : 0, running: seJobState(accountId, 'serp-' + e), ranAt: saved.length ? saved[saved.length - 1].ranat : null,
+      visits: visits.ready ? { from: visits.from, to: visits.to, months: visits.months.map(m => Object.assign({ month: m.month, allOrganic: m.allOrganic }, m[e])) } : null };
+  });
+  return out;
 }
 function serpGscKeywords(accountId){
   try { return db.prepare("SELECT dimKey, SUM(impressions) AS imp FROM gsc_rows WHERE accountId = ? AND kind = 'queries' AND isBrand = 0 GROUP BY dimKey ORDER BY imp DESC LIMIT 60").all(accountId).map(r => String(aliasVal(r, 'dimKey') || '').trim()).filter(k => k.length >= 4); } catch (e){ return []; }
@@ -37422,6 +37515,7 @@ function seInsights(accountId, account){
   try { out.accuracy = aiAccuracySummary(accountId); } catch (e){ out.accuracy = null; }
   try { out.mentions = aiMentionsSummary(accountId, account); } catch (e){ out.mentions = null; }
   try { out.competitors = seCompetitorScanSummary(accountId); } catch (e){ out.competitors = null; }
+  try { out.engines = seEngines(accountId, account); } catch (e){ console.warn('[se-engine]', e && e.message); out.engines = null; }
   try { out.reddit = seReddit(accountId, account); } catch (e){ console.warn('[se-reddit]', e && e.message); out.reddit = null; }
   try { out.links = seInternalLinks(accountId, account); } catch (e){ console.warn('[se-links]', e && e.message); out.links = null; }
   try { const h = seLinkHealth(accountId); delete h.heavy; delete h.anchorCount; out.linkHealth = h; } catch (e){ console.warn('[se-link-health]', e && e.message); out.linkHealth = null; }
@@ -59824,6 +59918,7 @@ Submit the rewritten copy with the submit_copy tool.`;
           if (what === 'accuracy'){ r = seJobStart(accountId, 'accuracy', 0, st => aiAccuracyRun(accountId, account, actor, st)); }
           else if (what === 'mentions'){ if (!process.env.PERPLEXITY_API_KEY) return sendJson(res, 400, { error: 'Add a PERPLEXITY_API_KEY to the server settings first.' }); r = seJobStart(accountId, 'mentions', 3, st => aiMentionsRun(accountId, account, st)); }
           else if (what === 'serp'){ if (!serpConfigured()) return sendJson(res, 400, { error: 'Add DATAFORSEO_LOGIN and DATAFORSEO_PASSWORD to the server settings first.' }); r = seJobStart(accountId, 'serp', 0, st => seSerpRun(accountId, st)); }
+          else if (what === 'serp-bing' || what === 'serp-yahoo'){ if (!serpConfigured()) return sendJson(res, 400, { error: 'Add DATAFORSEO_LOGIN and DATAFORSEO_PASSWORD to the server settings first.' }); r = seJobStart(accountId, what, 0, st => seEngineRun(accountId, what.slice(5), st)); }
           else if (what === 'ilinkboard' || what === 'targetboard'){ return sendJson(res, 200, seLinksBoard(accountId, account, actor, what === 'ilinkboard' ? 'ilink' : 'target')); }
           else if (what === 'refresh'){ return sendJson(res, 200, seAutoRun(accountId, actor || 'user', true)); }
           else if (what === 'names'){ r = seNamesStart(accountId, account); if (r.note) return sendJson(res, 400, { error: r.note }); }
