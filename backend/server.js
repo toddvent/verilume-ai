@@ -21567,7 +21567,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-sepack-86';
+const BUILD_STAMP = '2026-12-31-sepack-87';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -36616,7 +36616,7 @@ function seTechnical(accountId, health, all){
     if (a){ const j = JSON.parse(aliasVal(a, 'auditJson') || '{}'); const g = {};
       (j.issues || []).forEach(i => { const k = (i.area || 'Site') + '|' + i.severity + '|' + (i.type || ''); const o = g[k] = g[k] || { area: i.area || 'Site', severity: i.severity, n: 0, first: i }; o.n += i.count || 1; });
       const wide = o => o.first.type && j.pagesChecked > 4 && o.n >= j.pagesChecked * 0.8;
-      Object.values(g).forEach(o => items.push({ title: wide(o) ? `Site wide: ${o.first.finding} (${o.n} pages)` : `${o.area}: ${o.first.finding}${o.first.type ? ' (' + o.n + ' page' + (o.n === 1 ? '' : 's') + ')' : o.n > 1 ? ' (and ' + (o.n - 1) + ' more page' + (o.n === 2 ? '' : 's') + ')' : ''}`, action: (wide(o) ? 'Fix once in the page template, not page by page. ' : '') + (o.first.recommendation || ''), source: 'Site scan, ' + String(aliasVal(a, 'ranAt') || '').slice(0, 10), level: o.severity, score: (lv[o.severity] || 1) + Math.min(0.9, o.n / 50), kind: 'scan', key: 'scan:' + o.area + '|' + o.severity + (o.first.type ? '|' + o.first.type : '') })); }
+      Object.values(g).forEach(o => items.push({ title: wide(o) ? `Site wide: ${o.first.finding} (${o.n} pages)` : `${o.area}: ${o.first.finding}${o.first.type ? ' (' + o.n + ' page' + (o.n === 1 ? '' : 's') + ')' : o.n > 1 ? ' (and ' + (o.n - 1) + ' more page' + (o.n === 2 ? '' : 's') + ')' : ''}`, action: (wide(o) ? 'Fix once in the page template, not page by page. ' : '') + (o.first.recommendation || '') + (o.first.visits > 0 ? ' The affected pages had ' + gscFmt(o.first.visits) + ' search visits in the latest Search Console data.' : ''), source: 'Site scan, ' + String(aliasVal(a, 'ranAt') || '').slice(0, 10), level: o.severity, score: (lv[o.severity] || 1) + (j.visitTotal && o.first.visits != null ? Math.min(0.9, o.first.visits / j.visitTotal) : Math.min(0.09, o.n / 5000)), kind: 'scan', key: 'scan:' + o.area + '|' + o.severity + (o.first.type ? '|' + o.first.type : '') })); }
   } catch (e){}
   ((health && health.issues) || []).filter(i => i.tier === 'fix' || i.tier === 'check').slice(0, all ? 50 : 4).forEach(i => items.push({ title: `${i.pages} page${i.pages === 1 ? '' : 's'} not indexed: ${i.reason}`, action: i.tier === 'fix' ? 'Fix' : 'Check', source: 'Search Console index report', level: i.tier === 'fix' ? 'high' : 'medium', score: (i.tier === 'fix' ? 3 : 2) + Math.min(0.9, (i.pages || 0) / 200), kind: 'index', key: 'index:' + i.reason }));
   const keys = seTechKeys();
@@ -37826,7 +37826,23 @@ const CRAWL_CHECKS = {
   low_character_count: ['Crawl', 'low', 'Pages with very little text.', 'Add useful copy, or combine with a related page.'],
   https_to_http_links: ['Links', 'low', 'Secure pages that link to insecure addresses.', 'Change the links to https.']
 };
-function crawlBuild(origin, pageItems, linkItems, sample){
+// Search visits by page from the latest Search Console pages data.
+function seVisits(accountId){
+  const by = new Map(); let total = 0;
+  try { db.prepare("SELECT dimKey, clicks FROM gsc_rows WHERE accountId = ? AND kind = 'pages'").all(accountId).forEach(r => { const k = gscUrlKey(aliasVal(r, 'dimKey')), c = Number(r.clicks) || 0; by.set(k, (by.get(k) || 0) + c); total += c; }); } catch (e){}
+  let days = null; try { const u = db.prepare("SELECT periodStart, periodEnd FROM gsc_uploads WHERE accountId = ? AND kind = 'pages' ORDER BY uploadedAt DESC LIMIT 1").get(accountId); const d = Math.round((Date.parse(String(aliasVal(u, 'periodEnd')).slice(0, 10)) - Date.parse(String(aliasVal(u, 'periodStart')).slice(0, 10))) / 864e5) + 1; if (d > 0) days = d; } catch (e){}
+  let perVisit = null; try { perVisit = seValuePerClick(accountId).valuePerClick || null; } catch (e){}
+  return { by, total, days, perVisit, ready: by.size > 0 };
+}
+// Adds the visits (and what they are worth) on a problem's pages, and lists the busiest pages first.
+function seRank(problem, urls, v){
+  if (!v || !v.ready || !urls) return Object.assign(problem, { visits: null, worth: null });
+  const c = u => v.by.get(gscUrlKey(u)) || 0;
+  const visits = urls.reduce((t, u) => t + c(u), 0);
+  return Object.assign(problem, { visits, worth: v.perVisit ? Math.round(visits * v.perVisit) : null, examples: urls.slice().sort((a, b) => c(b) - c(a)).slice(0, 20) });
+}
+const seProblemOrder = (a, b) => ({ high: 0, medium: 1, low: 2 }[a.severity] - { high: 0, medium: 1, low: 2 }[b.severity]) || (b.visits || 0) - (a.visits || 0) || b.count - a.count;
+function crawlBuild(origin, pageItems, linkItems, sample, visits){
   const key = u => gscUrlKey(u);
   const html = pageItems.filter(x => x && x.url && (!x.resource_type || x.resource_type === 'html' || x.resource_type === 'broken' || x.resource_type === 'redirect'));
   const links = {}; linkItems.forEach(l => { if (!l || !l.link_from || !l.link_to) return; const me = key(l.link_from); if (me === key(l.link_to)) return; (links[me] = links[me] || []).push({ to: l.link_to, text: String(l.text || '').slice(0, 60) }); });
@@ -37844,19 +37860,19 @@ function crawlBuild(origin, pageItems, linkItems, sample){
   });
   const found = {}; const hit = (type, url) => { (found[type] = found[type] || []).push(url); };
   html.forEach(x => { const c = x.checks || {}; Object.keys(CRAWL_CHECKS).forEach(t => { if (c[t] === true && !(t === 'is_orphan_page' && key(x.url) === key(origin + '/'))) hit(t, x.url); }); });
-  const problems = Object.keys(found).map(t => ({ type: t, area: CRAWL_CHECKS[t][0], severity: CRAWL_CHECKS[t][1], finding: CRAWL_CHECKS[t][2], recommendation: CRAWL_CHECKS[t][3], count: found[t].length, examples: found[t].slice(0, 20) }));
-  const extra = (type, area, severity, finding, recommendation, urls) => { if (urls.length) problems.push({ type, area, severity, finding, recommendation, count: urls.length, examples: urls.slice(0, 20) }); };
+  const problems = Object.keys(found).map(t => ({ type: t, area: CRAWL_CHECKS[t][0], severity: CRAWL_CHECKS[t][1], finding: CRAWL_CHECKS[t][2], recommendation: CRAWL_CHECKS[t][3], count: found[t].length, examples: found[t].slice(0, 20) })).map(x => seRank(x, found[x.type], visits));
+  const extra = (type, area, severity, finding, recommendation, urls) => { if (urls.length) problems.push(seRank({ type, area, severity, finding, recommendation, count: urls.length, examples: urls.slice(0, 20) }, urls, visits)); };
   const dup = field => { const m = {}; pages.filter(x => x.status >= 200 && x.status < 300).forEach(x => { const v = String(x[field] || '').trim().toLowerCase(); if (v) (m[v] = m[v] || []).push(x.url); }); return [].concat(...Object.values(m).filter(a => a.length > 1)); };
   extra('same_title', 'Titles', 'medium', 'Pages that share a title with another page.', 'Give each page its own title.', dup('title'));
   extra('same_description', 'Meta description', 'medium', 'Pages that share a meta description with another page.', 'Give each page its own description.', dup('metaDescription'));
   extra('deep_page', 'Links', 'low', 'Pages more than 3 clicks from the home page.', 'Link to the important ones from pages nearer the home page.', pages.filter(x => x.depth > 3 && x.status < 300).map(x => x.url));
   // The sample check still supplies what the crawl does not: AI crawler access, structured data, noindex and canonical tags.
   const keep = (sample.issues || []).filter(i => !['Titles', 'Meta description', 'Headings', 'Redirects', 'Images'].includes(i.area));
-  const issues = problems.map(x => ({ pageUrl: x.examples[0], area: x.area, severity: x.severity, type: x.type, count: x.count, finding: x.finding, recommendation: x.recommendation })).concat(keep);
-  const rank = { high: 0, medium: 1, low: 2 }; issues.sort((a, b) => rank[a.severity] - rank[b.severity]); problems.sort((a, b) => rank[a.severity] - rank[b.severity] || b.count - a.count);
+  const issues = problems.map(x => ({ pageUrl: x.examples[0], area: x.area, severity: x.severity, type: x.type, count: x.count, visits: x.visits, finding: x.finding, recommendation: x.recommendation })).concat(keep);
+  const rank = { high: 0, medium: 1, low: 2 }; issues.sort((a, b) => rank[a.severity] - rank[b.severity]); problems.sort(seProblemOrder);
   const counts = { high: 0, medium: 0, low: 0 }; issues.forEach(i => counts[i.severity]++);
   const all = pages.concat(Object.values(samplePages));
-  return { audit: { origin, full: true, ranAt: new Date().toISOString(), pagesChecked: all.length, pagesSkipped: 0, linksChecked: linkItems.length, counts, files: sample.files || null, sitewide: Object.values(wideUrls), pages: all, issues }, problems };
+  return { audit: { origin, full: true, visitTotal: visits && visits.ready ? visits.total : null, ranAt: new Date().toISOString(), pagesChecked: all.length, pagesSkipped: 0, linksChecked: linkItems.length, counts, files: sample.files || null, sitewide: Object.values(wideUrls), pages: all, issues }, problems };
 }
 async function seCrawlCollect(row){
   const id = row.id, accountId = row.accountid;
@@ -37880,11 +37896,11 @@ async function seCrawlCollect(row){
     catch (e){ console.warn('[crawl] filtered links:', e && e.message); linkItems = (await crawlAll('links', { id: row.taskid }, SE_CRAWL_MAX_PAGES * 100)).filter(l => l && l.direction === 'internal' && l.type === 'anchor'); }
     let sample = {}; try { const s = await srchRunWebsiteAudit(account, {}); sample = s.audit || {}; } catch (e){ console.warn('[crawl] sample check:', e && e.message); }
     const origin = sample.origin || new URL(/^https?:/i.test(account.websiteUrl) ? account.websiteUrl : 'https://' + account.websiteUrl).origin;
-    const built = crawlBuild(origin, pageItems, linkItems, sample);
+    const visits = seVisits(accountId); const built = crawlBuild(origin, pageItems, linkItems, sample, visits);
     db.prepare('INSERT INTO website_audits (id, accountId, ranAt, pageCount, auditJson, createdBy) VALUES (?,?,?,?,?,?)').run(generateId('WAU'), accountId, built.audit.ranAt, built.audit.pagesChecked, JSON.stringify(built.audit), 'full-crawl');
     db.prepare("SELECT id FROM website_audits WHERE accountId = ? AND createdBy = 'full-crawl' ORDER BY ranAt DESC").all(accountId).slice(2).forEach(x => db.prepare('DELETE FROM website_audits WHERE id = ?').run(aliasVal(x, 'id')));
     db.prepare("UPDATE site_crawls SET status = 'ok', finishedat = ?, crawled = ?, errortext = NULL, summaryjson = ? WHERE id = ?")
-      .run(new Date().toISOString(), pageItems.length, JSON.stringify({ problems: built.problems, sitemap: sitemapCount(built.audit), pages: built.audit.pagesChecked, limit: pageItems.length >= SE_CRAWL_MAX_PAGES, other: built.audit.issues.filter(i => !i.type).slice(0, 100).map(i => ({ area: i.area, severity: i.severity, finding: i.finding, recommendation: i.recommendation, pageUrl: i.pageUrl })) }), id);
+      .run(new Date().toISOString(), pageItems.length, JSON.stringify({ problems: built.problems, visitDays: visits.days, sitemap: sitemapCount(built.audit), pages: built.audit.pagesChecked, limit: pageItems.length >= SE_CRAWL_MAX_PAGES, other: built.audit.issues.filter(i => !i.type).slice(0, 100).map(i => ({ area: i.area, severity: i.severity, finding: i.finding, recommendation: i.recommendation, pageUrl: i.pageUrl })) }), id);
     try { sotInvalidate(accountId); } catch (e){}
   } catch (e){ console.warn('[crawl] collect:', e && e.message); if (old) fail(e && e.message);
     else { db.prepare('UPDATE site_crawls SET errortext = ? WHERE id = ?').run(String(e && e.message || e).slice(0, 200), id); back(); } }
@@ -37966,7 +37982,7 @@ async function seDeepSweep(){
 async function seDeepRun(crawl){
   const accountId = crawl.accountid, now = () => new Date().toISOString();
   let row = db.prepare('SELECT * FROM site_page_checks WHERE crawlid = ?').get(crawl.id);
-  if (row && row.status === 'ok' && !/"v":3/.test(String(row.resultjson || ''))){ db.prepare('DELETE FROM site_page_checks WHERE crawlid = ?').run(crawl.id); row = undefined; } // checked before the sitemap was included
+  if (row && row.status === 'ok' && !/"v":4/.test(String(row.resultjson || ''))){ db.prepare('DELETE FROM site_page_checks WHERE crawlid = ?').run(crawl.id); row = undefined; } // checked before the sitemap was included
   if (row && (row.status !== 'running' || row.claimedat > new Date(Date.now() - 20 * 60000).toISOString())) return;
   const a = siteAudit(accountId); if (!a || a.createdBy !== 'full-crawl') return;
   const audit = JSON.parse(a.auditJson);
@@ -37977,7 +37993,7 @@ async function seDeepRun(crawl){
     let list = null; try { list = await fetchSitemapUrls(audit.origin); } catch (e){ console.warn('[page-checks] sitemap:', e && e.message); }
     const host = new URL(audit.origin).hostname, have = new Set((audit.pages || []).map(x => gscUrlKey(x.url))), listed = new Map();
     (list || []).forEach(u => { try { const x = new URL(u); x.hash = ''; x.search = ''; if (srchHostOk(x.toString(), host) && !/\.(xml|pdf|jpe?g|png)$/i.test(x.pathname)) listed.set(gscUrlKey(x.toString()), x.toString()); } catch (e){} });
-    fresh = { v: 3, found: {}, read: 0, failed: 0, sitemap: list ? listed.size : null, missed: [...listed].filter(([k]) => !have.has(k)).map(([, u]) => u).slice(0, SE_CRAWL_MAX_PAGES), reached: 0, dead: [] };
+    fresh = { v: 4, found: {}, read: 0, failed: 0, sitemap: list ? listed.size : null, missed: [...listed].filter(([k]) => !have.has(k)).map(([, u]) => u).slice(0, SE_CRAWL_MAX_PAGES), reached: 0, dead: [] };
   }
   if (!row){
     try { db.prepare('INSERT INTO site_page_checks (crawlid, accountid, status, claimedat, done, total, resultjson) VALUES (?,?,?,?,?,?,?)').run(crawl.id, accountId, 'running', now(), 0, urls.length + fresh.missed.length, JSON.stringify(fresh)); } catch (e){ return; } // another process took it
@@ -37994,8 +38010,8 @@ async function seDeepRun(crawl){
         if (f.error || f.offSite || f.loop || !(f.status >= 200 && f.status < 300)){ state.failed++; if (unreached.has(u) && f.status >= 400) (state.dead = state.dead || []).push(u); }
         else { state.read++; if (unreached.has(u)) (state.live = state.live || []).push(u); const seen = new Set();
           srchAnalyzePage(u, f, originHost).issues.forEach(x => { const c = deepMatch(x.finding); if (!c || seen.has(c[1])) return; seen.add(c[1]);
-            const o = state.found[c[1]] = state.found[c[1]] || { type: c[1], area: x.area, severity: x.severity, finding: c[2], recommendation: x.recommendation, count: 0, examples: [] };
-            o.count++; if (o.examples.length < 20) o.examples.push(u); }); }
+            const o = state.found[c[1]] = state.found[c[1]] || { type: c[1], area: x.area, severity: x.severity, finding: c[2], recommendation: x.recommendation, count: 0, urls: [] };
+            o.count++; o.urls.push(u); }); }
       } catch (e){ state.failed++; }
       if (DEEP_PAUSE_MS) await new Promise(r => setTimeout(r, DEEP_PAUSE_MS));
     } };
@@ -38013,17 +38029,19 @@ function seDeepSave(crawlId, accountId, state){
   const a = siteAudit(accountId), c = db.prepare('SELECT summaryjson FROM site_crawls WHERE id = ?').get(crawlId);
   if (!a || a.createdBy !== 'full-crawl' || !c) return;
   const audit = JSON.parse(a.auditJson), sum = JSON.parse(c.summaryjson);
-  const extra = (type, severity, urlsFound, recommendation) => { delete state.found[type]; if (urlsFound && urlsFound.length) state.found[type] = { type, area: 'Links', severity, finding: DEEP_CHECKS.find(d => d[1] === type)[2], recommendation, count: urlsFound.length, examples: urlsFound.slice(0, 20) }; };
+  const extra = (type, severity, urlsFound, recommendation) => { delete state.found[type]; if (urlsFound && urlsFound.length) state.found[type] = { type, area: 'Links', severity, finding: DEEP_CHECKS.find(d => d[1] === type)[2], recommendation, count: urlsFound.length, urls: urlsFound }; };
   extra('not_reached', 'medium', state.live, 'Link to each from a related page, or remove it from the sitemap.');
   extra('sitemap_dead', 'medium', state.dead, 'Remove them from the sitemap, or restore the pages.');
   audit.deep = true;
-  const found = Object.values(state.found), sampled = x => x.pageUrl && !x.type && deepMatch(x.finding);
+  const visits = seVisits(accountId);
+  const found = Object.values(state.found).map(x => { const o = seRank(Object.assign({}, x, { examples: (x.urls || []).slice(0, 20) }), x.urls, visits); delete o.urls; return o; }), sampled = x => x.pageUrl && !x.type && deepMatch(x.finding);
   const rank = { high: 0, medium: 1, low: 2 };
   audit.issues = (audit.issues || []).filter(x => !sampled(x) && !DEEP_CHECKS.some(d => d[1] === x.type))
-    .concat(found.map(x => ({ pageUrl: x.examples[0], area: x.area, severity: x.severity, type: x.type, count: x.count, finding: x.finding, recommendation: x.recommendation })));
+    .concat(found.map(x => ({ pageUrl: x.examples[0], area: x.area, severity: x.severity, type: x.type, count: x.count, visits: x.visits, finding: x.finding, recommendation: x.recommendation })));
   audit.issues.sort((x, y) => rank[x.severity] - rank[y.severity]);
   audit.counts = { high: 0, medium: 0, low: 0 }; audit.issues.forEach(i => audit.counts[i.severity]++);
-  sum.problems = (sum.problems || []).filter(x => !DEEP_CHECKS.some(d => d[1] === x.type)).concat(found).sort((x, y) => rank[x.severity] - rank[y.severity] || y.count - x.count);
+  sum.problems = (sum.problems || []).filter(x => !DEEP_CHECKS.some(d => d[1] === x.type)).concat(found).sort(seProblemOrder);
+  audit.visitTotal = visits.ready ? visits.total : null; sum.visitDays = visits.days;
   sum.other = (sum.other || []).filter(x => !sampled(x));
   sum.deep = { read: state.read, failed: state.failed };
   sum.sitemap = state.sitemap != null ? state.sitemap : null; sum.missed = (state.live || []).length; sum.compared = true;
@@ -38038,7 +38056,7 @@ function seCrawlState(accountId, account){
   let sum = null; try { sum = ok ? JSON.parse(ok.summaryjson) : null; } catch (e){}
   return { configured: serpConfigured(), site: aicSiteHost(account) || null, max: SE_CRAWL_MAX_PAGES, running: !!last && (last.status === 'crawling' || last.status === 'collecting'),
     read: !!(last && last.status !== 'ok' && last.status !== 'error' && last.finishedat), saveError: last && (last.status === 'crawling' || last.status === 'collecting') ? last.errortext || null : null, crawled: last && last.crawled != null ? Number(last.crawled) : null, canStart: serpConfigured() && crawlDue(accountId, true),
-    sitemap: sum && sum.sitemap || null, missed: sum && sum.missed || 0, compared: !!(sum && sum.compared), deep: deepState(ok), allPages: !!(sum && sum.deep), unread: sum && sum.deep ? sum.deep.failed : 0, finishedAt: ok ? ok.finishedat : null, pages: sum ? sum.pages : null, atLimit: !!(sum && sum.limit), problems: sum ? sum.problems : [], other: sum ? sum.other : [], error: last && last.status === 'error' ? last.errortext : null };
+    sitemap: sum && sum.sitemap || null, missed: sum && sum.missed || 0, compared: !!(sum && sum.compared), visitDays: sum && sum.visitDays || null, deep: deepState(ok), allPages: !!(sum && sum.deep), unread: sum && sum.deep ? sum.deep.failed : 0, finishedAt: ok ? ok.finishedat : null, pages: sum ? sum.pages : null, atLimit: !!(sum && sum.limit), problems: sum ? sum.problems : [], other: sum ? sum.other : [], error: last && last.status === 'error' ? last.errortext : null };
 }
 function serpGscKeywords(accountId){
   try { return db.prepare("SELECT dimKey, SUM(impressions) AS imp FROM gsc_rows WHERE accountId = ? AND kind = 'queries' AND isBrand = 0 GROUP BY dimKey ORDER BY imp DESC LIMIT 150").all(accountId).map(r => String(aliasVal(r, 'dimKey') || '').trim()).filter(k => k.length >= 4); } catch (e){ return []; }
@@ -68338,6 +68356,7 @@ if (require.main === module) {
   try { startProjectSync(); } catch (e){ console.error('[project-sync] could not start:', e && e.message); }
   if (VL_ROLE !== 'worker') try { startBenchSchedule(); } catch (e){ console.error('[benchmarks] could not start:', e && e.message); }
   if (VL_ROLE !== 'worker') try { startWeeklyJobs(); } catch (e){ console.error('[weekly-jobs] could not start:', e && e.message); }
+  if (VL_ROLE !== 'worker') try { startJobWatch(); } catch (e){ console.error('[job-watch] could not start:', e && e.message); }
   if (VL_ROLE !== 'worker') try { startCredentialReminders(); } catch (e){ console.error('[credentials] could not start:', e && e.message); }
   if (VL_ROLE !== 'worker') try { backfillClientStatus(); } catch (e){ console.error('[client-status] could not start:', e && e.message); }
   if (VL_ROLE !== 'api') try { startGoogleAdsDailySchedule(); } catch (e){ console.error('[gads-daily] could not start:', e && e.message); }
@@ -68572,6 +68591,45 @@ let vlBgStarted = false;
 const vlBgKey = () => 'bg-' + (VL_ROLE === 'worker' ? 'worker' : 'api');
 function vlBgLeaderLive(){ try { const r = db.prepare('SELECT holder, untilms FROM vl_leader WHERE id = ?').get(vlBgKey()); return !!(r && Number(r.untilms) > Date.now()); } catch (e){ return false; } }
 // Collects finished whole-site crawls, then runs the AEO and GEO checks on every page. Never on the web service.
+// Looks for background work that failed, or never ran, and emails one note about anything new (each problem once a day).
+let watchReady = false;
+function jobProblems(){
+  const ago = h => new Date(Date.now() - h * 3600000).toISOString(), out = [];
+  const each = (sql, args, fn) => { try { db.prepare(sql).all(...args).forEach(fn); } catch (e){ console.warn('[job-watch] ' + (e && e.message)); } };
+  const who = id => { try { const a = db.prepare('SELECT company FROM accounts WHERE accountId = ?').get(id); return (a && a.company ? a.company + ' ' : '') + '(' + id + ')'; } catch (e){ return id; } };
+  if (VL_ROLE === 'api') each("SELECT untilms FROM vl_leader WHERE id = 'bg-worker'", [], r => { if (Number(r.untilms) < Date.now() - 10 * 60000) out.push({ key: 'worker', text: 'The background service (verilume-ai) has not checked in for more than 10 minutes. Scheduled pulls are not running. Check it in Railway.' }); });
+  each("SELECT accountid AS a, status AS st, postedat AS p, finishedat AS f, errortext AS e FROM site_crawls WHERE postedat > ?", [ago(72)], r => {
+    if (r.st === 'error' && r.p > ago(24)) out.push({ key: 'crawl-error|' + r.a, text: 'Site crawl failed for ' + who(r.a) + ': ' + (r.e || 'no reason given') });
+    else if ((r.st === 'crawling' || r.st === 'collecting') && (r.p < ago(3) || (r.f && r.f < ago(0.5)))) out.push({ key: 'crawl-stuck|' + r.a, text: 'Site crawl for ' + who(r.a) + ' has not been saved' + (r.e ? ': ' + r.e : '. No error was recorded, so check that the background service is running.') });
+  });
+  each("SELECT accountid AS a, status AS st, claimedat AS c, errortext AS e, done AS d, total AS t FROM site_page_checks WHERE claimedat > ?", [ago(72)], r => {
+    if (r.st === 'error' && r.c > ago(24)) out.push({ key: 'pages-error|' + r.a, text: 'Page checks stopped for ' + who(r.a) + ': ' + (r.e || 'no reason given') });
+    else if (r.st === 'running' && r.c < ago(2)) out.push({ key: 'pages-stuck|' + r.a, text: 'Page checks for ' + who(r.a) + ' stopped moving at ' + r.d + ' of ' + r.t + ' pages.' });
+  });
+  each("SELECT accountid AS a, platform AS k, status AS st, postedat AS p, errortext AS e FROM review_checks WHERE postedat > ?", [ago(72)], r => {
+    if (r.st === 'error' && r.p > ago(24)) out.push({ key: 'reviews-error|' + r.a + '|' + r.k, text: r.k + ' reviews failed for ' + who(r.a) + ': ' + (r.e || 'no reason given') });
+    else if (r.st === 'pending' && r.p < ago(24)) out.push({ key: 'reviews-stuck|' + r.a + '|' + r.k, text: r.k + ' reviews for ' + who(r.a) + ' have been waiting more than a day.' });
+  });
+  const pulls = (label, sql) => each(sql, [ago(24)], r => { const bad = Number(r.bad); if (bad && (bad >= 5 || bad === Number(r.n))) out.push({ key: label + '|' + r.a + '|' + r.k, text: label + ' (' + r.k + ') failed ' + bad + ' of ' + r.n + ' requests for ' + who(r.a) + ': ' + (r.e || 'no reason given') }); });
+  pulls('DataForSEO report', 'SELECT accountid AS a, kind AS k, COUNT(*) AS n, SUM(CASE WHEN ok = 0 THEN 1 ELSE 0 END) AS bad, MAX(errortext) AS e FROM dfs_pulls WHERE ranat > ? GROUP BY accountid, kind');
+  pulls('Search ranking', 'SELECT accountid AS a, engine AS k, COUNT(*) AS n, SUM(CASE WHEN ok = 0 THEN 1 ELSE 0 END) AS bad, MAX(errortext) AS e FROM serp_engine_checks WHERE ranat > ? GROUP BY accountid, engine');
+  pulls('Search ranking', "SELECT accountId AS a, 'google' AS k, COUNT(*) AS n, SUM(CASE WHEN ok = 0 THEN 1 ELSE 0 END) AS bad, MAX(errorText) AS e FROM serp_checks WHERE ranAt > ? GROUP BY accountId");
+  return out;
+}
+async function jobWatch(){
+  try {
+    if (!watchReady){ createTableIfNeeded('CREATE TABLE IF NOT EXISTS job_alerts (id TEXT PRIMARY KEY, sentat TEXT NOT NULL)'); watchReady = true; }
+    const dayAgo = new Date(Date.now() - 86400000).toISOString();
+    const fresh = jobProblems().filter(x => { const r = db.prepare('SELECT sentat FROM job_alerts WHERE id = ?').get(x.key); return !r || r.sentat < dayAgo; });
+    if (!fresh.length) return { sent: 0 };
+    const text = fresh.slice(0, 30).map(x => '- ' + alertClean(x.text, 300)).join('\n') + '\n\nTime (UTC): ' + new Date().toISOString() + '\nServer version: ' + BUILD_STAMP + '\nEach problem is reported once a day until it clears.';
+    const r = await sendTransactionalEmail({ to: ALERT_EMAIL, subject: 'Verilume: ' + fresh.length + ' background job problem' + (fresh.length === 1 ? '' : 's'), textBody: text, htmlBody: '<pre style="font-family:sans-serif;white-space:pre-wrap;">' + text.replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c])) + '</pre>' });
+    if (r.emailStatus !== 'sent'){ process.stdout.write('[job-watch] email not sent: ' + r.emailStatus + ' ' + (r.emailError || '') + '\n'); return { sent: 0 }; }
+    fresh.forEach(x => { db.prepare('DELETE FROM job_alerts WHERE id = ?').run(x.key); db.prepare('INSERT INTO job_alerts (id, sentat) VALUES (?,?)').run(x.key, new Date().toISOString()); });
+    return { sent: fresh.length };
+  } catch (e){ process.stdout.write('[job-watch] ' + (e && e.message) + '\n'); return { sent: 0 }; }
+}
+function startJobWatch(){ setTimeout(jobWatch, 15 * 60 * 1000).unref(); setInterval(jobWatch, 30 * 60 * 1000).unref(); }
 function startSiteCrawlCollector(){
   const tick = () => seCrawlSweep().catch(() => {}).then(() => seDeepSweep());
   setTimeout(tick, 30 * 1000).unref(); setInterval(tick, 5 * 60 * 1000).unref();
@@ -68582,7 +68640,7 @@ function vlStartBackground(){
   if (VL_ROLE !== 'worker'){
     run('model-watch', startModelWatch); run('website-monitor', startWebsiteMonitor); run('warehouse-sync', startWarehouseSync);
     run('price-quarterly', startPriceQuarterly); run('competitor-events', startCompetitorEventsWatch); run('aic-weekly', startAicWeekly); run('site-readiness', startSiteReadinessWeekly);
-    run('upload-checks', startUploadChecks); run('mmm-schedule', startMmmSchedule); run('benchmarks', startBenchSchedule);
+    run('job-watch', startJobWatch); run('upload-checks', startUploadChecks); run('mmm-schedule', startMmmSchedule); run('benchmarks', startBenchSchedule);
     run('weekly-jobs', startWeeklyJobs); run('saved-dashboard', startSeDashRefresh); run('credential-reminders', startCredentialReminders);
   }
   if (VL_ROLE !== 'api'){
