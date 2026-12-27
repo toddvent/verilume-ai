@@ -21551,7 +21551,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-sepack-83';
+const BUILD_STAMP = '2026-12-31-sepack-84';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -37852,10 +37852,13 @@ async function seCrawlCollect(row){
       if (old) return fail('The crawl did not finish.');
       db.prepare('UPDATE site_crawls SET crawled = ? WHERE id = ?').run(r && r.crawl_status && r.crawl_status.pages_crawled || null, id); return back();
     }
+    db.prepare('UPDATE site_crawls SET crawled = ?, finishedat = ?, errortext = NULL WHERE id = ?').run(r.crawl_status && r.crawl_status.pages_crawled || null, new Date().toISOString(), id);
     const account = db.prepare('SELECT * FROM accounts WHERE accountId = ?').get(accountId); if (!account) return fail('Account not found.');
     const pageItems = await crawlAll('pages', { id: row.taskid }, SE_CRAWL_MAX_PAGES);
     if (!pageItems.length) return fail('The crawl could not read any page. The site may block crawlers.');
-    const linkItems = await crawlAll('links', { id: row.taskid, filters: [['direction', '=', 'internal'], 'and', ['type', '=', 'anchor']] }, SE_CRAWL_MAX_PAGES * 100);
+    let linkItems;
+    try { linkItems = await crawlAll('links', { id: row.taskid, filters: [['direction', '=', 'internal'], 'and', ['type', '=', 'anchor']] }, SE_CRAWL_MAX_PAGES * 100); }
+    catch (e){ console.warn('[crawl] filtered links:', e && e.message); linkItems = (await crawlAll('links', { id: row.taskid }, SE_CRAWL_MAX_PAGES * 100)).filter(l => l && l.direction === 'internal' && l.type === 'anchor'); }
     let sample = {}; try { const s = await srchRunWebsiteAudit(account, {}); sample = s.audit || {}; } catch (e){ console.warn('[crawl] sample check:', e && e.message); }
     const origin = sample.origin || new URL(/^https?:/i.test(account.websiteUrl) ? account.websiteUrl : 'https://' + account.websiteUrl).origin;
     const built = crawlBuild(origin, pageItems, linkItems, sample);
@@ -37864,7 +37867,8 @@ async function seCrawlCollect(row){
     db.prepare("UPDATE site_crawls SET status = 'ok', finishedat = ?, crawled = ?, errortext = NULL, summaryjson = ? WHERE id = ?")
       .run(new Date().toISOString(), pageItems.length, JSON.stringify({ problems: built.problems, sitemap: sitemapCount(built.audit), pages: built.audit.pagesChecked, limit: pageItems.length >= SE_CRAWL_MAX_PAGES, other: built.audit.issues.filter(i => !i.type).slice(0, 100).map(i => ({ area: i.area, severity: i.severity, finding: i.finding, recommendation: i.recommendation, pageUrl: i.pageUrl })) }), id);
     try { sotInvalidate(accountId); } catch (e){}
-  } catch (e){ console.warn('[crawl] collect:', e && e.message); if (old) fail(e && e.message); else back(); }
+  } catch (e){ console.warn('[crawl] collect:', e && e.message); if (old) fail(e && e.message);
+    else { db.prepare('UPDATE site_crawls SET errortext = ? WHERE id = ?').run(String(e && e.message || e).slice(0, 200), id); back(); } }
 }
 const crawlAsked = {};
 // The button: starts a crawl, or reads how far the running one has got (one question to DataForSEO a minute at most). It never starts a second crawl.
@@ -37882,6 +37886,7 @@ async function seCrawlAction(accountId, account){
     try { const t = await crawlCall('summary/' + encodeURIComponent(r.taskid)); const x = t.status_code === 20000 && t.result && t.result[0];
       const n = x && x.crawl_status && x.crawl_status.pages_crawled;
       if (n != null) db.prepare('UPDATE site_crawls SET crawled = ? WHERE id = ?').run(n, r.id);
+      if (x && x.crawl_progress === 'finished') db.prepare('UPDATE site_crawls SET finishedat = ? WHERE id = ?').run(new Date().toISOString(), r.id);
       if (x && x.crawl_progress === 'finished') note = 'The crawl has finished reading. The results appear here after the background service collects them.';
       else if (n) note = 'The crawl is still running: ' + n + ' pages read so far.';
     } catch (e){ note = 'Progress could not be read just now. The crawl carries on.'; }
@@ -37996,7 +38001,8 @@ function seDeepSave(crawlId, accountId, state){
 function seCrawlState(accountId, account){
   const last = crawlLast(accountId), ok = db.prepare("SELECT * FROM site_crawls WHERE accountid = ? AND status = 'ok' ORDER BY postedat DESC LIMIT 1").get(accountId);
   let sum = null; try { sum = ok ? JSON.parse(ok.summaryjson) : null; } catch (e){}
-  return { configured: serpConfigured(), site: aicSiteHost(account) || null, max: SE_CRAWL_MAX_PAGES, running: !!last && (last.status === 'crawling' || last.status === 'collecting'), crawled: last && last.crawled != null ? Number(last.crawled) : null, canStart: serpConfigured() && crawlDue(accountId, true),
+  return { configured: serpConfigured(), site: aicSiteHost(account) || null, max: SE_CRAWL_MAX_PAGES, running: !!last && (last.status === 'crawling' || last.status === 'collecting'),
+    read: !!(last && last.status !== 'ok' && last.status !== 'error' && last.finishedat), saveError: last && (last.status === 'crawling' || last.status === 'collecting') ? last.errortext || null : null, crawled: last && last.crawled != null ? Number(last.crawled) : null, canStart: serpConfigured() && crawlDue(accountId, true),
     sitemap: sum && sum.sitemap || null, deep: deepState(ok), allPages: !!(sum && sum.deep), unread: sum && sum.deep ? sum.deep.failed : 0, finishedAt: ok ? ok.finishedat : null, pages: sum ? sum.pages : null, atLimit: !!(sum && sum.limit), problems: sum ? sum.problems : [], other: sum ? sum.other : [], error: last && last.status === 'error' ? last.errortext : null };
 }
 function serpGscKeywords(accountId){
