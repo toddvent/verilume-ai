@@ -8027,8 +8027,9 @@ function marketingProjectsFor(accountId){
   const prio = {}; try { db.prepare('SELECT id, sourceKey FROM search_priorities WHERE accountId = ?').all(accountId).forEach(x => { prio[x.id] = aliasVal(x, 'sourceKey'); }); } catch (e){}
   const rows = db.prepare('SELECT * FROM marketing_projects WHERE accountId = ?').all(accountId).map(r => marketingProjectOut(r, byProject[r.id], prio));
   try { const dr = {}; db.prepare('SELECT taskid, draftjson FROM search_copy_drafts WHERE accountid = ?').all(accountId).forEach(x => { if (x.taskid) dr[x.taskid] = JSON.parse(x.draftjson); }); rows.forEach(p => p.tasks.forEach(t => { if (dr[t.id]) t.draft = dr[t.id]; })); } catch (e){}
+  try { const pd = {}; db.prepare("SELECT steptitle, draftjson, createdat FROM search_copy_drafts WHERE accountid = ? AND plankey = 'project'").all(accountId).forEach(x => { pd[x.steptitle] = Object.assign(JSON.parse(x.draftjson), { on: String(x.createdat).slice(0, 10) }); }); rows.forEach(p => { if (pd[p.id]) p.draft = pd[p.id]; }); } catch (e){}
   const open = r => r.status !== 'Done' && r.status !== 'Archived';
-  rows.sort((a, b) => (open(b) - open(a)) || (b.score - a.score) || String(a.delivery || '9999').localeCompare(String(b.delivery || '9999')) || String(a.name).localeCompare(String(b.name)));
+  rows.sort((a, b) => (open(b) - open(a)) || (b.score - a.score) || ((b.value || 0) - (a.value || 0)) || String(a.delivery || '9999').localeCompare(String(b.delivery || '9999')) || String(a.name).localeCompare(String(b.name)));
   // Each area keeps its own priority order.
   const rankBy = {}; rows.forEach(r => { r.rank = open(r) ? (rankBy[r.area] = (rankBy[r.area] || 0) + 1) : null; });
   return rows;
@@ -21325,7 +21326,7 @@ const FD_REGISTRY = [
   { key: 'se-name-voice', mount: 'se-name-voice', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], tab: 'brand', tabLabel: 'Customer Experiences', title: 'Brand name and voice quality', subjects: ['channel'], needs: ['list'], words: ['brand quality','name consistency','voice check','brand voice on website'] },
   { key: 'se-brand-checks', mount: 'se-brand-checks', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], tab: 'brand', tabLabel: 'Search Everywhere', title: 'Brand checks', subjects: ['channel'], needs: ['list'], words: ['brand checks','brand consistency','name spelling','website brand check'] },
   { key: 'se-ai-answers', mount: 'se-ai-answers', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], tab: 'brand', tabLabel: 'Search Everywhere', title: 'AI answers: your citations and competitors', subjects: ['channel'], needs: ['list','compare','number'], words: ['ai answers','citations','cited in ai','geo','aeo','competitors in ai answers','share of voice','chatgpt','perplexity'] },
-  { key: 'se-lost-revenue', mount: 'se-lost-revenue', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], tab: 'brand', tabLabel: 'Search Everywhere', title: 'Search revenue at risk', subjects: ['channel'], needs: ['number','trend','compare'], words: ['lost revenue','revenue at risk','lost search revenue','search shift','ai search impact','traditional search decline'] },
+  { key: 'se-lost-revenue', mount: 'se-lost-revenue', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], tab: 'brand', tabLabel: 'Search Everywhere', title: 'Revenue Opportunity', subjects: ['channel'], needs: ['number','trend','compare'], words: ['revenue opportunity','search opportunity','lost revenue','revenue at risk','lost search revenue','search shift','ai search impact','traditional search decline'] },
   { key: 'se-investment', mount: 'se-investment', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], tab: 'brand', tabLabel: 'Search Everywhere', title: 'Search investment over three years', subjects: ['channel'], needs: ['number','trend','compare'], words: ['search investment','seo investment','aeo investment','geo investment','does search pay back','three year value','payback','added cost'] },
   { key: 'se-ai-trend', mount: 'se-ai-trend', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], tab: 'brand', tabLabel: 'Search Everywhere', title: 'AI answers: citation trend', subjects: ['channel'], needs: ['number','trend','compare'], words: ['ai citation trend','ai visibility trend','citations over time','geo trend','cited in ai answers over time'] },
   { key: 'se-ai-accuracy', mount: 'se-ai-accuracy', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], tab: 'brand', tabLabel: 'Search Everywhere', title: 'AI answers checked against your facts', subjects: ['channel'], needs: ['number','trend','compare'], words: ['ai accuracy','wrong price in ai','ai misinformation','approved facts check','ai hallucination','aeo accuracy'] },
@@ -21538,7 +21539,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-sepack-65';
+const BUILD_STAMP = '2026-12-31-sepack-67';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -36460,7 +36461,10 @@ function seLostRevenue(accountId, latestDay){
     res.baseClicks = baseClicks; res.baseDays = b.days; res.baseAnnualised = b.days < 330;
     const cum = (rate, months) => { const m = Math.pow(1 - rate, 1 / 12); let s = 0; for (let k = 1; k <= months; k++) s += (1 - Math.pow(m, k)); return baseClicks / 12 * s; };
     res.forward = SE_MARKET.scenarios.map(sc => { const r = sc.ratePct / 100; const c12 = Math.round(cum(r, 12)), c24 = Math.round(cum(r, 24));
-      return { key: sc.key, label: sc.label, ratePct: sc.ratePct, note: sc.note, exitClicks12: Math.round(baseClicks * (1 - r)), exitClicks24: Math.round(baseClicks * Math.pow(1 - r, 2)), lostClicks12: c12, lostClicks24: c24, lostRevenue12: vpc != null ? Math.round(c12 * vpc) : null, lostRevenue24: vpc != null ? Math.round(c24 * vpc) : null }; });
+      return { key: sc.key, label: sc.label, ratePct: sc.ratePct, note: sc.note, exitClicks12: Math.round(baseClicks * (1 - r)), exitClicks24: Math.round(baseClicks * Math.pow(1 - r, 2)), lostClicks12: c12, lostClicks24: c24, lostRevenue12: vpc != null ? Math.round(c12 * vpc) : null, lostRevenue24: vpc != null ? Math.round(c24 * vpc) : null,
+        // Revenue Opportunity over 3 years, search volume held flat: what is at stake each year, and the conservative share (half) the work protects.
+        years: vpc != null ? [1, 2, 3].map(y => { const at = (cum(r, 12 * y) - cum(r, 12 * (y - 1))) * vpc; return { year: y, atStake: Math.round(at), opportunity: Math.round(at / 2) }; }) : null }; });
+    res.forward.forEach(f => { if (f.years){ f.atStake36 = f.years.reduce((a, x) => a + x.atStake, 0); f.opportunity36 = f.years.reduce((a, x) => a + x.opportunity, 0); } });
   } else res.notes.push('Fewer than 60 days of organic clicks are on file, so the forward view is not shown.');
   res.ready = vpc != null && !!(res.today && res.forward.length);
   if (vpc == null) res.notes.push('Revenue per click needs: ' + res.vpc.missing.join(', ') + '. Clicks are shown without a dollar value until those are on file.');
@@ -36972,10 +36976,7 @@ function sePlanFor(req, accountId, account, kind){
   if (kind.startsWith('fix_')){ const k = kind.slice(4); const d = seDashboard(req, accountId, account); const p = d.fixPlans && d.fixPlans[k]; return { key: 'fix:' + k, name: p ? p.name : '', plan: p }; }
   return { plan: null };
 }
-async function seDraftCopy(req, accountId, account, actor, body){
-  const kind = String(body.plan || ''); const f = sePlanFor(req, accountId, account, kind);
-  const st = f.plan && f.plan.steps.find(x => x.title === String(body.step || ''));
-  if (!st || !st.copy) return { error: 'That step is no longer in the plan. Refresh and try again.' };
+async function seWriteDraft(accountId, account, st){
   if (!process.env.ANTHROPIC_API_KEY) return { error: 'Drafting is not set up on the server.' };
   const facts = db.prepare("SELECT factText FROM brain_facts WHERE accountId = ? AND status = 'active'").all(accountId).map(x => String(aliasVal(x, 'factText') || '').trim()).filter(Boolean).map((x, i) => (i + 1) + '. ' + x).join('\n').slice(0, 6000);
   let out;
@@ -36988,6 +36989,33 @@ async function seDraftCopy(req, accountId, account, actor, body){
   } catch (e){ console.warn('[se-copy]', e && e.message); return { error: 'The draft could not be written. Try again in a moment.' }; }
   const t = v => String(v || '').replace(/\s*\u2014\s*/g, ', ').trim();
   const draft = { pageTitle: t(out.pageTitle).slice(0, 80), metaDescription: t(out.metaDescription).slice(0, 200), heading: t(out.heading).slice(0, 120), publicCopy: t(out.publicCopy).slice(0, 2500), images: (out.images || []).slice(0, 3).map(x => ({ image: t(x.image).slice(0, 160), alt: t(x.alt).slice(0, 160) })), missingFacts: (out.missingFacts || []).slice(0, 8).map(x => t(x).slice(0, 160)) };
+  return { draft };
+}
+// Draft copy for one project on the board, kept with that project.
+async function seProjectDraft(accountId, account, actor, projectId){
+  const row = db.prepare('SELECT name, notes FROM marketing_projects WHERE id = ? AND accountId = ?').get(projectId, accountId);
+  if (!row) return { error: 'That project was not found.' };
+  const name = String(row.name || ''); const q = name.match(/"([^"]+)"/);
+  const made = await seWriteDraft(accountId, account, { title: name, keyword: q ? q[1] : '', how: [String(row.notes || '').slice(0, 800) || 'Write the page or answer this task asks for.'] });
+  if (made.error) return made;
+  db.prepare("DELETE FROM search_copy_drafts WHERE accountid = ? AND plankey = 'project' AND steptitle = ?").run(accountId, projectId);
+  db.prepare('INSERT INTO search_copy_drafts (id, accountid, plankey, steptitle, taskid, draftjson, createdat, createdby) VALUES (?, ?, ?, ?, ?, ?, ?, ?)').run(generateId('SCD'), accountId, 'project', projectId, null, JSON.stringify(made.draft), new Date().toISOString(), actor || 'Verilume');
+  return { ok: true, draft: made.draft };
+}
+// The project behind a dashboard list item. Made first if the board has not caught up with it yet.
+function seProjectForNeed(accountId, board, actor){
+  const find = () => db.prepare('SELECT id FROM marketing_projects WHERE accountId = ? AND sourcekey = ?').get(accountId, board);
+  let row = find();
+  if (!row && board.indexOf('srch:') === 0){ seProjectFromPriority(accountId, board.slice(5), actor); row = find(); }
+  if (!row){ vlReadOnce(() => syncMarketingProjectNeeds(accountId, actor)); row = find(); }
+  return row ? row.id : null;
+}
+async function seDraftCopy(req, accountId, account, actor, body){
+  const kind = String(body.plan || ''); const f = sePlanFor(req, accountId, account, kind);
+  const st = f.plan && f.plan.steps.find(x => x.title === String(body.step || ''));
+  if (!st || !st.copy) return { error: 'That step is no longer in the plan. Refresh and try again.' };
+  const made = await seWriteDraft(accountId, account, st); if (made.error) return made;
+  const draft = made.draft;
   // Save it with the project: use the plan's project, or make one that is clearly not yet approved.
   if (!sePlanRow(accountId, f.key)) sePlanCreate(accountId, actor, f.key, f.plan, f.name, SE_DRAFT_HOLD + ' ' + (f.plan.description || ''), 'Backlog');
   const proj = sePlanRow(accountId, f.key); const task = proj && proj.tasks.find(x => x.title === seTaskTitle(st));
@@ -62851,6 +62879,23 @@ Submit the rewritten copy with the submit_copy tool.`;
       if (!requireAccount(req, res, accountId)) return;
       try { const actor = planScenarioActor(req, accountId); return vlReadOnce(() => { const r = syncMarketingProjectNeeds(accountId, actor ? actor.name : ''); return sendJson(res, 200, { ...r, projects: marketingProjectsFor(accountId) }); }); }
       catch (e){ console.error('[marketing-projects] sync failed:', e && e.stack || e); return sendJson(res, 500, { error: 'Identified needs could not be added: ' + (e && e.message || 'unknown error') }); }
+    }
+    // POST .../marketing-projects/open-need {board}: the project behind a dashboard list item. POST .../marketing-projects/:pid/draft: draft copy for it.
+    if (req.method === 'POST' && parts[0] === 'api' && parts[1] === 'accounts' && parts[3] === 'marketing-projects' && ((parts.length === 5 && parts[4] === 'open-need') || (parts.length === 6 && parts[5] === 'draft'))){
+      const accountId = decodeURIComponent(parts[2]);
+      if (!requireAccount(req, res, accountId)) return;
+      try {
+        const actor = planScenarioActor(req, accountId); const who = actor ? actor.name : '';
+        if (parts.length === 5){
+          const body = (await readBody(req)) || {}; const id = seProjectForNeed(accountId, String(body.board || '').slice(0, 200), who);
+          if (!id) return sendJson(res, 404, { error: 'That item is no longer open. Refresh the page.' });
+          return sendJson(res, 200, { id });
+        }
+        const account = db.prepare('SELECT * FROM accounts WHERE accountId = ?').get(accountId); if (!account) return sendJson(res, 404, { error: 'account not found' });
+        const out = await seProjectDraft(accountId, account, who, decodeURIComponent(parts[4]));
+        if (out.error) return sendJson(res, 400, out);
+        return sendJson(res, 200, { ...out, projects: marketingProjectsFor(accountId) });
+      } catch (e){ console.error('[project-draft] failed:', e && e.stack || e); return sendJson(res, 500, { error: "We're checking a process. Please check again in a few minutes." }); }
     }
     // Subtasks: POST .../marketing-projects/:pid/tasks, PATCH/DELETE .../marketing-projects/:pid/tasks/:tid (2026-10-11).
     if ((parts.length === 6 || parts.length === 7) && parts[0] === 'api' && parts[1] === 'accounts' && parts[3] === 'marketing-projects' && parts[5] === 'tasks' && (req.method === 'POST' || req.method === 'PATCH' || req.method === 'DELETE')){
