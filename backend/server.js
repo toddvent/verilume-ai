@@ -21551,7 +21551,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-sepack-78';
+const BUILD_STAMP = '2026-12-31-sepack-79';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -36773,7 +36773,7 @@ function seAutoRun(accountId, actor, force){
 let seAutoBusy = false;
 function seAutoTick(){
   seReviewsSweep().catch(() => {});
-  seCrawlSweep().catch(() => {});
+  seCrawlSweep(VL_ROLE === 'api' ? 3 * 3600000 : 0).catch(() => {});
   if (seAutoBusy || String(process.env.AIC_WEEKLY || '') === '0') return; seAutoBusy = true;
   try {
     let ran = 0;
@@ -37859,13 +37859,36 @@ async function seCrawlCollect(row){
     try { sotInvalidate(accountId); } catch (e){}
   } catch (e){ console.warn('[crawl] collect:', e && e.message); if (old) fail(e && e.message); else back(); }
 }
+const crawlAsked = {};
+// The button: starts a crawl, or reads how far the running one has got (one question to DataForSEO a minute at most). It never starts a second crawl.
+async function seCrawlAction(accountId, account){
+  const r = crawlLast(accountId);
+  if (!r || (r.status !== 'crawling' && r.status !== 'collecting')){
+    if (await seCrawlStart(accountId, account, true)) return { started: false, note: 'The crawl has started. It reads about one page a second.' };
+    const now = crawlLast(accountId); return { started: false, note: now && now.status === 'error' ? 'The crawl could not start: ' + now.errortext : 'A crawl ran in the last day. Try again tomorrow.' };
+  }
+  const prev = crawlAsked[accountId];
+  if (prev && Date.now() - prev.at < 60000) return { started: false, note: prev.note };
+  let note = 'The crawl is still running.';
+  if (r.status === 'collecting') note = 'The crawl has finished and the results are being saved.';
+  else if (r.taskid){
+    try { const t = await crawlCall('summary/' + encodeURIComponent(r.taskid)); const x = t.status_code === 20000 && t.result && t.result[0];
+      const n = x && x.crawl_status && x.crawl_status.pages_crawled;
+      if (n != null) db.prepare('UPDATE site_crawls SET crawled = ? WHERE id = ?').run(n, r.id);
+      if (x && x.crawl_progress === 'finished') note = 'The crawl has finished reading. The results appear here after the background service collects them.';
+      else if (n) note = 'The crawl is still running: ' + n + ' pages read so far.';
+    } catch (e){ note = 'Progress could not be read just now. The crawl carries on.'; }
+  }
+  crawlAsked[accountId] = { at: Date.now(), note };
+  return { started: false, note };
+}
 let crawlSweeping = false;
-async function seCrawlSweep(){
+async function seCrawlSweep(minAgeMs){
   if (crawlSweeping || !serpConfigured()) return; crawlSweeping = true;
   try {
     db.prepare("UPDATE site_crawls SET status = 'error', errortext = 'The crawl did not start.' WHERE status = 'crawling' AND taskid IS NULL AND postedat < ?").run(new Date(Date.now() - 3600000).toISOString());
     db.prepare("UPDATE site_crawls SET status = 'crawling' WHERE status = 'collecting' AND claimedat < ?").run(new Date(Date.now() - 3600000).toISOString()); // a restart cut the collection off
-    for (const r of db.prepare("SELECT * FROM site_crawls WHERE status = 'crawling' AND taskid IS NOT NULL LIMIT 10").all()) await seCrawlCollect(r);
+    for (const r of db.prepare("SELECT * FROM site_crawls WHERE status = 'crawling' AND taskid IS NOT NULL AND postedat <= ? LIMIT 10").all(new Date(Date.now() - (minAgeMs || 0)).toISOString())) await seCrawlCollect(r);
   } catch (e){ console.warn('[crawl] sweep:', e && e.message); } finally { crawlSweeping = false; }
 }
 function seCrawlState(accountId, account){
@@ -60408,7 +60431,7 @@ Submit the rewritten copy with the submit_copy tool.`;
           else if (what === 'serp-bing' || what === 'serp-yahoo'){ if (!serpConfigured()) return sendJson(res, 400, { error: 'Add DATAFORSEO_LOGIN and DATAFORSEO_PASSWORD to the server settings first.' }); r = seJobStart(accountId, what, 0, st => seEngineRun(accountId, what.slice(5), st)); }
           else if (/^reviews-(google|tripadvisor|trustpilot)$/.test(what)){ if (!serpConfigured()) return sendJson(res, 400, { error: 'Add DATAFORSEO_LOGIN and DATAFORSEO_PASSWORD to the server settings first.' }); r = seJobStart(accountId, what, 0, st => seReviewsRun(accountId, account, what.slice(8), st)); }
           else if (/^dfs-(ai-mode|ai-mentions|backlinks|keyword-gap|youtube|news)$/.test(what)){ if (!serpConfigured()) return sendJson(res, 400, { error: 'Add DATAFORSEO_LOGIN and DATAFORSEO_PASSWORD to the server settings first.' }); r = seJobStart(accountId, what, 0, st => dfsRun(accountId, account, what.slice(4), st)); }
-          else if (what === 'crawl'){ if (!serpConfigured()) return sendJson(res, 400, { error: 'Add DATAFORSEO_LOGIN and DATAFORSEO_PASSWORD to the server settings first.' }); if (!aicSiteHost(account)) return sendJson(res, 400, { error: 'Add your website address in Company Profile.' }); r = seJobStart(accountId, 'crawl', 0, async () => { await seCrawlSweep(); await seCrawlStart(accountId, account, true); }); }
+          else if (what === 'crawl'){ if (!serpConfigured()) return sendJson(res, 400, { error: 'Add DATAFORSEO_LOGIN and DATAFORSEO_PASSWORD to the server settings first.' }); if (!aicSiteHost(account)) return sendJson(res, 400, { error: 'Add your website address in Company Profile.' }); res.vlNoChange = true; return sendJson(res, 200, await seCrawlAction(accountId, account)); } // checking progress must not clear saved reports or rebuild anything
           else if (what === 'reviewmatch'){ const b = (await readBody(req)) || {}; const out = seReviewMatch(accountId, account, b); return sendJson(res, out.error ? 400 : 200, out); }
           else if (what === 'ilinkboard' || what === 'targetboard'){ return sendJson(res, 200, seLinksBoard(accountId, account, actor, what === 'ilinkboard' ? 'ilink' : 'target')); }
           else if (what === 'refresh'){ return sendJson(res, 200, seAutoRun(accountId, actor || 'user', true)); }
@@ -68175,6 +68198,7 @@ if (require.main === module) {
   if (VL_ROLE !== 'worker') try { startCredentialReminders(); } catch (e){ console.error('[credentials] could not start:', e && e.message); }
   if (VL_ROLE !== 'worker') try { backfillClientStatus(); } catch (e){ console.error('[client-status] could not start:', e && e.message); }
   if (VL_ROLE !== 'api') try { startGoogleAdsDailySchedule(); } catch (e){ console.error('[gads-daily] could not start:', e && e.message); }
+  if (VL_ROLE === 'worker') setInterval(() => { seCrawlSweep().catch(() => {}); }, 5 * 60 * 1000).unref();
   if (VL_ROLE !== 'api') try { startGscDailySchedule(); } catch (e){ console.error('[gsc-daily] could not start:', e && e.message); }
 }
 
