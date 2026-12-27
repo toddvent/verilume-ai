@@ -5957,7 +5957,7 @@ const INVESTMENT_PLAYBOOK = [
   'LONG-TERM INVESTMENT ADVICE (use whenever you assess, recommend or are asked about a multi-year marketing program, a new capability, hiring, training or other team investment). Write as a senior consultant to leadership:',
   '1. Answer first: what to approve, what it is worth, and what it costs to add.',
   '2. Show three years, year by year, on conservative assumptions. State them, and say what is left out. A slow first year is normal; say so.',
-  '3. Judge payback on net income the company keeps, never on revenue. If net income or cost is not on file, say what is needed and who can provide it. Never invent a figure.',
+  '3. Judge payback on net income the company keeps when it is on file. Otherwise use gross revenue from their file, and say plainly that revenue is not profit. If cost is not on file, say what is needed and who can provide it. Never invent a figure.',
   '4. Count added cost only: fees, tools, training, data setup, new hires, and time that pushes other work out. Work already on the payroll is not a new cost, but say it is free only if other work does not slip.',
   '5. Name who already does part of this work (PR, business development, customer service, sales and marketing, or whoever applies) and the one change asked of each.',
   '6. Present it as building team skills and a shared set of facts and data for work already under way, when that is true.',
@@ -21326,7 +21326,7 @@ const FD_REGISTRY = [
   { key: 'se-name-voice', mount: 'se-name-voice', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], tab: 'brand', tabLabel: 'Customer Experiences', title: 'Brand name and voice quality', subjects: ['channel'], needs: ['list'], words: ['brand quality','name consistency','voice check','brand voice on website'] },
   { key: 'se-brand-checks', mount: 'se-brand-checks', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], tab: 'brand', tabLabel: 'Search Everywhere', title: 'Brand checks', subjects: ['channel'], needs: ['list'], words: ['brand checks','brand consistency','name spelling','website brand check'] },
   { key: 'se-ai-answers', mount: 'se-ai-answers', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], tab: 'brand', tabLabel: 'Search Everywhere', title: 'AI answers: your citations and competitors', subjects: ['channel'], needs: ['list','compare','number'], words: ['ai answers','citations','cited in ai','geo','aeo','competitors in ai answers','share of voice','chatgpt','perplexity'] },
-  { key: 'se-lost-revenue', mount: 'se-lost-revenue', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], tab: 'brand', tabLabel: 'Search Everywhere', title: 'Revenue Opportunity', subjects: ['channel'], needs: ['number','trend','compare'], words: ['revenue opportunity','search opportunity','lost revenue','revenue at risk','lost search revenue','search shift','ai search impact','traditional search decline'] },
+  { key: 'se-lost-revenue', mount: 'se-lost-revenue', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], tab: 'brand', tabLabel: 'Search Everywhere', title: 'Search Everywhere Revenue Opportunity', subjects: ['channel'], needs: ['number','trend','compare'], words: ['revenue opportunity','search opportunity','lost revenue','revenue at risk','lost search revenue','search shift','ai search impact','traditional search decline'] },
   { key: 'se-investment', mount: 'se-investment', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], tab: 'brand', tabLabel: 'Search Everywhere', title: 'Search investment over three years', subjects: ['channel'], needs: ['number','trend','compare'], words: ['search investment','seo investment','aeo investment','geo investment','does search pay back','three year value','payback','added cost'] },
   { key: 'se-ai-trend', mount: 'se-ai-trend', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], tab: 'brand', tabLabel: 'Search Everywhere', title: 'AI answers: citation trend', subjects: ['channel'], needs: ['number','trend','compare'], words: ['ai citation trend','ai visibility trend','citations over time','geo trend','cited in ai answers over time'] },
   { key: 'se-ai-accuracy', mount: 'se-ai-accuracy', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], tab: 'brand', tabLabel: 'Search Everywhere', title: 'AI answers checked against your facts', subjects: ['channel'], needs: ['number','trend','compare'], words: ['ai accuracy','wrong price in ai','ai misinformation','approved facts check','ai hallucination','aeo accuracy'] },
@@ -21539,7 +21539,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-sepack-67';
+const BUILD_STAMP = '2026-12-31-sepack-69';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -36376,13 +36376,14 @@ function seSearchCase(accountId){
   const num = v => { const t = String(v == null ? '' : v).replace(/[,$\s]/g, ''); if (!t) return null; const x = Number(t); return Number.isFinite(x) && x >= 0 ? x : null; };
   const out = { ready: false, netPerBooking: num(core.netIncomePerBooking) || null, netSource: 'your entry', costPerYear: num(core.searchWorkCostPerYear) };
   if (!out.netPerBooking){
-    try { const v = seBookingValue(accountId); if (v.unique && v.bookings >= 20 && v.net > 0 && v.net < v.revenue){ out.netPerBooking = v.net / v.bookings; out.netSource = 'net revenue in your transaction file, which is not profit'; } } catch (e){}
+    try { const v = seBookingValue(accountId); if (v.unique && v.bookings >= 20 && v.revenue > 0){ out.netPerBooking = v.revenue / v.bookings; out.netSource = 'gross revenue in your transaction file, which is not profit'; out.gross = true; } } catch (e){}
   }
   const money = v => '$' + Math.round(v).toLocaleString('en-US');
   if (!lost.ready || !rpb || !lost.baseClicks){ out.text = 'Whether search work pays back cannot be judged yet. It needs revenue at risk, which needs your conversion and booking data.'; return out; }
   if (!out.netPerBooking){ out.text = 'Whether search work pays back cannot be judged yet. Enter the net income you keep from one booking in Train the Brain. Your finance team has it.'; return out; }
-  if (out.netPerBooking >= rpb){ out.text = `The net income per booking (${money(out.netPerBooking)}) is not below the average booking value (${money(rpb)}). Check the entry in Train the Brain.`; return out; }
-  const share = out.netPerBooking / rpb, f = Math.pow(0.9, 1 / 12), vpc = lost.vpc.valuePerClick;
+  const word = out.gross ? 'revenue' : 'net income'; out.measure = out.gross ? 'Revenue' : 'Net income';
+  if (!out.gross && out.netPerBooking >= rpb){ out.text = `The net income per booking (${money(out.netPerBooking)}) is not below the average booking value (${money(rpb)}). Check the entry in Train the Brain.`; return out; }
+  const share = out.gross ? 1 : out.netPerBooking / rpb, f = Math.pow(0.9, 1 / 12), vpc = lost.vpc.valuePerClick;
   out.ready = true; out.netShare = share;
   // Each year's revenue at risk, category volume held flat. "Half" assumes the work prevents half of the decline.
   out.years = [1, 2, 3].map(y => {
@@ -36394,13 +36395,13 @@ function seSearchCase(accountId){
   out.total = { revenueAtRisk: sum('revenueAtRisk'), netAtRisk: sum('netAtRisk'), netProtectedHalf: sum('netProtectedHalf'), addedCost: out.costPerYear == null ? null : sum('addedCost') };
   const t = out.total;
   out.verdict = t.addedCost == null ? '' : t.addedCost <= t.netProtectedHalf ? 'approve' : t.addedCost <= t.netAtRisk ? 'stretch' : 'decline';
-  const value = `Over 3 years ${money(t.netAtRisk)} of net income is at risk, and ${money(t.netProtectedHalf)} is protected if the work prevents half of the decline (year by year: ${out.years.map(x => money(x.netProtectedHalf)).join(', ')}).`;
-  const basis = `Net income is ${money(out.netPerBooking)} a booking (${out.netSource}).`;
+  const value = `Over 3 years ${money(t.netAtRisk)} of ${word} is at risk, and ${money(t.netProtectedHalf)} is protected if the work prevents half of the decline (year by year: ${out.years.map(x => money(x.netProtectedHalf)).join(', ')}).`;
+  const basis = `${out.measure} is ${money(out.netPerBooking)} a booking (${out.netSource}).`;
   if (t.addedCost == null) out.text = `${value} Keep added cost over 3 years at or below ${money(t.netProtectedHalf)}. Enter your added yearly cost in Train the Brain for a recommendation. ${basis}`;
   else {
     const call = out.verdict === 'approve' ? `Fund it as a 3 year capability upgrade: added cost is ${money(t.addedCost)}, and the case holds if the work prevents half of the decline.`
       : out.verdict === 'stretch' ? `Do not approve this cost yet: at ${money(t.addedCost)} over 3 years it pays back only if the work prevents more than half of the decline. Bring the added cost down to ${money(t.netProtectedHalf)}.`
-      : `Do not fund this: added cost of ${money(t.addedCost)} over 3 years is more than the net income at risk. Do only the fixes your team can handle without new spending.`;
+      : `Do not fund this: added cost of ${money(t.addedCost)} over 3 years is more than the ${word} at risk. Do only the fixes your team can handle without new spending.`;
     const slow = out.verdict === 'approve' && out.years[0].netProtectedHalf < out.years[0].addedCost ? ' Year 1 does not cover its cost; the value comes in years 2 and 3.' : '';
     out.text = `${call}${slow} ${value} ${basis}`;
   }
@@ -36463,8 +36464,8 @@ function seLostRevenue(accountId, latestDay){
     res.forward = SE_MARKET.scenarios.map(sc => { const r = sc.ratePct / 100; const c12 = Math.round(cum(r, 12)), c24 = Math.round(cum(r, 24));
       return { key: sc.key, label: sc.label, ratePct: sc.ratePct, note: sc.note, exitClicks12: Math.round(baseClicks * (1 - r)), exitClicks24: Math.round(baseClicks * Math.pow(1 - r, 2)), lostClicks12: c12, lostClicks24: c24, lostRevenue12: vpc != null ? Math.round(c12 * vpc) : null, lostRevenue24: vpc != null ? Math.round(c24 * vpc) : null,
         // Revenue Opportunity over 3 years, search volume held flat: what is at stake each year, and the conservative share (half) the work protects.
-        years: vpc != null ? [1, 2, 3].map(y => { const at = (cum(r, 12 * y) - cum(r, 12 * (y - 1))) * vpc; return { year: y, atStake: Math.round(at), opportunity: Math.round(at / 2) }; }) : null }; });
-    res.forward.forEach(f => { if (f.years){ f.atStake36 = f.years.reduce((a, x) => a + x.atStake, 0); f.opportunity36 = f.years.reduce((a, x) => a + x.opportunity, 0); } });
+        years: vpc != null ? [1, 2, 3].map(y => { const at = (cum(r, 12 * y) - cum(r, 12 * (y - 1))) * vpc; return { year: y, atStake: Math.round(at), opportunity: Math.round(at / 2), seoClicks: Math.round(baseClicks - (cum(r, 12 * y) - cum(r, 12 * (y - 1)))), seoRevenue: Math.round(baseClicks * vpc - at) }; }) : null }; });
+    res.forward.forEach(f => { if (f.years){ f.todayClicks = baseClicks; f.todayRevenue = Math.round(baseClicks * vpc); f.atStake36 = f.years.reduce((a, x) => a + x.atStake, 0); f.opportunity36 = f.years.reduce((a, x) => a + x.opportunity, 0); } });
   } else res.notes.push('Fewer than 60 days of organic clicks are on file, so the forward view is not shown.');
   res.ready = vpc != null && !!(res.today && res.forward.length);
   if (vpc == null) res.notes.push('Revenue per click needs: ' + res.vpc.missing.join(', ') + '. Clicks are shown without a dollar value until those are on file.');
