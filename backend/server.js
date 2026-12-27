@@ -21539,7 +21539,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-sepack-69';
+const BUILD_STAMP = '2026-12-31-sepack-71';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -21568,18 +21568,27 @@ function rcEasternParts(d){
   const o = {}; f.forEach(x => { o[x.type] = x.value; }); return o;
 }
 // The 3 AM ET maintenance run: connected-data catch-up, then every stored report is cleared so the next view rebuilds from fresh data and is stamped with this run.
-function runMaintenanceWindow(reason){
+async function runMaintenanceWindow(reason){
   const started = Date.now();
+  const pause = () => new Promise(r => setImmediate(r)); // lets saves and page loads through between steps
   try { applyMetaOverrideAll(); } catch (e){ console.warn('[maintenance] meta override failed:', e.message); }
   try { rcPurgeAll(); } catch (e){}
+  await pause();
   try { GA4_WEEKLY_CACHE.clear(); } catch (e){}
   try {
     const accts = db.prepare('SELECT DISTINCT accountid FROM account_ga4_daily').all().map(r => r.accountid || r.accountId).filter(Boolean);
-    accts.forEach(a => { ['sources', 'keyevents', 'utm', 'search'].forEach(s => { try { ga4PulledWeekly(a, s); } catch (e){} }); });
+    for (const a of accts){ for (const set of ['sources', 'keyevents', 'utm', 'search']){ await pause(); try { ga4PulledWeekly(a, set); } catch (e){} } }
   } catch (e){ console.warn('[maintenance] GA4 warm-up failed:', e.message); }
   const id = 'run-' + new Date().toISOString();
   try { db.prepare('INSERT INTO report_cache_runs (id, ranat, note) VALUES (?,?,?)').run(id, new Date().toISOString(), (reason || 'scheduled') + ' · ' + (Date.now() - started) + ' ms'); db.prepare("DELETE FROM report_cache_runs WHERE ranat < ?").run(new Date(Date.now() - 30 * 86400000).toISOString()); } catch (e){}
   console.log('[maintenance] window run complete in ' + (Date.now() - started) + ' ms (' + (reason || 'scheduled') + ')');
+}
+// Every server process runs this timer, so the night's run has to be claimed first: the database lets exactly one of them have each day.
+function maintenanceClaim(day){
+  try {
+    db.exec('CREATE TABLE IF NOT EXISTS maintenance_claim (day TEXT PRIMARY KEY, holder TEXT)');
+    return db.prepare('INSERT INTO maintenance_claim (day, holder) VALUES (?,?) ON CONFLICT(day) DO NOTHING').run(day, VL_WORKER_ID).changes === 1;
+  } catch (e){ console.warn('[maintenance] could not claim the run:', e.message); return false; }
 }
 function maintenanceTick(){
   try {
@@ -21587,9 +21596,8 @@ function maintenanceTick(){
     const today = p.year + '-' + p.month + '-' + p.day;
     const last = db.prepare('SELECT ranat FROM report_cache_runs ORDER BY ranat DESC LIMIT 1').get();
     const lastDay = last ? (() => { const q = rcEasternParts(new Date(last.ranat)); return q.year + '-' + q.month + '-' + q.day; })() : '';
-    if (lastDay === today) return;
-    runMaintenanceWindow('scheduled 3 AM ET');
-    pjSyncMarkAll();
+    if (lastDay === today || !maintenanceClaim(today)) return;
+    runMaintenanceWindow('scheduled 3 AM ET').then(() => pjSyncMarkAll()).catch(e => console.warn('[maintenance] run failed:', e.message));
   } catch (e){ console.warn('[maintenance] tick failed:', e.message); }
 }
 if (process.env.VERILUME_ROLE !== 'api'){ try { setInterval(maintenanceTick, 5 * 60 * 1000).unref(); } catch (e){} }
@@ -21612,8 +21620,15 @@ function pjSyncMark(accountId, delayMs){
 }
 // Once after each release and after the nightly run, so every board catches up even when nobody has saved anything.
 function pjSyncMarkAll(){
-  try { db.prepare('SELECT accountId FROM accounts').all().forEach((r, i) => pjSyncMark(aliasVal(r, 'accountId'), i * 15000)); }
-  catch (e){ console.warn('[project-sync] could not queue all accounts:', e.message); }
+  try {
+    pjSyncTable();
+    const ids = db.prepare('SELECT accountId FROM accounts').all().map(r => aliasVal(r, 'accountId')).filter(Boolean), now = Date.now();
+    for (let at = 0; at < ids.length; at += 200){
+      const part = ids.slice(at, at + 200), args = [];
+      part.forEach((id, k) => args.push(id, new Date(now + (at + k) * 15000).toISOString()));
+      db.prepare('INSERT INTO project_sync_due (accountid, dueat) VALUES ' + part.map(() => '(?,?)').join(',') + ' ON CONFLICT(accountid) DO UPDATE SET dueat = excluded.dueat').run(...args);
+    }
+  } catch (e){ console.warn('[project-sync] could not queue all accounts:', e.message); }
 }
 // graceMs: how long overdue a change must be before this process takes it.
 function pjSyncTick(graceMs){
@@ -30336,6 +30351,16 @@ function metaStoreExtras(accountId, rows){
   });
   return n;
 }
+// Writes many rows as a few statements of 200, pausing between them, so a large pull never holds the server. A repeated key keeps its last row.
+async function metaBulkWrite(head, conflict, rows, keyLen){
+  const byKey = new Map(); rows.forEach(r => byKey.set(JSON.stringify(keyLen.map(i => r[i])), r));
+  const all = [...byKey.values()];
+  for (let at = 0; at < all.length; at += 200){
+    const part = all.slice(at, at + 200), marks = '(' + part[0].map(() => '?').join(',') + ')';
+    db.prepare(head + ' VALUES ' + part.map(() => marks).join(',') + ' ' + conflict).run(...[].concat(...part));
+    await new Promise(r => setImmediate(r));
+  }
+}
 // Ad details that are a snapshot, not a daily number: delivery status, budget, bid, end date, goal, quality rankings.
 async function metaPullAdDetails(conn, token){
   const accountId = conn.accountid, id = conn.adaccountid;
@@ -30344,9 +30369,7 @@ async function metaPullAdDetails(conn, token){
   let ranks = [];
   try { ranks = await metaPaged('act_' + id + '/insights', { level: 'ad', date_preset: 'last_30d', limit: '500', fields: 'ad_id,quality_ranking,engagement_rate_ranking,conversion_rate_ranking,reach,frequency' }, token, 80); } catch (e) {}
   const rk = {}; ranks.forEach(r => { if (r.ad_id) rk[r.ad_id] = r; });
-  const up = db.prepare(`INSERT INTO account_meta_ads (accountid, adid, adname, adsetid, adsetname, campaignid, campaignname, status, objective, optgoal, customevent, bidstrategy, budgetamt, budgettype, starttime, endtime, quality, engagement, conversion, reach30, freq30, updatedat)
-    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-    ON CONFLICT(accountid, adid) DO UPDATE SET adname=excluded.adname, adsetid=excluded.adsetid, adsetname=excluded.adsetname, campaignid=excluded.campaignid, campaignname=excluded.campaignname, status=excluded.status, objective=excluded.objective, optgoal=excluded.optgoal, customevent=excluded.customevent, bidstrategy=excluded.bidstrategy, budgetamt=excluded.budgetamt, budgettype=excluded.budgettype, starttime=excluded.starttime, endtime=excluded.endtime, quality=excluded.quality, engagement=excluded.engagement, conversion=excluded.conversion, reach30=excluded.reach30, freq30=excluded.freq30, updatedat=excluded.updatedat`);
+  const upRows = [], upHead = `INSERT INTO account_meta_ads (accountid, adid, adname, adsetid, adsetname, campaignid, campaignname, status, objective, optgoal, customevent, bidstrategy, budgetamt, budgettype, starttime, endtime, quality, engagement, conversion, reach30, freq30, updatedat)`, upConflict = `ON CONFLICT(accountid, adid) DO UPDATE SET adname=excluded.adname, adsetid=excluded.adsetid, adsetname=excluded.adsetname, campaignid=excluded.campaignid, campaignname=excluded.campaignname, status=excluded.status, objective=excluded.objective, optgoal=excluded.optgoal, customevent=excluded.customevent, bidstrategy=excluded.bidstrategy, budgetamt=excluded.budgetamt, budgettype=excluded.budgettype, starttime=excluded.starttime, endtime=excluded.endtime, quality=excluded.quality, engagement=excluded.engagement, conversion=excluded.conversion, reach30=excluded.reach30, freq30=excluded.freq30, updatedat=excluded.updatedat`;
   const stamp = new Date().toISOString(); let n = 0;
   const money = v => (v === undefined || v === null || v === '') ? null : Number(v) / 100;
   ads.forEach(a => {
@@ -30358,11 +30381,12 @@ async function metaPullAdDetails(conn, token){
     else if (money(c.daily_budget)){ budget = money(c.daily_budget); btype = 'Campaign daily'; }
     else if (money(c.lifetime_budget)){ budget = money(c.lifetime_budget); btype = 'Campaign lifetime'; }
     const po = s.promoted_object || {};
-    up.run(accountId, a.id, a.name || null, s.id || '', s.name || null, c.id || '', c.name || null, String(a.effective_status || '').toLowerCase(), c.objective || null, s.optimization_goal || null,
+    upRows.push([accountId, a.id, a.name || null, s.id || '', s.name || null, c.id || '', c.name || null, String(a.effective_status || '').toLowerCase(), c.objective || null, s.optimization_goal || null,
       po.custom_event_type || null, s.bid_strategy || null, budget, btype, (s.start_time || '').slice(0, 10) || null, (s.end_time || '').slice(0, 10) || null,
-      r.quality_ranking || null, r.engagement_rate_ranking || null, r.conversion_rate_ranking || null, r.reach != null ? Number(r.reach) : null, r.frequency != null ? Number(r.frequency) : null, stamp);
+      r.quality_ranking || null, r.engagement_rate_ranking || null, r.conversion_rate_ranking || null, r.reach != null ? Number(r.reach) : null, r.frequency != null ? Number(r.frequency) : null, stamp]);
     n++;
   });
+  await metaBulkWrite(upHead, upConflict, upRows, [0, 1]);
   return n;
 }
 function metaMonthsBetween(fromDay, toDay){
@@ -30375,9 +30399,7 @@ function metaMonthEnd(mo){ const y = Number(mo.slice(0, 4)), m = Number(mo.slice
 // State and metro delivery, one row per campaign and market for each calendar month (not daily, to keep it light).
 async function metaPullGeo(conn, token, months, toDay){
   const accountId = conn.accountid; let stored = 0; const notes = {}; metaPullGeo.note = '';
-  const up = db.prepare(`INSERT INTO account_meta_geo_month (accountid, month, geotype, geo, campaignid, campaignname, impressions, reach, spend, linkclicks, thruplays, actionsjson, pulledat)
-    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
-    ON CONFLICT(accountid, month, geotype, geo, campaignid) DO UPDATE SET campaignname=excluded.campaignname, impressions=excluded.impressions, reach=excluded.reach, spend=excluded.spend, linkclicks=excluded.linkclicks, thruplays=excluded.thruplays, actionsjson=excluded.actionsjson, pulledat=excluded.pulledat`);
+  const upRows = [], upHead = `INSERT INTO account_meta_geo_month (accountid, month, geotype, geo, campaignid, campaignname, impressions, reach, spend, linkclicks, thruplays, actionsjson, pulledat)`, upConflict = `ON CONFLICT(accountid, month, geotype, geo, campaignid) DO UPDATE SET campaignname=excluded.campaignname, impressions=excluded.impressions, reach=excluded.reach, spend=excluded.spend, linkclicks=excluded.linkclicks, thruplays=excluded.thruplays, actionsjson=excluded.actionsjson, pulledat=excluded.pulledat`;
   const stamp = new Date().toISOString();
   for (const mo of months){
     const since = mo + '-01', until = metaMonthEnd(mo) < toDay ? metaMonthEnd(mo) : toDay;
@@ -30394,10 +30416,11 @@ async function metaPullGeo(conn, token, months, toDay){
       }
       rows.forEach(r => {
         const g = String(r[bd] || '').trim(); if (!g) return;
-        up.run(accountId, mo, gt, g.slice(0, 120), r.campaign_id || '', r.campaign_name || null, Number(r.impressions) || 0, Number(r.reach) || 0, Number(r.spend) || 0,
-          Number(r.inline_link_clicks) || 0, metaSumArr(r.video_thruplay_watched_actions), JSON.stringify(metaActsKeep(metaActs(r.actions))), stamp);
+        upRows.push([accountId, mo, gt, g.slice(0, 120), r.campaign_id || '', r.campaign_name || null, Number(r.impressions) || 0, Number(r.reach) || 0, Number(r.spend) || 0,
+          Number(r.inline_link_clicks) || 0, metaSumArr(r.video_thruplay_watched_actions), JSON.stringify(metaActsKeep(metaActs(r.actions))), stamp]);
         stored++;
       });
+      await metaBulkWrite(upHead, upConflict, upRows.splice(0), [0, 1, 2, 3, 4]);
     }
   }
   metaPullGeo.note = Object.keys(notes).map(k => k + ': ' + notes[k]).join('; ');
@@ -30857,9 +30880,9 @@ async function metaPullSetup(conn, token){
   } catch (e){ console.warn('[meta] audiences list skipped:', String(e.message).slice(0, 120)); }
   try {
     const cr = await metaPaged('act_' + id + '/ads', { limit: '100', fields: 'id,creative{object_type,title,body,call_to_action_type}' }, token, 40);
-    const uc = db.prepare(`INSERT INTO account_meta_creative (accountid, adid, format, headline, body, cta, updatedat) VALUES (?,?,?,?,?,?,?)
-      ON CONFLICT(accountid, adid) DO UPDATE SET format=excluded.format, headline=excluded.headline, body=excluded.body, cta=excluded.cta, updatedat=excluded.updatedat`);
-    cr.forEach(a => { const c = a.creative || {}; if (a.id) uc.run(accountId, a.id, String(c.object_type || '').toLowerCase() || null, String(c.title || '').slice(0, 300) || null, String(c.body || '').slice(0, 1200) || null, c.call_to_action_type || null, stamp); });
+    const ucRows = [], ucHead = `INSERT INTO account_meta_creative (accountid, adid, format, headline, body, cta, updatedat)`, ucConflict = `ON CONFLICT(accountid, adid) DO UPDATE SET format=excluded.format, headline=excluded.headline, body=excluded.body, cta=excluded.cta, updatedat=excluded.updatedat`;
+    cr.forEach(a => { const c = a.creative || {}; if (a.id) ucRows.push([accountId, a.id, String(c.object_type || '').toLowerCase() || null, String(c.title || '').slice(0, 300) || null, String(c.body || '').slice(0, 1200) || null, c.call_to_action_type || null, stamp]); });
+    await metaBulkWrite(ucHead, ucConflict, ucRows, [0, 1]);
   } catch (e){ console.warn('[meta] creative text skipped:', String(e.message).slice(0, 120)); }
   return n;
 }
@@ -36383,26 +36406,24 @@ function seSearchCase(accountId){
   if (!out.netPerBooking){ out.text = 'Whether search work pays back cannot be judged yet. Enter the net income you keep from one booking in Train the Brain. Your finance team has it.'; return out; }
   const word = out.gross ? 'revenue' : 'net income'; out.measure = out.gross ? 'Revenue' : 'Net income';
   if (!out.gross && out.netPerBooking >= rpb){ out.text = `The net income per booking (${money(out.netPerBooking)}) is not below the average booking value (${money(rpb)}). Check the entry in Train the Brain.`; return out; }
-  const share = out.gross ? 1 : out.netPerBooking / rpb, f = Math.pow(0.9, 1 / 12), vpc = lost.vpc.valuePerClick;
+  const share = out.gross ? 1 : out.netPerBooking / rpb;
+  const base = (lost.forward || []).find(x => x.key === 'base');
+  if (!base || !base.years){ out.text = 'Whether search work pays back cannot be judged yet. It needs at least 60 days of organic clicks.'; return out; }
   out.ready = true; out.netShare = share;
-  // Each year's revenue at risk, category volume held flat. "Half" assumes the work prevents half of the decline.
-  out.years = [1, 2, 3].map(y => {
-    let t = 0; for (let k = 12 * (y - 1) + 1; k <= 12 * y; k++) t += 1 - Math.pow(f, k);
-    const revenue = lost.baseClicks / 12 * t * vpc;
-    return { year: y, revenueAtRisk: Math.round(revenue), netAtRisk: Math.round(revenue * share), netProtectedHalf: Math.round(revenue * share / 2), addedCost: out.costPerYear == null ? null : Math.round(out.costPerYear) };
-  });
+  // The same three year view as the revenue opportunity, as the part the company keeps.
+  out.years = base.years.map(x => ({ year: x.year, revenueAtRisk: x.atStake, netAtRisk: Math.round(x.atStake * share), netOpportunity: Math.round(x.opportunity * share), addedCost: out.costPerYear == null ? null : Math.round(out.costPerYear) }));
   const sum = k => out.years.reduce((a, x) => a + (x[k] || 0), 0);
-  out.total = { revenueAtRisk: sum('revenueAtRisk'), netAtRisk: sum('netAtRisk'), netProtectedHalf: sum('netProtectedHalf'), addedCost: out.costPerYear == null ? null : sum('addedCost') };
+  out.total = { revenueAtRisk: sum('revenueAtRisk'), netAtRisk: sum('netAtRisk'), netOpportunity: sum('netOpportunity'), addedCost: out.costPerYear == null ? null : sum('addedCost') };
   const t = out.total;
-  out.verdict = t.addedCost == null ? '' : t.addedCost <= t.netProtectedHalf ? 'approve' : t.addedCost <= t.netAtRisk ? 'stretch' : 'decline';
-  const value = `Over 3 years ${money(t.netAtRisk)} of ${word} is at risk, and ${money(t.netProtectedHalf)} is protected if the work prevents half of the decline (year by year: ${out.years.map(x => money(x.netProtectedHalf)).join(', ')}).`;
+  out.verdict = t.addedCost == null ? '' : t.addedCost <= t.netOpportunity ? 'approve' : t.addedCost <= t.netAtRisk ? 'stretch' : 'decline';
+  const value = `Over 3 years doing the work is planned to bring ${money(t.netOpportunity)} more ${word} than doing nothing (year by year: ${out.years.map(x => money(x.netOpportunity)).join(', ')}), and ${money(t.netAtRisk)} is at risk from fewer search clicks. These are planning targets, not a forecast.`;
   const basis = `${out.measure} is ${money(out.netPerBooking)} a booking (${out.netSource}).`;
-  if (t.addedCost == null) out.text = `${value} Keep added cost over 3 years at or below ${money(t.netProtectedHalf)}. Enter your added yearly cost in Train the Brain for a recommendation. ${basis}`;
+  if (t.addedCost == null) out.text = `${value} Keep added cost over 3 years at or below ${money(t.netOpportunity)}. Enter your added yearly cost in Train the Brain for a recommendation. ${basis}`;
   else {
-    const call = out.verdict === 'approve' ? `Fund it as a 3 year capability upgrade: added cost is ${money(t.addedCost)}, and the case holds if the work prevents half of the decline.`
-      : out.verdict === 'stretch' ? `Do not approve this cost yet: at ${money(t.addedCost)} over 3 years it pays back only if the work prevents more than half of the decline. Bring the added cost down to ${money(t.netProtectedHalf)}.`
-      : `Do not fund this: added cost of ${money(t.addedCost)} over 3 years is more than the ${word} at risk. Do only the fixes your team can handle without new spending.`;
-    const slow = out.verdict === 'approve' && out.years[0].netProtectedHalf < out.years[0].addedCost ? ' Year 1 does not cover its cost; the value comes in years 2 and 3.' : '';
+    const call = out.verdict === 'approve' ? `Fund it as a 3 year capability upgrade: added cost is ${money(t.addedCost)}, and the case holds if the work meets the planning targets.`
+      : out.verdict === 'stretch' ? `Do not approve this cost yet: at ${money(t.addedCost)} over 3 years it pays back only if results beat the planning targets. Bring the added cost down to ${money(t.netOpportunity)}.`
+      : `Do not fund this: added cost of ${money(t.addedCost)} over 3 years is more than both the planned gain and the ${word} at risk. Do only the fixes your team can handle without new spending.`;
+    const slow = out.verdict === 'approve' && out.years[0].netOpportunity < out.years[0].addedCost ? ' Year 1 does not cover its cost; the value comes in years 2 and 3.' : '';
     out.text = `${call}${slow} ${value} ${basis}`;
   }
   out.team = SE_CASE_TEAM; out.plan = SE_CASE_PLAN;
@@ -36411,7 +36432,7 @@ function seSearchCase(accountId){
 function seSearchCaseBlock(accountId){
   try {
     const c = seSearchCase(accountId); if (!c) return '';
-    let t = 'SEARCH INVESTMENT CASE (say this whenever you assess or recommend SEO, AEO or GEO work, and do not recommend spending that loses money. It counts only protecting today\'s organic bookings at a 10% yearly market decline with category volume held flat; phone bookings and new growth are left out): ' + c.text;
+    let t = 'SEARCH INVESTMENT CASE (say this whenever you assess or recommend SEO, AEO or GEO work, and do not recommend spending that loses money. It compares doing the work with doing nothing, at a 10% yearly market decline with category volume held flat: AEO wins back a quarter of lost SEO revenue, and AI assistant revenue grows 45% a year with the work and stays flat without it. These are planning targets, not a forecast. Phone bookings are left out): ' + c.text;
     if (c.ready) t += ' Roles already on payroll: ' + c.team.map(x => x[0] + ' (' + x[1] + ')').join('; ') + '. Plan: ' + c.plan.map(x => x[0] + ': ' + x[1]).join(' ');
     return t;
   } catch (e){ console.warn('[search-case]', e.message); return ''; }
@@ -36439,6 +36460,29 @@ function seValuePerClick(accountId){
   if (out.convRate != null && out.leadToBooking != null && out.revenuePerBooking != null) out.valuePerClick = out.convRate * out.leadToBooking * out.revenuePerBooking;
   return out;
 }
+// The planning assumptions behind the three year Search Everywhere view. They are targets and a benchmark, not measurements.
+// AEO: share of lost SEO revenue won back. GEO: AI assistant visits grow by geoGrowth a year with the work and stay flat without it.
+// aiPer100 is only used when there is no analytics history (travel median, SEOcrawl AI study, 8 Nov 2026).
+const SE_PLAN = { aeoShare: 0.25, geoGrowth: 0.45, aiPer100: 2.15 };
+// AI assistant visits a year, from the client's own analytics when at least 60 days are on file.
+function seAiVisits(accountId, organicClicks){
+  try {
+    const last = db.prepare('SELECT MAX(day) AS d FROM account_ga4_daily WHERE accountid = ?').get(accountId);
+    if (last && last.d){
+      const to = String(last.d).slice(0, 10), from = pdAddDays(to, -364);
+      const c = db.prepare('SELECT COUNT(DISTINCT day) AS n FROM account_ga4_daily WHERE accountid = ? AND day >= ? AND day <= ?').get(accountId, from, to);
+      const days = Number(c && c.n) || 0;
+      if (days >= 60){
+        let t = 0;
+        db.prepare('SELECT sourcemedium AS sm, SUM(sessions) AS s FROM account_ga4_daily WHERE accountid = ? AND day >= ? AND day <= ? GROUP BY sourcemedium').all(accountId, from, to).forEach(r => {
+          const src = String(r.sm || '').toLowerCase().split(' / ')[0].trim(); if (SE_AI_SOURCES.find(x => x[1].test(src))) t += Number(r.s) || 0; });
+        const full = days >= 330;
+        return { visits: Math.round(full ? t : t * 365 / days), measured: true, basis: `AI assistant visits counted in your Google Analytics, ${full ? 'last 12 months' : days + ' days, scaled to a year'}` };
+      }
+    }
+  } catch (e){ console.warn('[ai-visits]', e.message); }
+  return { visits: Math.round(organicClicks * SE_PLAN.aiPer100 / 100), measured: false, basis: `an industry benchmark of ${SE_PLAN.aiPer100} AI assistant visits per 100 Google clicks, because your analytics history is not on file` };
+}
 function seLostRevenue(accountId, latestDay){
   const res = { ready: false, vpc: seValuePerClick(accountId), assumptions: SE_MARKET, today: null, forward: [], notes: [] };
   if (!latestDay) return res;
@@ -36461,11 +36505,21 @@ function seLostRevenue(accountId, latestDay){
     const baseClicks = b.days >= 330 ? b.clicks : Math.round(b.clicks * 365 / b.days);
     res.baseClicks = baseClicks; res.baseDays = b.days; res.baseAnnualised = b.days < 330;
     const cum = (rate, months) => { const m = Math.pow(1 - rate, 1 / 12); let s = 0; for (let k = 1; k <= months; k++) s += (1 - Math.pow(m, k)); return baseClicks / 12 * s; };
+    const geo = seAiVisits(accountId, baseClicks); res.plan = Object.assign({ aiBasis: geo.basis, aiMeasured: geo.measured }, SE_PLAN);
     res.forward = SE_MARKET.scenarios.map(sc => { const r = sc.ratePct / 100; const c12 = Math.round(cum(r, 12)), c24 = Math.round(cum(r, 24));
-      return { key: sc.key, label: sc.label, ratePct: sc.ratePct, note: sc.note, exitClicks12: Math.round(baseClicks * (1 - r)), exitClicks24: Math.round(baseClicks * Math.pow(1 - r, 2)), lostClicks12: c12, lostClicks24: c24, lostRevenue12: vpc != null ? Math.round(c12 * vpc) : null, lostRevenue24: vpc != null ? Math.round(c24 * vpc) : null,
-        // Revenue Opportunity over 3 years, search volume held flat: what is at stake each year, and the conservative share (half) the work protects.
-        years: vpc != null ? [1, 2, 3].map(y => { const at = (cum(r, 12 * y) - cum(r, 12 * (y - 1))) * vpc; return { year: y, atStake: Math.round(at), opportunity: Math.round(at / 2), seoClicks: Math.round(baseClicks - (cum(r, 12 * y) - cum(r, 12 * (y - 1)))), seoRevenue: Math.round(baseClicks * vpc - at) }; }) : null }; });
-    res.forward.forEach(f => { if (f.years){ f.todayClicks = baseClicks; f.todayRevenue = Math.round(baseClicks * vpc); f.atStake36 = f.years.reduce((a, x) => a + x.atStake, 0); f.opportunity36 = f.years.reduce((a, x) => a + x.opportunity, 0); } });
+      const f = { key: sc.key, label: sc.label, ratePct: sc.ratePct, note: sc.note, exitClicks12: Math.round(baseClicks * (1 - r)), exitClicks24: Math.round(baseClicks * Math.pow(1 - r, 2)), lostClicks12: c12, lostClicks24: c24, lostRevenue12: vpc != null ? Math.round(c12 * vpc) : null, lostRevenue24: vpc != null ? Math.round(c24 * vpc) : null, years: null };
+      if (vpc == null) return f;
+      // Three years, search volume held flat: doing nothing against doing the Search Everywhere work.
+      f.todayClicks = baseClicks; f.todayRevenue = Math.round(baseClicks * vpc); f.todayGeoVisits = geo.visits; f.todayGeoRevenue = Math.round(geo.visits * vpc);
+      f.years = [1, 2, 3].map(y => {
+        const lost = cum(r, 12 * y) - cum(r, 12 * (y - 1)), atStake = Math.round(lost * vpc), seoRevenue = Math.round(baseClicks * vpc - lost * vpc);
+        const aeo = Math.round(lost * vpc * SE_PLAN.aeoShare), geoVisits = Math.round(geo.visits * Math.pow(1 + SE_PLAN.geoGrowth, y)), geoRevenue = Math.round(geo.visits * Math.pow(1 + SE_PLAN.geoGrowth, y) * vpc);
+        const doNothing = seoRevenue + f.todayGeoRevenue, withWork = seoRevenue + aeo + geoRevenue;
+        return { year: y, atStake, seoClicks: Math.round(baseClicks - lost), seoRevenue, aeo, geoVisits, geoRevenue, doNothing, withWork, opportunity: withWork - doNothing };
+      });
+      const sum = k => f.years.reduce((a, x) => a + x[k], 0);
+      f.atStake36 = sum('atStake'); f.doNothing36 = sum('doNothing'); f.withWork36 = sum('withWork'); f.opportunity36 = sum('opportunity');
+      return f; });
   } else res.notes.push('Fewer than 60 days of organic clicks are on file, so the forward view is not shown.');
   res.ready = vpc != null && !!(res.today && res.forward.length);
   if (vpc == null) res.notes.push('Revenue per click needs: ' + res.vpc.missing.join(', ') + '. Clicks are shown without a dollar value until those are on file.');
@@ -42578,15 +42632,16 @@ function vlTrack(req, res){
   } catch (e){}
 }
 {
-  let last = Date.now(), n = vlDbStat.n, ms = vlDbStat.ms;
+  let last = Date.now(), n = vlDbStat.n, ms = vlDbStat.ms, cpu = process.cpuUsage();
   const watch = setInterval(() => {
     const now = Date.now(), frozen = now - last - 1000;
+    const used = process.cpuUsage(cpu), cpuSec = (used.user + used.system) / 1e6;
     if (frozen >= 3000){
-      const line = `[stall] server was frozen for ${(frozen / 1000).toFixed(1)}s; ${vlDbStat.n - n} database calls, ${((vlDbStat.ms - ms) / 1000).toFixed(1)}s in the database; last statement: ${vlDbStat.sql || 'none'}; open requests: ${[...vlOpen.values()].map(r => r.what).slice(0, 6).join(', ') || 'none (background job)'}`;
+      const line = `[stall] server was frozen for ${(frozen / 1000).toFixed(1)}s; ${vlDbStat.n - n} database calls, ${((vlDbStat.ms - ms) / 1000).toFixed(1)}s in the database; ${cpuSec.toFixed(1)}s of processor time; role ${VL_ROLE}; last statement: ${vlDbStat.sql || 'none'}; open requests: ${[...vlOpen.values()].map(r => r.what).slice(0, 6).join(', ') || 'none (background job)'}`;
       vlNote(line);
       if (frozen >= 8000 && process.uptime() > 90) setImmediate(() => alertSend({ source: 'server', where: 'server frozen', message: line.slice(8) }));
     }
-    last = now; n = vlDbStat.n; ms = vlDbStat.ms;
+    last = now; n = vlDbStat.n; ms = vlDbStat.ms; cpu = process.cpuUsage();
   }, 1000);
   if (watch.unref) watch.unref();
 }
