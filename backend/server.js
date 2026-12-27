@@ -21343,6 +21343,7 @@ const FD_REGISTRY = [
   { key: 'se-name-voice', mount: 'se-name-voice', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], tab: 'brand', tabLabel: 'Customer Experiences', title: 'Brand name and voice quality', subjects: ['channel'], needs: ['list'], words: ['brand quality','name consistency','voice check','brand voice on website'] },
   { key: 'se-brand-checks', mount: 'se-brand-checks', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], tab: 'brand', tabLabel: 'Organic Performance', title: 'Brand checks', subjects: ['channel'], needs: ['list'], words: ['brand checks','brand consistency','name spelling','website brand check'] },
   { key: 'se-ai-answers', mount: 'se-ai-answers', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], tab: 'brand', tabLabel: 'Organic Performance', title: 'AI answers: your citations and competitors', subjects: ['channel'], needs: ['list','compare','number'], words: ['ai answers','citations','cited in ai','geo','aeo','competitors in ai answers','share of voice','chatgpt','perplexity'] },
+  { key: 'se-exec', mount: 'se-exec', functions: ['Marketing','Media Science'], roles: ['Executive','Marketer','Analyst'], tab: 'brand', tabLabel: 'Organic Performance', title: 'Organic Growth: executive report', subjects: ['channel'], needs: ['number','list','compare'], words: ['executive report','organic growth','c-suite','president','cmo','chief digital officer','board report','executive summary','search summary'] },
   { key: 'se-lost-revenue', mount: 'se-lost-revenue', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], tab: 'brand', tabLabel: 'Organic Performance', title: 'Search Everywhere Revenue Opportunity', subjects: ['channel'], needs: ['number','trend','compare'], words: ['revenue opportunity','search opportunity','lost revenue','revenue at risk','lost search revenue','search shift','ai search impact','traditional search decline'] },
   { key: 'se-ai-trend', mount: 'se-ai-trend', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], tab: 'brand', tabLabel: 'Organic Performance', title: 'AI answers: citation trend', subjects: ['channel'], needs: ['number','trend','compare'], words: ['ai citation trend','ai visibility trend','citations over time','geo trend','cited in ai answers over time'] },
   { key: 'se-ai-accuracy', mount: 'se-ai-accuracy', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], tab: 'brand', tabLabel: 'Organic Performance', title: 'AI answers checked against your facts', subjects: ['channel'], needs: ['number','trend','compare'], words: ['ai accuracy','wrong price in ai','ai misinformation','approved facts check','ai hallucination','aeo accuracy'] },
@@ -21567,7 +21568,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-sepack-97';
+const BUILD_STAMP = '2026-12-31-sepack-100';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -26004,13 +26005,22 @@ createTableIfNeeded(`
     createdAt TEXT NOT NULL
   );
 `);
-const BRAIN_DUMP_SECTIONS = ['strategy', 'brand', 'growth', 'analysis', 'learnings'];
+const BRAIN_DUMP_SECTIONS = ['organic', 'strategy', 'brand', 'growth', 'analysis', 'learnings'];
 function bdWeekStart(d){ const x = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate())); const dow = x.getUTCDay(); x.setUTCDate(x.getUTCDate() - ((dow + 6) % 7)); return x.toISOString().slice(0, 10); }
 function bdMonthName(k){ const m = /^(\d{4})-(\d{2})$/.exec(String(k)); return m ? ['January','February','March','April','May','June','July','August','September','October','November','December'][Number(m[2]) - 1] + ' ' + m[1] : String(k); }
 function bdMoney(n){ if (n == null) return null; const a = Math.abs(n); if (a >= 1e6) return `$${(n / 1e6).toFixed(a >= 1e7 ? 1 : 2)}M`; if (a >= 1e3) return `$${Math.round(n / 1e3)}K`; return `$${Math.round(n)}`; }
 function bdDays(dateStr, now){ if (!dateStr) return null; const a = new Date(String(dateStr).slice(0, 10) + 'T00:00:00Z'); if (isNaN(a)) return null; return Math.round((a.getTime() - Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate())) / 86400000); }
 function buildBrainDumpFacts(accountId, now, prevFacts){
   const F = {};
+  // Organic growth: what changed this week in unpaid search, AI answers, reputation and the website.
+  try {
+    const account = db.prepare('SELECT * FROM accounts WHERE accountId = ?').get(accountId);
+    const v = seDashboard({ url: '/', headers: {} }, accountId, account);
+    const w = seWeeklyOrganic(v, prevFacts && prevFacts.organic && prevFacts.organic.snapshot);
+    const c = v.page && v.page.cards && v.page.cards.clicks;
+    const lines = w.bullets.slice(); if (w.open) lines.push(`${w.open} organic growth plan${w.open === 1 ? ' is' : 's are'} waiting for approval.`);
+    F.organic = { metric: { label: 'Unpaid Google clicks', value: c ? c.value : null, display: c ? `${Math.round(c.value).toLocaleString('en-US')}${c.changePct != null ? ` (${c.changePct >= 0 ? '+' : ''}${c.changePct}% vs last year)` : ''}` : 'Not on file yet' }, lines, bullets: w.bullets, snapshot: w.snapshot, outliers: [], links: [{ label: 'Executive report', report: 'se-exec' }, { label: 'Search Everywhere', step: 'searchDash' }] };
+  } catch (e){ console.warn('[brain-dump] organic:', e && e.message); F.organic = { metric: { label: 'Unpaid Google clicks', value: null, display: 'Unavailable' }, lines: ['The organic growth numbers could not be read this week.'], bullets: [], outliers: [], links: [{ label: 'Search Everywhere', step: 'searchDash' }] }; }
   // Strategy: forecast trend toward the plan target.
   try {
     const fc = buildStoryForecastVsTarget(accountId, { asOf: now });
@@ -26146,6 +26156,7 @@ function bdNumbers(t){ return (String(t).match(/\d[\d,]*\.?\d*/g) || []).map(x =
 // Model per section: BRAIN_DUMP_MODEL_<SECTION> overrides BRAIN_DUMP_MODEL, which defaults to the standard model (ANTHROPIC_STANDARD_MODEL).
 // Set BRAIN_DUMP_MODEL to compare another model on the same facts without changing code.
 const BD_SECTION_GUIDE = {
+  organic: 'State the one or two most important changes in organic growth this week and what needs attention.',
   strategy: 'Say where the forecast stands against the plan target and whether it moved since last week. Name any outlier plainly.',
   brand: 'Lead with the Relevance Score and its direction, then creative that is due or late, then any voice or copy contest picks.',
   growth: 'Lead with campaign readiness for the next 30 days, then what is blocking the rest.',
@@ -27245,14 +27256,16 @@ const TEAM_ASK_RE = /\b(team|teammates?|members?|colleagues?|invite|invit\w*|ros
 function brainDumpContextBlock(accountId, question){
   const d = readBrainDump(accountId);
   if (!d || !d.posted) return 'BRAIN DUMP: no edition posted yet. If asked to read it, say it has not been posted this week and offer to run it from the Brain Dump page.';
-  const titles = { strategy: 'Strategy', brand: 'Customer Experiences', growth: 'Growth and Performance', analysis: 'Media Science', learnings: 'AI Brain learnings' };
-  const lines = [`BRAIN DUMP (the weekly edition for the week of ${d.weekStart}, posted ${String(d.postedAt || '').slice(0, 10)}). When the person asks you to read, present, brief or summarize the Brain Dump, or what changed this week, present these sections in order in plain spoken sentences: Strategy, Customer Experiences, Growth and Performance, Media Science, AI Brain learnings, then news from outside. Lead each with its headline number, keep each to two or three sentences unless asked for more, say no markdown, and offer to go deeper on any section. Everything below is this account's own posted commentary; do not add figures that are not here.`];
+  const titles = { organic: 'Organic Growth', strategy: 'Strategy', brand: 'Customer Experiences', growth: 'Growth and Performance', analysis: 'Media Science', learnings: 'AI Brain learnings' };
+  const lines = [`BRAIN DUMP (the weekly edition for the week of ${d.weekStart}, posted ${String(d.postedAt || '').slice(0, 10)}). When the person asks you to read, present, brief or summarize the Brain Dump, or what changed this week, present these sections in order in plain spoken sentences: Organic Growth, Strategy, Customer Experiences, Growth and Performance, Media Science, AI Brain learnings, then news from outside. Lead each with its headline number, keep each to two or three sentences unless asked for more, say no markdown, and offer to go deeper on any section. Everything below is this account's own posted commentary; do not add figures that are not here.`];
   Object.keys(titles).forEach(k => {
     const f = (d.facts || {})[k]; const t = (d.text || {})[k] || (f && Array.isArray(f.lines) ? f.lines.join(' ') : '');
     if (!f && !t) return;
     const m = (f && f.metric) || {};
     lines.push(`- ${titles[k]}${m.label ? ` (${m.label}: ${m.display || 'n/a'})` : ''}: ${String(t).slice(0, 900)}`);
   });
+  const obs = (d.facts && d.facts.organic && d.facts.organic.bullets) || [];
+  if (obs.length) lines.push('- Organic growth observations this week: ' + obs.join(' '));
   const chg = (d.facts && d.facts._changes) || [];
   if (chg.length) lines.push('- Since the last edition: ' + chg.slice(0, 6).join(' '));
   const news = (d.external && Array.isArray(d.external.news)) ? d.external.news : [];
@@ -36640,7 +36653,7 @@ function seTechnical(accountId, health, all){
     if (a){ const j = JSON.parse(aliasVal(a, 'auditJson') || '{}'); const g = {};
       (j.issues || []).forEach(i => { const k = (i.area || 'Site') + '|' + i.severity + '|' + (i.type || ''); const o = g[k] = g[k] || { area: i.area || 'Site', severity: i.severity, n: 0, first: i }; o.n += i.count || 1; });
       const wide = o => o.first.type && j.pagesChecked > 4 && o.n >= j.pagesChecked * 0.8;
-      Object.values(g).forEach(o => items.push({ title: wide(o) ? `Site wide: ${o.first.finding} (${o.n} pages)` : `${o.area}: ${o.first.finding}${o.first.type ? ' (' + o.n + ' page' + (o.n === 1 ? '' : 's') + ')' : o.n > 1 ? ' (and ' + (o.n - 1) + ' more page' + (o.n === 2 ? '' : 's') + ')' : ''}`, action: (wide(o) ? 'Fix once in the page template, not page by page. ' : '') + (o.first.recommendation || '') + (o.first.visits > 0 ? ' The affected pages had ' + gscFmt(o.first.visits) + ' search visits in the latest Search Console data.' : ''), source: 'Site scan, ' + String(aliasVal(a, 'ranAt') || '').slice(0, 10), level: o.severity, score: (lv[o.severity] || 1) + (j.visitTotal && o.first.visits != null ? Math.min(0.9, o.first.visits / j.visitTotal) : Math.min(0.09, o.n / 5000)), kind: 'scan', key: 'scan:' + o.area + '|' + o.severity + (o.first.type ? '|' + o.first.type : '') })); }
+      Object.values(g).forEach(o => items.push({ visits: Number(o.first.visits) || 0, title: wide(o) ? `Site wide: ${o.first.finding} (${o.n} pages)` : `${o.area}: ${o.first.finding}${o.first.type ? ' (' + o.n + ' page' + (o.n === 1 ? '' : 's') + ')' : o.n > 1 ? ' (and ' + (o.n - 1) + ' more page' + (o.n === 2 ? '' : 's') + ')' : ''}`, action: (wide(o) ? 'Fix once in the page template, not page by page. ' : '') + (o.first.recommendation || '') + (o.first.visits > 0 ? ' The affected pages had ' + gscFmt(o.first.visits) + ' search visits in the latest Search Console data.' : ''), source: 'Site scan, ' + String(aliasVal(a, 'ranAt') || '').slice(0, 10), level: o.severity, score: (lv[o.severity] || 1) + (j.visitTotal && o.first.visits != null ? Math.min(0.9, o.first.visits / j.visitTotal) : Math.min(0.09, o.n / 5000)), kind: 'scan', key: 'scan:' + o.area + '|' + o.severity + (o.first.type ? '|' + o.first.type : '') })); }
   } catch (e){}
   ((health && health.issues) || []).filter(i => i.tier === 'fix' || i.tier === 'check').slice(0, all ? 50 : 4).forEach(i => items.push({ title: `${i.pages} page${i.pages === 1 ? '' : 's'} not indexed: ${i.reason}`, action: i.tier === 'fix' ? 'Fix' : 'Check', source: 'Search Console index report', level: i.tier === 'fix' ? 'high' : 'medium', score: (i.tier === 'fix' ? 3 : 2) + Math.min(0.9, (i.pages || 0) / 200), kind: 'index', key: 'index:' + i.reason }));
   const keys = seTechKeys();
@@ -36720,7 +36733,7 @@ function seDashboard(req, accountId, account){
   out.aiAnswers = ai ? { providers: ai.providers, totals: ai.totals, perProvider: ai.perProvider, lastRun: ai.lastRun, running: ai.running, competitorShare: ai.competitorShare, topHosts: (ai.topHosts || []).slice(0, 5), asked: seAskedQuestions(accountId) } : null;
   out.opportunity = opp ? { configured: opp.configured, competitors: opp.competitors, totals: opp.totals, opportunities: (opp.opportunities || []).slice(0, 5), lostQuestions: (opp.lostQuestions || []).slice(0, 5), share: opp.share, lastRun: opp.lastRun, thin: opp.thin } : null;
   out.week = seWeek(accountId, account, status.latestDay, ai, opp);
-  out.aiPlan = seAnswerPlan(account || {}, opp); out.aiPlanProject = sePlanProject(accountId, 'answersplan');
+  out.aiPlan = seAnswerValue(accountId, seAnswerPlan(account || {}, opp)); out.aiPlanProject = sePlanProject(accountId, 'answersplan');
   out.technical = seTechnical(accountId, page && page.health);
   out.content = seContent(accountId, opp);
   out.lostRevenue = seLostRevenue(accountId, status.latestDay);
@@ -36738,9 +36751,11 @@ function seDashboard(req, accountId, account){
   try { const f = db.prepare("SELECT COUNT(*) AS n FROM search_questions WHERE accountId = ? AND status = 'approved'").get(accountId); out.faqApproved = f ? Number(f.n) || 0 : 0; } catch (e){ out.faqApproved = 0; }
   out.insights = seInsights(accountId, account);
   out.fixPlans = seFixPlans(accountId, account || {}, { ins: out.insights, technical: out.technical, page: out.page, lost: out.lostRevenue });
+  seHealthValue(accountId, out.fixPlans['se-health'], (out.technical || []).slice(0, 5));
   out.copyDrafts = seCopyDrafts(accountId);
   Object.keys(out.fixPlans).forEach(k => seProjectValue(accountId, 'fix:' + k, out.fixPlans[k]));
   out.fixProjects = {}; Object.keys(out.fixPlans).forEach(k => { out.fixProjects[k] = sePlanProject(accountId, 'fix:' + k); });
+  try { out.exec = seExecutive(out); } catch (e){ console.warn('[se-exec]', e && e.message); }
   out.recommend = seRecommend(accountId, account, { ai: out.aiAnswers, opp: out.opportunity, lost: out.lostRevenue, ins: out.insights });
   try { out.cardScores = seCardScores(accountId, page && !page.empty ? page : null, ai && ai.totals); } catch (e){ console.warn('[se-dashboard] scores failed:', e.message); }
   return out;
@@ -37092,7 +37107,8 @@ function seTaskTitle(st){ return (st.when + ', ' + st.owner + ': ' + st.title).s
 function sePlanApprove(accountId, actor, key, plan, name, note){
   if (!plan) return { error: 'There is nothing to act on yet.' };
   if (sePlanProject(accountId, key)) return { ok: true, already: true };
-  const who = actor || 'Verilume', now = new Date().toISOString(), text = 'Approved by ' + who + ' on ' + now.slice(0, 10) + '. ' + note;
+  const who = actor || 'Verilume', now = new Date().toISOString(), money = n => '$' + Math.round(n).toLocaleString('en-US'), worth = plan.value ? 'up to ' + money(plan.value) + ' a year (estimate)' : plan.atStake ? money(plan.atStake) + ' a year of current search revenue exposed' : 'no dollar figure can be measured yet', hard = plan.effort >= 4 ? 'Hard' : plan.effort >= 3 ? 'Medium' : 'Easy';
+  const text = 'Problem: ' + String(plan.description || name).slice(0, 500) + ' Value: ' + worth + '. Difficulty: ' + hard + '. Approved by ' + who + ' on ' + now.slice(0, 10) + '. ' + note;
   const held = sePlanRow(accountId, key);
   if (held){ db.prepare('UPDATE marketing_projects SET status = ?, notes = ?, updated = ? WHERE id = ? AND accountId = ?').run('In progress', text.slice(0, 1000), now, held.id, accountId); return { ok: true }; }
   sePlanCreate(accountId, actor, key, plan, name, text, 'In progress');
@@ -37105,7 +37121,7 @@ function seCopyDrafts(accountId){
 // The plan behind a Prioritize Execution panel, with the key and name its Search Projects entry uses.
 function sePlanFor(req, accountId, account, kind){
   if (kind === 'redditplan') return { key: 'redditplan', name: 'Reddit reputation response', plan: seReddit(accountId, account).plan };
-  if (kind === 'answersplan'){ let opp = null; try { opp = aicOpportunity(accountId, account); } catch (e){} return { key: 'answersplan', name: 'Get cited in AI answers', plan: seAnswerPlan(account, opp) }; }
+  if (kind === 'answersplan'){ let opp = null; try { opp = aicOpportunity(accountId, account); } catch (e){} return { key: 'answersplan', name: 'Get cited in AI answers', plan: seAnswerValue(accountId, seAnswerPlan(account, opp)) }; }
   if (kind.startsWith('fix_')){ const k = kind.slice(4); const d = seDashboard(req, accountId, account); const p = d.fixPlans && d.fixPlans[k]; return { key: 'fix:' + k, name: p ? p.name : '', plan: p }; }
   return { plan: null };
 }
@@ -37156,6 +37172,28 @@ async function seDraftCopy(req, accountId, account, actor, body){
   db.prepare('INSERT INTO search_copy_drafts (id, accountid, plankey, steptitle, taskid, draftjson, createdat, createdby) VALUES (?, ?, ?, ?, ?, ?, ?, ?)').run(generateId('SCD'), accountId, kind, st.title, task ? task.id : null, JSON.stringify(draft), new Date().toISOString(), actor || 'Verilume');
   return { ok: true, draft };
 }
+// What the lost questions could be worth in a year. An estimate with every assumption shown; no figure when the data is missing.
+function seAnswerValue(accountId, plan){
+  if (!plan) return plan;
+  try {
+    const vpc = seValuePerClick(accountId).valuePerClick; if (!vpc) return plan;
+    const seen = {}; gscQuestionList(accountId).forEach(q => { seen[gscNorm(q.question)] = Number(q.impressions) || 0; });
+    const u = db.prepare("SELECT periodStart, periodEnd FROM gsc_uploads WHERE accountId = ? AND kind = 'queries' ORDER BY uploadedAt DESC LIMIT 1").get(accountId);
+    const days = u ? Math.round((Date.parse(String(aliasVal(u, 'periodEnd')).slice(0, 10)) - Date.parse(String(aliasVal(u, 'periodStart')).slice(0, 10))) / 864e5) + 1 : 0; if (!(days > 0)) return plan;
+    const imp = plan.steps.reduce((t, st) => t + (st.keyword ? seen[gscNorm(st.keyword)] || 0 : 0), 0);
+    const value = Math.round(imp * (365 / days) * SE_TOP3_SHARE * vpc);
+    if (value > 0) Object.assign(plan, { value, valueBasis: 'Estimate: how often these questions were seen on Google in a year, times ' + Math.round(SE_TOP3_SHARE * 100) + '% clicking through to you (assumption), times your revenue per organic visit.' });
+  } catch (e){ console.warn('[se-answer-value]', e && e.message); }
+  return plan;
+}
+// Today's search revenue that lands on the pages with technical problems. It is what is exposed, not what will be gained.
+function seHealthValue(accountId, plan, items){
+  if (!plan) return;
+  try {
+    const v = seVisits(accountId); const n = Math.max(0, ...(items || []).map(i => Number(i.visits) || 0));
+    if (v.perVisit && v.days && n > 0) Object.assign(plan, { atStake: Math.round(n * (365 / v.days) * v.perVisit), valueBasis: 'Current yearly search revenue on the pages hit by the largest of these problems. It is revenue exposed, not a promised gain.' });
+  } catch (e){ console.warn('[se-health-value]', e && e.message); }
+}
 function seAnswerPlan(account, opp){
   const lost = ((opp && opp.lostQuestions) || []).slice(0, 5); if (!lost.length) return null;
   const brand = seCleanCompany(account.company) || 'your company';
@@ -37164,7 +37202,7 @@ function seAnswerPlan(account, opp){
   if (hosts.length) steps.push({ copy: true, title: 'Get included on the sites the assistants rely on', owner: 'PR and Communications', when: 'Weeks 3 to 6', how: ['Open each of these sites and see how it covers your competitors: ' + hosts.slice(0, 6).join(', ') + '.', 'Directory or review site: claim or create your profile and correct every detail.', 'Publisher: send the editor one useful, factual pitch with something new, such as data or an expert.', 'Do not pay for undisclosed mentions or write your own reviews.'], template: 'Hello [name], your piece on [topic] covers [subject]. ' + brand + ' can add [specific fact, data or expert]. Would that be useful for an update? [your name and contact]', done: 'Each site has a profile, a pitch sent or a note saying why not.' });
   steps.push({ title: 'Make sure assistants can read the new pages', owner: 'Web team', when: 'Week 4', how: ['Confirm each page loads without sign-in and is not blocked in robots.txt.', 'Add it to the sitemap and ask your web team to submit it in Google Search Console.'], done: 'Every new page is in the sitemap and open to crawlers.' });
   steps.push({ title: 'Check the answers again', owner: 'Marketing', when: 'Every week', how: ['The AI answers check runs weekly. Open this report and compare the questions where you are cited.', 'Allow several weeks. Rework any answer that is still not cited.'], done: 'Four weekly checks reviewed.' });
-  return { steps, impact: 4, effort: 3, urgency: 3, description: 'AI assistants name or cite competitors, not you, on ' + lost.length + ' question' + (lost.length === 1 ? '' : 's') + ' customers ask.' };
+  return { steps, impact: 4, effort: 3, urgency: 3, description: 'AI assistants name or cite competitors, not you, on ' + lost.length + ' question' + (lost.length === 1 ? '' : 's') + ' people search on Google.' };
 }
 // The same Prioritize Execution panel for every Search Everywhere report with work a team can do (project work, not media spend).
 // Impact, effort and urgency are rule-based estimates, 1 to 5. A report gets a plan only when its saved data shows something to fix.
@@ -43492,6 +43530,90 @@ function seDashSpec(req, accountId){
   if (!spec){ let memberId = 'account'; try { const s = authenticate(req); if (s && s.memberId) memberId = s.memberId; } catch (e){} try { spec = getUserPref(accountId, memberId, 'dateRange'); } catch (e){} }
   return spec || null;
 }
+// ---- Executive Organic Growth report. Built only from the saved Search Everywhere dashboard data, so it matches the detail reports. ----
+// A figure appears only when its report has data. Nothing is estimated here that a detail report does not already estimate.
+const SE_EXEC_OWNERS = { p: 'President', m: 'Chief Marketing Officer', d: 'Chief Digital Officer' };
+function seExecutive(v){
+  const x = { headline: '', revenue: null, scorecard: [], findings: [], decisions: [], execution: null, missing: [] };
+  const n = a => Math.round(Number(a) || 0).toLocaleString('en-US'), money = a => '$' + n(a);
+  const run = f => { try { f(); } catch (e){ console.warn('[se-exec]', e && e.message); } };
+  const row = (area, metric, value, note, report) => x.scorecard.push({ area, metric, value, note: note || '', report });
+  const find = (rank, owner, title, text, report) => x.findings.push({ rank, owner: SE_EXEC_OWNERS[owner], title, text, report });
+  const miss = (name, report) => x.missing.push({ name, report });
+  const ins = v.insights || {}, page = v.page && !v.page.empty ? v.page : null, cards = page && page.cards || {};
+  const against = (c, unit) => c == null ? '' : (c === 0 ? 'Flat' : (c > 0 ? 'Up ' : 'Down ') + Math.abs(c) + (unit || '%')) + ' on the same dates last year';
+  run(() => { const lr = v.lostRevenue, base = lr && (lr.forward || []).find(f => f.key === 'base'); if (!base || !base.years || base.years[0].withWork == null){ miss('Revenue from search (needs web analytics and revenue data)', 'se-lost-revenue'); return; }
+    const last = base.years[base.years.length - 1], today = base.todayRevenue + base.todayGeoRevenue;
+    x.revenue = { today, doNothing: last.doNothing, withWork: last.withWork, opportunity36: base.opportunity36, years: base.years.map(y => ({ year: y.year, doNothing: y.doNothing, withWork: y.withWork })) };
+    x.headline = `Unpaid search and AI answers are worth about ${money(today)} a year. The planning estimate puts it at ${money(last.doNothing)} in year ${last.year} with no action and ${money(last.withWork)} with the work, ${money(base.opportunity36)} more over three years.`;
+    find(100, 'p', 'Search revenue depends on funding the work', `Over three years the difference between acting and not acting is ${money(base.opportunity36)} in gross revenue (planning estimate, not a forecast).`, 'se-lost-revenue'); });
+  // Demand
+  run(() => { const c = cards.clicks; if (!c){ miss('Search Console traffic', 'se-clicks'); return; } row('Demand', 'Unpaid Google clicks', n(c.value), against(c.changePct), 'se-clicks');
+    if (c.changePct != null && c.changePct <= -5) find(85, 'm', 'Fewer people are arriving from Google', `Unpaid clicks are down ${Math.abs(c.changePct)}% on the same dates last year.`, 'se-clicks'); });
+  run(() => { const c = cards.ctr; if (c && c.value != null){ row('Demand', 'Click rate from Google results', (c.value * 100).toFixed(1) + '%', against(c.changePts, ' points'), 'se-ctr'); if (c.changePts != null && c.changePts <= -0.3) find(70, 'm', 'Google shows you but fewer people click', `Click rate is down ${Math.abs(c.changePts)} points. AI answers on the results page and weak titles are the usual causes.`, 'se-ctr'); } });
+  run(() => { const c = cards.impressions; if (c) row('Demand', 'Times shown on Google', n(c.value), against(c.changePct), 'se-ctr'); });
+  run(() => { const c = cards.nonBrandShare; if (!c){ miss('Brand and non-brand split (confirm brand names)', 'se-brand'); return; } row('Demand', 'Clicks from people not searching your name', c.value + '%', 'The share that reaches new buyers', 'se-brand');
+    if (c.value < 25) find(65, 'm', 'Search mostly reaches people who already know you', `Only ${c.value}% of search clicks come from searches without your name.`, 'se-brand'); });
+  run(() => { const a = page && page.ai; if (a && a.impressions) row('Demand', 'Times shown in Google AI features', n(a.impressions), 'Since ' + String(a.startedOn || a.from || '').slice(0, 10), 'se-ai-google'); });
+  run(() => { const r = ins.referrals; if (!r || !r.ready){ miss('Visits from AI assistants (needs web analytics)', 'se-referrals'); return; } row('Demand', 'Visits from AI assistants, 90 days', n(r.aiSessions), r.aiPrior > 0 ? `${n(r.aiPrior)} in the 90 days before` : 'No earlier period to compare', 'se-referrals'); });
+  run(() => { const k = ins.ranks, rows = (k && k.rows) || []; if (!rows.length){ miss('Google page one positions', 'se-rankings'); return; } const on = rows.filter(r => r.you && r.you <= 10).length, three = rows.filter(r => r.you && r.you <= 3).length;
+    row('Demand', 'Tracked searches on Google page one', `${n(on)} of ${n(rows.length)}`, `${n(three)} in the top three`, 'se-rankings'); if (on / rows.length < 0.5) find(60, 'm', 'Most priority searches are not on page one', `You appear on page one for ${n(on)} of ${n(rows.length)} tracked searches.`, 'se-rankings'); });
+  run(() => { const g = (ins.dfs || {})['keyword-gap']; if (g && g.rows && g.rows.length) row('Demand', 'Searches competitors rank for and you do not', n(g.rows.length) + (g.rows.length >= 100 ? '+' : ''), 'Largest by search volume are listed in the report', 'se-keyword-gap'); });
+  ['bing', 'yahoo'].forEach(e => run(() => { const g = (ins.engines || {})[e], rows = (g && g.rows) || []; if (!rows.length) return; row('Demand', `Tracked searches on ${g.name} page one`, `${n(rows.filter(r => r.you && r.you <= 10).length)} of ${n(rows.length)}`, '', 'se-' + e); }));
+  // AI visibility
+  run(() => { const t = v.aiAnswers && v.aiAnswers.totals; if (!t || !t.questions){ miss('AI answer checks', 'se-ai-answers'); return; } row('AI answers', 'Questions where AI answers link to your site', `${n(t.cited)} of ${n(t.questions)}`, `${n(t.mentioned)} name you without a link, ${n(t.absent)} leave you out`, 'se-ai-answers');
+    if (t.cited / t.questions < 0.5) find(90, 'm', 'AI assistants rarely send buyers to you', `Your site is linked in answers to ${n(t.cited)} of ${n(t.questions)} questions people search.`, 'se-ai-answers'); });
+  run(() => { const w = ins.trend && ins.trend.weeks || []; if (w.length < 2) return; const a = w[w.length - 1], b = w[w.length - 2], d = Math.round((a.citedPct - b.citedPct) * 100); row('AI answers', 'Answers linking to you, latest week', Math.round(a.citedPct * 100) + '%', (d === 0 ? 'Flat' : (d > 0 ? 'Up ' : 'Down ') + Math.abs(d) + ' points') + ' on the week before', 'se-ai-trend'); });
+  run(() => { const t = v.opportunity && v.opportunity.totals; if (t && t.questions && t.lost) find(88, 'm', 'Competitors are being recommended in your place', `A competitor appears and your site is not linked in ${n(t.lost)} of ${n(t.questions)} questions.`, 'se-ai-answers'); });
+  run(() => { const a = ins.accuracy; if (!a || !a.facts){ miss('AI accuracy check (needs approved brand facts)', 'se-ai-accuracy'); return; } if (!a.checked) return; row('AI answers', 'Answers that conflict with your facts', `${n(a.wrong)} of ${n(a.checked)}`, '', 'se-ai-accuracy');
+    if (a.wrong) find(95, 'p', 'AI assistants are stating wrong information about the company', `${n(a.wrong)} checked answer${a.wrong === 1 ? ' conflicts' : 's conflict'} with approved facts.`, 'se-ai-accuracy'); });
+  run(() => { const g = (ins.dfs || {})['ai-mode'], rows = (g && g.rows) || []; if (rows.length) row('AI answers', 'Searches where Google AI Mode links to you', `${n(rows.filter(r => r.cited).length)} of ${n(rows.length)}`, '', 'se-ai-mode'); });
+  run(() => { const g = (ins.dfs || {})['ai-mentions'], rows = (g && g.rows) || [], me = rows.find(r => r.own); if (!me || (me.google == null && me.chatgpt == null)) return; const tot = r => (r.google || 0) + (r.chatgpt || 0), best = rows.filter(r => !r.own).sort((a, b) => tot(b) - tot(a))[0];
+    row('AI answers', 'Brand mentions in AI answers', n(tot(me)), best ? `${best.name}: ${n(tot(best))}` : '', 'se-ai-mentions'); if (best && tot(best) > tot(me) * 1.2) find(62, 'm', `${best.name} is mentioned more often by AI`, `${n(tot(best))} mentions against your ${n(tot(me))}.`, 'se-ai-mentions'); });
+  run(() => { const r = ins.reddit; if (r && r.answers) row('AI answers', 'AI answers that draw on Reddit', Math.round(r.share * 100) + '%', `${n(r.priorityCount)} thread${r.priorityCount === 1 ? '' : 's'} worth a reply`, 'se-reddit');
+    if (r && r.direct && r.direct.ok && r.direct.tone === 'critical') find(80, 'p', 'Public discussion of the brand is mostly critical', 'Reddit discussion that AI assistants can draw on reads as mostly critical.', 'se-reddit'); });
+  // Reputation
+  run(() => { let any = false; Object.entries(ins.reviews || {}).forEach(([key, p]) => { const me = (p.businesses || []).find(b => b.own && b.rating != null); if (!me) return; any = true; const best = p.businesses.filter(b => !b.own && b.rating != null).sort((a, b) => b.rating - a.rating)[0];
+      row('Reputation', `${p.name} rating`, `${me.rating} (${n(me.total)} reviews)`, best ? `Best competitor: ${best.name}, ${best.rating}` : '', 'se-reviews-' + key);
+      if (best && best.rating - me.rating >= 0.2) find(72, 'p', `Review rating trails a competitor on ${p.name}`, `${me.rating} against ${best.rating} for ${best.name}.`, 'se-reviews-' + key);
+      if (me.lowNoReply) find(68, 'm', `Poor reviews are going unanswered on ${p.name}`, `${n(me.lowNoReply)} recent review${me.lowNoReply === 1 ? '' : 's'} of two stars or less ${me.lowNoReply === 1 ? 'has' : 'have'} no reply.`, 'se-reviews-' + key); });
+    if (!any) miss('Review ratings', 'se-reviews-google'); });
+  run(() => { const m = ins.mentions; if (m && m.ranAt){ const gone = (m.listings || []).filter(l => !l.found).length; row('Reputation', 'Outside sites AI uses when describing you', n(m.total), gone ? `${n(gone)} listing${gone === 1 ? '' : 's'} not seen` : '', 'se-mentions'); } });
+  run(() => { const g = (ins.dfs || {}).news, me = g && (g.rows || []).find(r => r.own); if (me && Array.isArray(me.items)) row('Reputation', 'Recent Google News results', n(me.items.length), '', 'se-news'); });
+  // Site and authority
+  run(() => { const h = page && page.health; if (h && h.indexed != null){ row('Website', 'Pages in Google', n(h.indexed), `${n(h.notIndexed)} not included`, 'se-health'); if (h.notIndexed > h.indexed) find(66, 'd', 'Google leaves out more pages than it includes', `${n(h.notIndexed)} pages are not indexed against ${n(h.indexed)} indexed.`, 'se-health'); } });
+  run(() => { const t = v.technical || []; if (!t.length) return; const high = t.filter(i => i.level === 'high'); row('Website', 'Priority technical problems', n(t.length), `${n(high.length)} rated high`, 'se-site-crawl');
+    if (high.length) find(82, 'd', 'Technical faults are holding pages back', `${n(high.length)} high priority problem${high.length === 1 ? '' : 's'}. First: ${String(high[0].title).slice(0, 140)}`, 'se-health'); });
+  run(() => { const s = ins.speed, ok = ((s && s.rows) || []).filter(r => r.ok && r.score != null); if (!ok.length) return; const slow = ok.filter(r => r.score < 50).length; row('Website', 'Tested pages that load slowly', `${n(slow)} of ${n(ok.length)}`, '', 'se-speed'); if (slow) find(55, 'd', 'Slow pages are costing visits', `${n(slow)} of ${n(ok.length)} tested pages score below 50 for speed.`, 'se-speed'); });
+  run(() => { const l = ins.links; if (l && l.ready !== false && (l.opportunities || []).length) row('Website', 'Key pages needing more internal links', n(l.opportunities.length), '', 'se-links'); });
+  run(() => { const g = (ins.dfs || {}).backlinks, rows = (g && g.rows) || [], me = rows.find(r => r.own && r.domains != null); if (!me){ miss('Links from other websites', 'se-backlinks'); return; } const best = rows.filter(r => !r.own && r.domains != null).sort((a, b) => b.domains - a.domains)[0];
+    row('Authority', 'Websites linking to you', n(me.domains), best ? `${best.name}: ${n(best.domains)}` : '', 'se-backlinks'); if (best && best.domains > me.domains * 1.5) find(50, 'm', `${best.name} has far more websites linking to it`, `${n(best.domains)} against your ${n(me.domains)}. Links from trusted sites raise both ranking and AI citation.`, 'se-backlinks'); });
+  // Decisions waiting: every Prioritize Execution plan.
+  const decide = (plan, done, report, owner) => { if (!plan || !plan.steps) return; x.decisions.push({ name: plan.name || report, problem: plan.description || '', value: plan.value || null, atStake: plan.atStake || null, difficulty: plan.effort >= 4 ? 'Hard' : plan.effort >= 3 ? 'Medium' : 'Easy', impact: plan.impact || 0, approved: !!done, report, owner: SE_EXEC_OWNERS[owner] }); };
+  run(() => Object.entries(v.fixPlans || {}).forEach(([k, p]) => decide(p, (v.fixProjects || {})[k], k, /health|speed|links|competitors|crawl/.test(k) ? 'd' : 'm')));
+  run(() => decide(v.aiPlan && Object.assign({ name: 'Get cited in AI answers' }, v.aiPlan), v.aiPlanProject, 'se-ai-answers', 'm'));
+  run(() => { const r = ins.reddit; if (r && r.plan) decide(Object.assign({ name: 'Reddit reputation response' }, r.plan), r.planProject, 'se-reddit', r.plan.legal ? 'p' : 'm'); });
+  x.decisions.sort((a, b) => (a.approved - b.approved) || ((b.value || b.atStake || 0) - (a.value || a.atStake || 0)) || b.impact - a.impact);
+  run(() => { const p = v.projects; if (!p) return; const o = v.lostRevenue && v.lostRevenue.projects; x.execution = { open: p.open, inProgress: p.inProgress, blocked: p.blocked, done: p.done, groups: (o && o.groups) || [] };
+    if (p.blocked) find(75, 'p', 'Approved work is blocked', `${n(p.blocked)} search project${p.blocked === 1 ? ' is' : 's are'} blocked and need a decision.`, 'se-lost-revenue');
+    else if (p.open && !p.inProgress) find(74, 'p', 'No search project is under way', `${n(p.open)} project${p.open === 1 ? ' is' : 's are'} open and none is in progress.`, 'se-lost-revenue'); });
+  x.findings.sort((a, b) => b.rank - a.rank); x.findings = x.findings.slice(0, 12);
+  if (!x.headline){ const c = cards.clicks; x.headline = c ? `Unpaid Google search brought ${n(c.value)} clicks in the period. A revenue view needs web analytics and revenue data.` : 'There is not enough data yet for an executive view. Connect the sources listed at the end.'; }
+  return x;
+}
+// The week's critical changes in organic growth, for the Brain Dump. Compares with the snapshot saved in the last edition.
+function seWeeklyOrganic(v, prev){
+  const ex = seExecutive(v), num = t => { const m = String(t).replace(/,/g, '').match(/-?\d+(\.\d+)?/); return m ? Number(m[0]) : null; };
+  const snap = {}; ex.scorecard.forEach(r => { snap[r.metric] = r.value; });
+  const changes = [];
+  if (prev) ex.scorecard.forEach(r => { const was = prev[r.metric]; if (was == null || was === r.value) return; const a = num(was), b = num(r.value); if (a == null || b == null || a === b) return; if (Math.abs(b - a) / Math.max(1, Math.abs(a)) < 0.03 && !/conflict|rating|problems|slowly/i.test(r.metric)) return; changes.push({ metric: r.metric, text: `${r.metric}: ${r.value}, was ${was} at the last edition.`, size: Math.abs(b - a) / Math.max(1, Math.abs(a)) }); });
+  changes.sort((a, b) => b.size - a.size);
+  const week = ((v.week && v.week.bullets) || []).slice().sort((a, b) => (a.tone === 'watch' ? 0 : 1) - (b.tone === 'watch' ? 0 : 1)).slice(0, 3).map(b => b.text);
+  const bullets = week.concat(changes.slice(0, 4).map(c => c.text));
+  if (!prev && ex.findings.length) ex.findings.slice(0, 2).forEach(f => bullets.push(`${f.title}. ${f.text}`));
+  if (!bullets.length) bullets.push(ex.scorecard.length ? 'No material change in organic growth since the last edition.' : 'There is not enough data yet to report on organic growth. Connect Search Console and web analytics in Train the Brain.');
+  return { bullets: bullets.slice(0, 6), snapshot: snap, open: ex.decisions.filter(d => !d.approved).length };
+}
 function seDashBuild(accountId, account, spec){
   const v = seDashboard({ url: '/', headers: {}, vlSpec: spec }, accountId, account);
   v.savedAt = new Date().toISOString(); v.updating = false;
@@ -43595,6 +43717,7 @@ function seDashServe(req, accountId, account){
           seDashRunning(accountId, v);
           if (v.aiAnswers) v.aiAnswers.asked = seAskedQuestions(accountId);
           try { if (v.lostRevenue) v.lostRevenue.projects = seProjectOutlook(accountId, v.lostRevenue); } catch (e){}
+          try { v.exec = seExecutive(v); } catch (e){ console.warn('[se-exec]', e && e.message); }
           v.savedAt = aliasVal(row, 'builtat');
           // A visit never rebuilds. The background pass rebuilds after a change, a new release or the 3 AM ET run.
           v.updating = false;
