@@ -21568,7 +21568,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-sepack-102';
+const BUILD_STAMP = '2026-12-31-sepack-103';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -37130,13 +37130,14 @@ const SE_DRAFT_SPECS = {
   seo: { label: 'SEO copy', needs: 'Win the Google listing and click. Use the search phrase naturally in the page title, heading and first sentence. Extras: "Subheadings" (3 to 5) and "Internal links to add" (describe the pages to link from and the link wording; never invent a web address).' },
   aeo: { label: 'AEO copy', needs: 'Be the answer shown or read aloud. The heading is the question a person asks. The public copy opens with a direct answer of 40 to 60 words, then supporting detail. Extras: "Short answer" and "Follow-up questions and answers" (3 to 5 pairs, one per line).' },
   geo: { label: 'GEO copy', needs: 'Be quoted and cited by AI assistants. Use self-contained factual sentences that name the company, with no vague claims. Extras: "Company facts block" (short sentences built only from approved facts), "How we compare" (criteria a buyer weighs; no claims about competitors) and "Proof to add" (sources, reviews or third party mentions to get).' },
+  marketing: { label: 'Marketing copy', needs: 'This is campaign or marketing material, not a web page. Return pageTitle and metaDescription as empty strings and images as an empty list unless a web page is one of the creative types. heading is the headline; publicCopy is the main message. Extras: one section for each creative type listed, labelled with its name and written to that format\'s length; if none are listed, give "Email version" and "Social post".' },
   partner: { label: 'Partner outreach', needs: 'Ask another organisation to mention or link to the company. The public copy is a paragraph the partner could publish. Extras: "Email subject" and "Outreach email" (under 150 words, with what the partner gets as a [bracketed placeholder] if unknown).' }
 };
 async function seWriteDraft(accountId, account, st){
   if (!process.env.ANTHROPIC_API_KEY) return { error: 'Drafting is not set up on the server.' };
   const facts = db.prepare("SELECT factText FROM brain_facts WHERE accountId = ? AND status = 'active'").all(accountId).map(x => String(aliasVal(x, 'factText') || '').trim()).filter(Boolean).map((x, i) => (i + 1) + '. ' + x).join('\n').slice(0, 6000);
   let voice = ''; try { voice = [voiceGuideFor(account), brandVoiceCriticalMessagesContext(account)].filter(Boolean).join('\n\n').slice(0, 5000); } catch (e){ console.warn('[se-copy voice]', e && e.message); }
-  const spec = SE_DRAFT_SPECS[st.workType === 'partnerships' ? 'partner' : SE_DRAFT_SPECS[st.goal] ? st.goal : 'seo'];
+  const spec = SE_DRAFT_SPECS[st.marketing ? 'marketing' : st.workType === 'partnerships' ? 'partner' : SE_DRAFT_SPECS[st.goal] ? st.goal : 'seo'];
   let out;
   try {
     out = await callClaudeForJSON({ model: ANTHROPIC_STANDARD_MODEL, maxTokens: 3000, timeoutMs: 80000, toolName: 'submit_copy', toolDescription: 'Submit draft web copy for one task.',
@@ -37155,7 +37156,8 @@ async function seProjectDraft(accountId, account, actor, projectId){
   if (!row) return { error: 'That project was not found.' };
   const name = String(row.name || ''); const q = name.match(/"([^"]+)"/);
   const item = marketingProjectsFor(accountId).find(x => x.id === projectId) || {};
-  const made = await seWriteDraft(accountId, account, { goal: item.goal, workType: item.workType, title: name, keyword: q ? q[1] : '', how: [String(row.notes || '').slice(0, 800) || 'Write the page or answer this task asks for.'] });
+  const marketing = !!item.area && item.area !== 'search';
+  const made = await seWriteDraft(accountId, account, { marketing, goal: item.goal, workType: item.workType, title: name, keyword: q ? q[1] : '', how: [String(row.notes || '').slice(0, 800) || 'Write the copy this task asks for.'].concat(marketing && item.assetTypes ? ['Creative types: ' + String(item.assetTypes).slice(0, 400)] : []) });
   if (made.error) return made;
   db.prepare("DELETE FROM search_copy_drafts WHERE accountid = ? AND plankey = 'project' AND steptitle = ?").run(accountId, projectId);
   db.prepare('INSERT INTO search_copy_drafts (id, accountid, plankey, steptitle, taskid, draftjson, createdat, createdby) VALUES (?, ?, ?, ?, ?, ?, ?, ?)').run(generateId('SCD'), accountId, 'project', projectId, null, JSON.stringify(made.draft), new Date().toISOString(), actor || 'Verilume');
