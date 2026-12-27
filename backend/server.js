@@ -8086,6 +8086,20 @@ function seProjectValues(accountId){
 // Identified needs become project rows: unfinished Train the Brain setup items and open Search Everywhere priorities.
 // Each carries a sourcekey so it is added once; when the need is met the row moves to Done. Ratings on search rows are seeded from the
 // priority (P1 urgency 5, P2 3, P3 2; High/Medium/Low impact 5/3/1) and can be changed by the team.
+// Once every page has been checked, untouched scan projects the audit no longer reports are archived, and the rest show the current count.
+const SCAN_REPLACED = 'Replaced by the full site audit.';
+function seTidyScanProjects(accountId, tech){
+  try {
+    const a = siteAudit(accountId); if (!a || a.createdBy !== 'full-crawl' || !JSON.parse(a.auditJson).deep) return;
+    const now = new Date().toISOString(), current = new Map(tech.filter(i => i.kind === 'scan' || i.kind === 'site').map(i => [i.board, i]));
+    db.prepare("SELECT id, sourcekey, name, status, notes FROM marketing_projects WHERE accountId = ? AND (sourcekey LIKE 'se:scan:%' OR sourcekey LIKE 'se:site:%')").all(accountId).forEach(r => {
+      const i = current.get(r.sourcekey), notes = String(r.notes || '');
+      if (!i){ if (r.status === 'Backlog') db.prepare('UPDATE marketing_projects SET status = ?, notes = ?, updated = ? WHERE id = ? AND accountId = ?').run('Archived', (SCAN_REPLACED + '\n\n' + notes).slice(0, 1000), now, r.id, accountId); return; }
+      const back = r.status === 'Archived' && notes.startsWith(SCAN_REPLACED), name = String(i.title).slice(0, 120);
+      if (back || (r.status === 'Backlog' && r.name !== name)) db.prepare('UPDATE marketing_projects SET name = ?, status = ?, notes = ?, updated = ? WHERE id = ? AND accountId = ?').run(name, 'Backlog', ((i.action || '') + (i.source ? '\n\nFound by: ' + i.source : '')).slice(0, 1000), now, r.id, accountId);
+    });
+  } catch (e){ console.warn('[marketing-projects] scan tidy:', e && e.message); }
+}
 function syncMarketingProjectNeeds(accountId, actorName){
   const now = new Date().toISOString(); let added = 0, closed = 0;
   const existing = {}; db.prepare('SELECT * FROM marketing_projects WHERE accountId = ?').all(accountId).forEach(r => { if (r.sourcekey) existing[r.sourcekey] = r; });
@@ -8119,7 +8133,9 @@ function syncMarketingProjectNeeds(accountId, actorName){
     let opp = null; try { opp = aicOpportunity(accountId, account); } catch (e){}
     const rate = { high: [5, 5], medium: [3, 3], low: [1, 2] };
     const push = (list, label) => list.filter(i => i.board.indexOf('se:') === 0).forEach(i => { const r = rate[i.level] || rate.low; upsert(i.board, 'search', i.title, 'Search Everywhere ' + label, (i.action || '') + (i.source ? '\n\nFound by: ' + i.source : ''), r[0], r[1], false); });
-    push(seTechnical(accountId, gscHealthNow(accountId), true), 'technical'); push(seContent(accountId, opp, true), 'content');
+    const tech = seTechnical(accountId, gscHealthNow(accountId), true);
+    push(tech, 'technical'); push(seContent(accountId, opp, true), 'content');
+    seTidyScanProjects(accountId, tech);
   } catch (e){ console.warn('[marketing-projects] search findings skipped:', e.message); }
   seProjectValues(accountId);
   try { db.prepare("SELECT id, sourceKey FROM search_priorities WHERE accountId = ? AND sourceKey IN ('brand:name', 'brand:voice')").all(accountId).forEach(x => db.prepare("UPDATE marketing_projects SET area = 'project' WHERE accountId = ? AND sourcekey = ? AND area = 'search'").run(accountId, 'srch:' + x.id)); } catch (e){}
@@ -21551,7 +21567,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-sepack-84';
+const BUILD_STAMP = '2026-12-31-sepack-86';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -34944,7 +34960,8 @@ function srchAnalyzePage(url, f, originHost){
   for (let i = 1; i < heads.length; i++){ if (heads[i].level - heads[i - 1].level > 1){ add('Headings', 'low', 'Heading levels skip from H' + heads[i - 1].level + ' to H' + heads[i].level + '.', 'Move down one level at a time so the outline makes sense to readers and crawlers.'); break; } }
   // Technical tags
   if (/noindex/i.test(robotsMeta)) add('Crawl', 'high', 'The page is marked noindex, so search engines are told to leave it out.', 'Remove noindex if this page should appear in search.');
-  if (!canon) add('Crawl', 'medium', 'The page has no canonical tag.', 'Add a self-referencing canonical so duplicates and tracking-parameter versions do not compete.');
+  if (!canon && linkTags.some(l => /rel\s*=\s*["']canonical["']/i.test(l))) add('Crawl', 'medium', 'The page has a canonical tag, but its address is empty.', 'Fill the tag with the page\'s own full address. This is usually one setting in the page template.');
+  else if (!canon) add('Crawl', 'medium', 'The page has no canonical tag.', 'Add a self-referencing canonical so duplicates and tracking-parameter versions do not compete.');
   else { try { const c = new URL(canon, f.finalUrl); const me = new URL(f.finalUrl); if (c.origin + c.pathname.replace(/\/$/, '') !== me.origin + me.pathname.replace(/\/$/, '')) add('Crawl', 'medium', 'The canonical points to a different address (' + c.pathname + ').', 'Confirm this is intended. Search engines will treat that other page as the main one.'); } catch (e){} }
   if (!lang) add('Crawl', 'low', 'The html tag has no language attribute.', 'Add lang="en" (or the right language) to help search and screen readers.');
   if (!meta('og:title') || !meta('og:description') || !meta('og:image')) add('Titles', 'low', 'Open Graph share tags are incomplete (title, description or image missing).', 'Add og:title, og:description and og:image so links share well and AI tools read the page summary.');
@@ -36592,12 +36609,14 @@ function seTopItems(accountId, items, all){
 function seTechnical(accountId, health, all){
   const items = [];
   const lv = { high: 3, medium: 2, low: 1 };
-  try { const sr = getSiteReadiness(accountId); if (sr && sr.findings) sr.findings.filter(f => f.level && f.level !== 'ok').forEach(f => items.push({ title: f.text, action: f.fix || '', source: 'Site check, ' + String(sr.ranAt || '').slice(0, 10), level: f.level, score: lv[f.level] || 1, kind: 'site', key: 'site:' + String(f.id || f.key || f.text).replace(/\d+/g, '#') })); } catch (e){}
+  let everyPage = false; try { const a0 = siteAudit(accountId); everyPage = !!(a0 && a0.createdBy === 'full-crawl' && JSON.parse(a0.auditJson).deep); } catch (e){}
+  try { const sr = getSiteReadiness(accountId); if (sr && sr.findings) sr.findings.filter(f => f.level && f.level !== 'ok' && !(everyPage && /structured data|robots\.txt (does not list|file was found)|No robots\.txt/i.test(f.text))).forEach(f => items.push({ title: f.text, action: f.fix || '', source: 'Site check, ' + String(sr.ranAt || '').slice(0, 10), level: f.level, score: lv[f.level] || 1, kind: 'site', key: 'site:' + String(f.id || f.key || f.text).replace(/\d+/g, '#') })); } catch (e){}
   try {
     const a = siteAudit(accountId);
     if (a){ const j = JSON.parse(aliasVal(a, 'auditJson') || '{}'); const g = {};
       (j.issues || []).forEach(i => { const k = (i.area || 'Site') + '|' + i.severity + '|' + (i.type || ''); const o = g[k] = g[k] || { area: i.area || 'Site', severity: i.severity, n: 0, first: i }; o.n += i.count || 1; });
-      Object.values(g).forEach(o => items.push({ title: `${o.area}: ${o.first.finding}${o.first.type ? ' (' + o.n + ' page' + (o.n === 1 ? '' : 's') + ')' : o.n > 1 ? ' (and ' + (o.n - 1) + ' more page' + (o.n === 2 ? '' : 's') + ')' : ''}`, action: o.first.recommendation || '', source: 'Site scan, ' + String(aliasVal(a, 'ranAt') || '').slice(0, 10), level: o.severity, score: (lv[o.severity] || 1) + Math.min(0.9, o.n / 50), kind: 'scan', key: 'scan:' + o.area + '|' + o.severity + (o.first.type ? '|' + o.first.type : '') })); }
+      const wide = o => o.first.type && j.pagesChecked > 4 && o.n >= j.pagesChecked * 0.8;
+      Object.values(g).forEach(o => items.push({ title: wide(o) ? `Site wide: ${o.first.finding} (${o.n} pages)` : `${o.area}: ${o.first.finding}${o.first.type ? ' (' + o.n + ' page' + (o.n === 1 ? '' : 's') + ')' : o.n > 1 ? ' (and ' + (o.n - 1) + ' more page' + (o.n === 2 ? '' : 's') + ')' : ''}`, action: (wide(o) ? 'Fix once in the page template, not page by page. ' : '') + (o.first.recommendation || ''), source: 'Site scan, ' + String(aliasVal(a, 'ranAt') || '').slice(0, 10), level: o.severity, score: (lv[o.severity] || 1) + Math.min(0.9, o.n / 50), kind: 'scan', key: 'scan:' + o.area + '|' + o.severity + (o.first.type ? '|' + o.first.type : '') })); }
   } catch (e){}
   ((health && health.issues) || []).filter(i => i.tier === 'fix' || i.tier === 'check').slice(0, all ? 50 : 4).forEach(i => items.push({ title: `${i.pages} page${i.pages === 1 ? '' : 's'} not indexed: ${i.reason}`, action: i.tier === 'fix' ? 'Fix' : 'Check', source: 'Search Console index report', level: i.tier === 'fix' ? 'high' : 'medium', score: (i.tier === 'fix' ? 3 : 2) + Math.min(0.9, (i.pages || 0) / 200), kind: 'index', key: 'index:' + i.reason }));
   const keys = seTechKeys();
@@ -37925,8 +37944,11 @@ const DEEP_CHECKS = [
   [/No author or date signal/, 'no_author_date', 'Long pages with no author or date shown.'],
   [/marked noindex/, 'noindex', 'Pages marked noindex, so search and AI engines are told to leave them out.'],
   [/has no canonical tag/, 'no_canonical', 'Pages with no canonical tag.'],
+  [/canonical tag, but its address is empty/, 'empty_canonical', 'Pages whose canonical tag is there but empty, so it names no address.'],
   [/canonical points to a different address/, 'other_canonical', 'Pages whose canonical tag points to a different address.'],
-  [/without running JavaScript/, 'script_only', 'Pages that show very little text without JavaScript, so AI crawlers may see almost nothing.']
+  [/without running JavaScript/, 'script_only', 'Pages that show very little text without JavaScript, so AI crawlers may see almost nothing.'],
+  [/$^/, 'not_reached', 'Pages in the sitemap that the crawl could not reach by following links.'],
+  [/$^/, 'sitemap_dead', 'Addresses in the sitemap that do not load.']
 ];
 const deepMatch = text => DEEP_CHECKS.find(c => c[0].test(String(text || '')));
 const DEEP_PAUSE_MS = process.env.SE_DEEP_PAUSE_MS != null ? Number(process.env.SE_DEEP_PAUSE_MS) : 400;
@@ -37944,24 +37966,33 @@ async function seDeepSweep(){
 async function seDeepRun(crawl){
   const accountId = crawl.accountid, now = () => new Date().toISOString();
   let row = db.prepare('SELECT * FROM site_page_checks WHERE crawlid = ?').get(crawl.id);
+  if (row && row.status === 'ok' && !/"v":3/.test(String(row.resultjson || ''))){ db.prepare('DELETE FROM site_page_checks WHERE crawlid = ?').run(crawl.id); row = undefined; } // checked before the sitemap was included
   if (row && (row.status !== 'running' || row.claimedat > new Date(Date.now() - 20 * 60000).toISOString())) return;
   const a = siteAudit(accountId); if (!a || a.createdBy !== 'full-crawl') return;
   const audit = JSON.parse(a.auditJson);
   const urls = (audit.pages || []).filter(x => x.status >= 200 && x.status < 300).map(x => x.url);
   if (!urls.length) return;
+  let fresh = null;
+  if (!row){ // compare the sitemap with what the crawl reached
+    let list = null; try { list = await fetchSitemapUrls(audit.origin); } catch (e){ console.warn('[page-checks] sitemap:', e && e.message); }
+    const host = new URL(audit.origin).hostname, have = new Set((audit.pages || []).map(x => gscUrlKey(x.url))), listed = new Map();
+    (list || []).forEach(u => { try { const x = new URL(u); x.hash = ''; x.search = ''; if (srchHostOk(x.toString(), host) && !/\.(xml|pdf|jpe?g|png)$/i.test(x.pathname)) listed.set(gscUrlKey(x.toString()), x.toString()); } catch (e){} });
+    fresh = { v: 3, found: {}, read: 0, failed: 0, sitemap: list ? listed.size : null, missed: [...listed].filter(([k]) => !have.has(k)).map(([, u]) => u).slice(0, SE_CRAWL_MAX_PAGES), reached: 0, dead: [] };
+  }
   if (!row){
-    try { db.prepare('INSERT INTO site_page_checks (crawlid, accountid, status, claimedat, done, total) VALUES (?,?,?,?,?,?)').run(crawl.id, accountId, 'running', now(), 0, urls.length); } catch (e){ return; } // another process took it
-    row = { done: 0, resultjson: null };
+    try { db.prepare('INSERT INTO site_page_checks (crawlid, accountid, status, claimedat, done, total, resultjson) VALUES (?,?,?,?,?,?,?)').run(crawl.id, accountId, 'running', now(), 0, urls.length + fresh.missed.length, JSON.stringify(fresh)); } catch (e){ return; } // another process took it
+    row = { done: 0, resultjson: JSON.stringify(fresh) };
   } else if (db.prepare("UPDATE site_page_checks SET claimedat = ? WHERE crawlid = ? AND claimedat = ?").run(now(), crawl.id, row.claimedat).changes !== 1) return;
   let state = { found: {}, read: 0, failed: 0 }; try { if (row.resultjson) state = JSON.parse(row.resultjson); } catch (e){}
   const originHost = new URL(audit.origin).hostname;
+  const unreached = new Set(state.missed || []); urls.push(...unreached);
   for (let at = Number(row.done) || 0; at < urls.length; at += 50){
     const batch = urls.slice(at, at + 50); let i = 0;
     const one = async () => { while (i < batch.length){ const u = batch[i++];
       try {
         const f = await srchFetch(u, originHost, {});
-        if (f.error || f.offSite || f.loop || !(f.status >= 200 && f.status < 300)) state.failed++;
-        else { state.read++; const seen = new Set();
+        if (f.error || f.offSite || f.loop || !(f.status >= 200 && f.status < 300)){ state.failed++; if (unreached.has(u) && f.status >= 400) (state.dead = state.dead || []).push(u); }
+        else { state.read++; if (unreached.has(u)) (state.live = state.live || []).push(u); const seen = new Set();
           srchAnalyzePage(u, f, originHost).issues.forEach(x => { const c = deepMatch(x.finding); if (!c || seen.has(c[1])) return; seen.add(c[1]);
             const o = state.found[c[1]] = state.found[c[1]] || { type: c[1], area: x.area, severity: x.severity, finding: c[2], recommendation: x.recommendation, count: 0, examples: [] };
             o.count++; if (o.examples.length < 20) o.examples.push(u); }); }
@@ -37982,6 +38013,10 @@ function seDeepSave(crawlId, accountId, state){
   const a = siteAudit(accountId), c = db.prepare('SELECT summaryjson FROM site_crawls WHERE id = ?').get(crawlId);
   if (!a || a.createdBy !== 'full-crawl' || !c) return;
   const audit = JSON.parse(a.auditJson), sum = JSON.parse(c.summaryjson);
+  const extra = (type, severity, urlsFound, recommendation) => { delete state.found[type]; if (urlsFound && urlsFound.length) state.found[type] = { type, area: 'Links', severity, finding: DEEP_CHECKS.find(d => d[1] === type)[2], recommendation, count: urlsFound.length, examples: urlsFound.slice(0, 20) }; };
+  extra('not_reached', 'medium', state.live, 'Link to each from a related page, or remove it from the sitemap.');
+  extra('sitemap_dead', 'medium', state.dead, 'Remove them from the sitemap, or restore the pages.');
+  audit.deep = true;
   const found = Object.values(state.found), sampled = x => x.pageUrl && !x.type && deepMatch(x.finding);
   const rank = { high: 0, medium: 1, low: 2 };
   audit.issues = (audit.issues || []).filter(x => !sampled(x) && !DEEP_CHECKS.some(d => d[1] === x.type))
@@ -37991,7 +38026,7 @@ function seDeepSave(crawlId, accountId, state){
   sum.problems = (sum.problems || []).filter(x => !DEEP_CHECKS.some(d => d[1] === x.type)).concat(found).sort((x, y) => rank[x.severity] - rank[y.severity] || y.count - x.count);
   sum.other = (sum.other || []).filter(x => !sampled(x));
   sum.deep = { read: state.read, failed: state.failed };
-  sum.sitemap = sitemapCount(audit);
+  sum.sitemap = state.sitemap != null ? state.sitemap : null; sum.missed = (state.live || []).length; sum.compared = true;
   db.prepare('INSERT INTO website_audits (id, accountId, ranAt, pageCount, auditJson, createdBy) VALUES (?,?,?,?,?,?)').run(generateId('WAU'), accountId, new Date().toISOString(), a.pageCount, JSON.stringify(audit), 'full-crawl');
   db.prepare('DELETE FROM website_audits WHERE id = ?').run(a.id);
   db.prepare('UPDATE site_crawls SET summaryjson = ? WHERE id = ?').run(JSON.stringify(sum), crawlId);
@@ -38003,7 +38038,7 @@ function seCrawlState(accountId, account){
   let sum = null; try { sum = ok ? JSON.parse(ok.summaryjson) : null; } catch (e){}
   return { configured: serpConfigured(), site: aicSiteHost(account) || null, max: SE_CRAWL_MAX_PAGES, running: !!last && (last.status === 'crawling' || last.status === 'collecting'),
     read: !!(last && last.status !== 'ok' && last.status !== 'error' && last.finishedat), saveError: last && (last.status === 'crawling' || last.status === 'collecting') ? last.errortext || null : null, crawled: last && last.crawled != null ? Number(last.crawled) : null, canStart: serpConfigured() && crawlDue(accountId, true),
-    sitemap: sum && sum.sitemap || null, deep: deepState(ok), allPages: !!(sum && sum.deep), unread: sum && sum.deep ? sum.deep.failed : 0, finishedAt: ok ? ok.finishedat : null, pages: sum ? sum.pages : null, atLimit: !!(sum && sum.limit), problems: sum ? sum.problems : [], other: sum ? sum.other : [], error: last && last.status === 'error' ? last.errortext : null };
+    sitemap: sum && sum.sitemap || null, missed: sum && sum.missed || 0, compared: !!(sum && sum.compared), deep: deepState(ok), allPages: !!(sum && sum.deep), unread: sum && sum.deep ? sum.deep.failed : 0, finishedAt: ok ? ok.finishedat : null, pages: sum ? sum.pages : null, atLimit: !!(sum && sum.limit), problems: sum ? sum.problems : [], other: sum ? sum.other : [], error: last && last.status === 'error' ? last.errortext : null };
 }
 function serpGscKeywords(accountId){
   try { return db.prepare("SELECT dimKey, SUM(impressions) AS imp FROM gsc_rows WHERE accountId = ? AND kind = 'queries' AND isBrand = 0 GROUP BY dimKey ORDER BY imp DESC LIMIT 150").all(accountId).map(r => String(aliasVal(r, 'dimKey') || '').trim()).filter(k => k.length >= 4); } catch (e){ return []; }
