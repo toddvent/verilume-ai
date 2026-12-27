@@ -5725,6 +5725,7 @@ async function callClaudeForJSON(opts){
   });
 }
 async function callClaudeForJSONInner({ model, maxTokens, content, schema, toolName, toolDescription, timeoutMs }){
+  if (typeof content === 'string') content = content.replace(/[ \t]*\(LIVE\)/g, '');
   const resp = await fetchWithTimeout('https://api.anthropic.com/v1/messages', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'x-api-key': process.env.ANTHROPIC_API_KEY, 'anthropic-version': '2023-06-01' },
@@ -21568,7 +21569,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-sepack-103';
+const BUILD_STAMP = '2026-12-31-sepack-104';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -35801,6 +35802,7 @@ function aicHostMatches(host, siteHost){ return !!host && !!siteHost && (host ==
 function aicSiteHost(account){ try { const b = String(account.websiteUrl || '').trim(); if (!b) return null; return new URL(/^https?:/i.test(b) ? b : 'https://' + b).hostname.replace(/^www\./, ''); } catch (e){ return null; } }
 // One question to one provider: returns { text, cited: [{url, title}] }. Throws on any failure.
 async function aicAsk(providerKey, question){
+  question = vlPublicName(question);
   if (providerKey === 'perplexity'){
     const resp = await fetchWithTimeout('https://api.perplexity.ai/chat/completions', { method: 'POST', headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${process.env.PERPLEXITY_API_KEY}` }, body: JSON.stringify({ model: process.env.PERPLEXITY_MODEL || 'sonar-pro', messages: [{ role: 'user', content: question }] }) }, 70000);
     if (!resp.ok){ let b = ''; try { b = (await resp.text()).slice(0, 200); } catch (e2){} throw new Error('HTTP ' + resp.status + (b ? ': ' + b : '')); }
@@ -35866,7 +35868,7 @@ async function aicAsk(providerKey, question){
   throw new Error('unknown provider');
 }
 function aicBrandTerms(accountId, account){
-  const t = new Set(); repBrandTerms(account).forEach(x => { x = String(x || '').toLowerCase().trim(); if (x.length >= 4) t.add(x); });
+  const t = new Set(); repBrandTerms(account).forEach(x => { x = vlPublicName(x).toLowerCase(); if (x.length >= 4) t.add(x); });
   try { gscConfirmedTerms(accountId).forEach(x => { x = String(x || '').toLowerCase().trim(); if (x.length >= 4) t.add(x); }); } catch (e){}
   return [...t];
 }
@@ -35896,7 +35898,8 @@ function aicAnalyze(accountId, account, text, cited){
 function aicLatest(accountId){
   const rows = db.prepare('SELECT * FROM ai_citation_checks WHERE accountId = ? ORDER BY ranAt DESC').all(accountId);
   const seen = {}; const out = [];
-  rows.forEach(r => { const k = r.queryKey + '|' + r.providerKey; if (seen[k]) return; seen[k] = 1; out.push(r); });
+  // Answers to a question that carried an internal label are not evidence of anything, so they are not used.
+  rows.filter(r => !/\(LIVE\)/i.test(String(r.question || ''))).forEach(r => { const k = r.queryKey + '|' + r.providerKey; if (seen[k]) return; seen[k] = 1; out.push(r); });
   return out;
 }
 function aicCompetitorShare(ok){
@@ -35970,13 +35973,15 @@ function aicStartRun(accountId, account, actor, onlyKey, qsOverride, recheckDays
 }
 
 // ---- 2026-12-02: AI opportunity read. Which pages the AI assistants cite when a competitor appears in an answer and the client's site does not, grouped by source, with the team that would act on each. Built only from saved checks (no extra AI call). ----
+// Internal account labels such as "(LIVE)" never leave the platform: not in a question, a search or a prompt.
+function vlPublicName(v){ return String(v || '').replace(/[ \t]*\((?:live|test|demo|sandbox)\)/gi, '').trim(); }
 function aicSlug(t){ return String(t || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60); }
 function aicCompetitorQuestions(accountId, account){
-  const client = String(account && account.company || '').trim(); const comps = aicCompetitorList(accountId); const out = []; if (!client || !comps.length) return out;
+  const client = vlPublicName(account && account.company); const comps = aicCompetitorList(accountId); const out = []; if (!client || !comps.length) return out;
   const industry = String(account.industry || '').trim();
   comps.slice(0, 4).forEach(c => out.push({ queryKey: 'cmp-vs-' + aicSlug(c.name), question: `${client} vs ${c.name}: which is better and why` }));
   comps.slice(0, 3).forEach(c => out.push({ queryKey: 'cmp-alt-' + aicSlug(c.name), question: `What are the best alternatives to ${c.name}` }));
-  if (industry) out.push({ queryKey: 'cmp-best-' + aicSlug(industry), question: `Who are the best ${industry} companies` });
+  if (industry) out.push({ queryKey: 'cmp-best-' + aicSlug(industry), question: `Who are the best ${industry.split(/\s+[\u2014\u2013-]\s+/).reverse().join(' ').toLowerCase()}`.replace(/([^s])$/, '$1 companies') });
   return out.slice(0, 8);
 }
 const AIC_REVIEW_HOSTS = /(^|\.)(tripadvisor\.[a-z.]+|cruisecritic\.com|trustpilot\.com|yelp\.com|reddit\.com|quora\.com|flyertalk\.com)$/;
@@ -36945,7 +36950,7 @@ function aiAccuracySummary(accountId){
 const SE_LISTING_SITES = [{ host: 'tripadvisor.com', label: 'Tripadvisor' }, { host: 'yelp.com', label: 'Yelp' }, { host: 'trustpilot.com', label: 'Trustpilot' }, { host: 'facebook.com', label: 'Facebook' }, { host: 'linkedin.com', label: 'LinkedIn' }, { host: 'wikipedia.org', label: 'Wikipedia' }];
 async function aiMentionsRun(accountId, account, st){
   if (!process.env.PERPLEXITY_API_KEY) return;
-  const brand = String(account.company || '').trim() || aicSiteHost(account) || ''; const site = aicSiteHost(account);
+  const brand = vlPublicName(account.company) || aicSiteHost(account) || ''; const site = aicSiteHost(account);
   if (!brand) return;
   const qs = [{ kind: 'mentions', q: `Which independent websites, publications and review sites write about ${brand}${site ? ' (' + site + ')' : ''}? Name each source and what it says.` }, { kind: 'listings', q: `Where is ${brand}${site ? ' (' + site + ')' : ''} listed or reviewed online? Check Tripadvisor, Yelp, Trustpilot, Facebook, LinkedIn, Wikipedia and Google Business Profile.` }];
   qs.push({ kind: 'reddit', q: `What do people on Reddit say about ${brand}${site ? ' (' + site + ')' : ''}? Name the subreddits and threads.` });
@@ -38356,7 +38361,7 @@ function seReadPartnerPage(html, pageUrl, siteHost, brand){
   return { links, mentioned: !!brand && text.includes(brand.toLowerCase()) };
 }
 async function sePartnerRun(accountId, account, st){
-  const site = String(aicSiteHost(account) || '').toLowerCase(), brand = String(account.company || '').trim();
+  const site = String(aicSiteHost(account) || '').toLowerCase(), brand = vlPublicName(account.company);
   const rows = db.prepare('SELECT id, url FROM search_partner_pages WHERE accountid = ?').all(accountId); st.total = rows.length;
   for (const r of rows){
     let out;
@@ -38900,7 +38905,7 @@ const repSleep = ms => new Promise(r => setTimeout(r, ms));
 
 function repBrandTerms(account){
   const names = [];
-  const company = (account.company || '').trim();
+  const company = vlPublicName(account.company);
   if (company) names.push(company);
   try {
     const kw = account.brandKeywordsJson ? JSON.parse(account.brandKeywordsJson) : null;
