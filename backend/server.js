@@ -21551,7 +21551,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-sepack-82';
+const BUILD_STAMP = '2026-12-31-sepack-83';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -37623,7 +37623,9 @@ function dfsParse(kind, res, ctx){
     const vids = items.filter(i => i.type === 'youtube_video').slice(0, 20);
     const by = b => vids.filter(v => String(v.channel_name || '').toLowerCase().includes(String(b.name).toLowerCase()));
     const mine = ctx.own ? by(ctx.own) : [];
-    return { position: mine.length ? mine[0].rank_group : null, rivals: ctx.rivals.filter(b => by(b).length).map(b => b.name),
+    const own = ctx.own ? String(ctx.own.name).toLowerCase() : '';
+    const about = own ? vids.filter(v => !mine.includes(v) && String(v.title || '').toLowerCase().includes(own)).map(v => ({ title: dfsText(v.title, 140), channel: dfsText(v.channel_name, 80), url: dfsWeb(v.url), position: v.rank_group })) : [];
+    return { about, position: mine.length ? mine[0].rank_group : null, rivals: ctx.rivals.filter(b => by(b).length).map(b => b.name),
       videos: vids.slice(0, 5).map(v => ({ title: dfsText(v.title, 140), channel: dfsText(v.channel_name, 80), views: v.views_count != null ? Number(v.views_count) : null, url: dfsWeb(v.url) })) };
   }
   if (kind === 'news'){
