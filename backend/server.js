@@ -21567,7 +21567,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-sepack-88';
+const BUILD_STAMP = '2026-12-31-sepack-89';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -26672,6 +26672,7 @@ function buildTrainTheBrain(accountId, opts){
       { label: 'Products', done: cnt('SELECT COUNT(*) AS n FROM account_products WHERE accountId = ?', accountId) > 0, gain: 'Each product line that needs its own targeting, with price point, demographic profile and persona.', step: 'productThemes' },
       { label: 'Website understanding', done: cnt("SELECT COUNT(*) AS n FROM ai_brain_contributions WHERE accountId = ? AND sourceType = 'website_scan'", accountId) > 0, gain: 'Your site is checked monthly. Changes to prices, products and messaging are recorded here.', step: 'websiteUnderstanding' },
       { label: 'PR Voice: how your press releases are written', done: (() => { try { return Number(db.prepare("SELECT COUNT(*) AS n FROM account_pr_profile WHERE accountId = ? AND status = 'approved'").get(accountId).n) > 0; } catch (e){ return false; } })(), gain: 'Scan your news page once. Verilume writes down how your releases open, are organized, quote and close. You approve it, and press release drafts follow it.', step: 'prStyleProfile' },
+      { label: 'Brand facts', done: cnt("SELECT COUNT(*) AS n FROM brain_facts WHERE accountId = ? AND status = 'active'", accountId) > 0, gain: 'Confirmed facts about your brand, products and destinations. AI answers are checked against them, and draft answers are written only from them.', step: 'brainFacts' },
       { label: 'Website examples', done: examples > 0, gain: 'Real pages from your site become copy examples.', step: 'websiteExamples' } ] },
     { key: 'connections', title: 'Connections', minutes: 5, gain: 'Connect your ad and analytics accounts once and the Brain learns from your real spend, delivery and traffic every morning.', items: [
       { label: 'Meta ads', done: (() => { try { return !!metaConnectionView(accountId).connected; } catch (e) { return false; } })(), gain: 'Daily spend, impressions, reach and clicks from Facebook and Instagram.', step: 'connectMeta' },
