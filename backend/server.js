@@ -21567,7 +21567,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-sepack-92';
+const BUILD_STAMP = '2026-12-31-sepack-94';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -36701,7 +36701,10 @@ function seAskedQuestions(accountId){
     aicLatest(accountId).filter(r => r.ok === 1).forEach(r => { const k = r.queryKey, was = state[k]; state[k] = r.siteCited === 1 || was === 'cited' ? 'cited' : r.brandMentioned === 1 || was === 'mentioned' ? 'mentioned' : 'absent'; });
     const searches = gscQuestionList(accountId).filter(q => q.status !== 'skipped').slice(0, AIC_MAX_QUESTIONS).map(q => ({ question: q.question, seen: q.impressions, state: state[q.queryKey] || null }));
     const compare = aicCompetitorQuestions(accountId, account).map(q => ({ question: q.question, seen: null, state: state[q.queryKey] || null }));
-    return { max: AIC_MAX_QUESTIONS, minSeen: GSC_SETTINGS.questionMinImp, searches, compare };
+    // Why there are no searches: nothing from Search Console, brand names not yet sorted, or nothing qualifies.
+    const have = db.prepare("SELECT COUNT(*) AS n, COUNT(isBrand) AS sorted FROM gsc_rows WHERE accountId = ? AND kind = 'queries'").get(accountId) || {};
+    const gsc = !Number(have.n) ? 'none' : !Number(have.sorted) ? 'brand' : 'ok';
+    return { max: AIC_MAX_QUESTIONS, minSeen: GSC_SETTINGS.questionMinImp, searches, compare, gsc };
   } catch (e){ console.warn('[se-asked]', e && e.message); return null; }
 }
 function seDashboard(req, accountId, account){
