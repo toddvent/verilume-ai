@@ -21568,7 +21568,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-sepack-100';
+const BUILD_STAMP = '2026-12-31-sepack-102';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -36463,13 +36463,13 @@ function seSearchCase(accountId){
   out.total = { revenueAtRisk: sum('revenueAtRisk'), netAtRisk: sum('netAtRisk'), netOpportunity: sum('netOpportunity'), addedCost: out.costPerYear == null ? null : sum('addedCost') };
   const t = out.total;
   out.verdict = t.addedCost == null ? '' : t.addedCost <= t.netOpportunity ? 'approve' : t.addedCost <= t.netAtRisk ? 'stretch' : 'decline';
-  const value = `Over 3 years doing the work is planned to bring ${money(t.netOpportunity)} more ${word} than doing nothing (year by year: ${out.years.map(x => money(x.netOpportunity)).join(', ')}), and ${money(t.netAtRisk)} is at risk from fewer search clicks. These are planning targets, not a forecast.`;
+  const value = `Over 3 years Search Everywhere is planned to bring ${money(t.netOpportunity)} more ${word} than Traditional Search (year by year: ${out.years.map(x => money(x.netOpportunity)).join(', ')}), and ${money(t.netAtRisk)} is at risk from fewer search clicks. These are planning targets, not a forecast.`;
   const basis = `${out.measure} is ${money(out.netPerBooking)} a booking (${out.netSource}).`;
   if (t.addedCost == null) out.text = `${value} Keep added cost over 3 years at or below ${money(t.netOpportunity)}. Enter your added yearly cost in Train the Brain for a recommendation. ${basis}`;
   else {
     const call = out.verdict === 'approve' ? `Fund it as a 3 year capability upgrade: added cost is ${money(t.addedCost)}, and the case holds if the work meets the planning targets.`
       : out.verdict === 'stretch' ? `Do not approve this cost yet: at ${money(t.addedCost)} over 3 years it pays back only if results beat the planning targets. Bring the added cost down to ${money(t.netOpportunity)}.`
-      : `Do not fund this: added cost of ${money(t.addedCost)} over 3 years is more than both the planned gain and the ${word} at risk. Do only the fixes your team can handle without new spending.`;
+      : `Do not fund this: added cost of ${money(t.addedCost)} over 3 years is more than both the opportunity and the ${word} at risk. Do only the fixes your team can handle without new spending.`;
     const slow = out.verdict === 'approve' && out.years[0].netOpportunity < out.years[0].addedCost ? ' Year 1 does not cover its cost; the value comes in years 2 and 3.' : '';
     out.text = `${call}${slow} ${value} ${basis}`;
   }
@@ -36479,7 +36479,7 @@ function seSearchCase(accountId){
 function seSearchCaseBlock(accountId){
   try {
     const c = seSearchCase(accountId); if (!c) return '';
-    let t = 'SEARCH INVESTMENT CASE (say this whenever you assess or recommend SEO, AEO or GEO work, and do not recommend spending that loses money. It compares doing the work with doing nothing, at a 10% yearly market decline with category volume held flat: AEO wins back a quarter of lost SEO revenue, and AI assistant revenue grows 45% a year with the work and stays flat without it. These are planning targets, not a forecast. Phone bookings are left out): ' + c.text;
+    let t = 'SEARCH INVESTMENT CASE (say this whenever you assess or recommend SEO, AEO or GEO work, and do not recommend spending that loses money. It compares Search Everywhere with Traditional Search, at a 10% yearly market decline with category volume held flat: the AEO Opportunity is a quarter of lost SEO revenue, and the GEO Opportunity is AI assistant revenue growth of 45% a year with Search Everywhere (flat with Traditional Search). Use the names Traditional Search, Search Everywhere, AEO Opportunity and GEO Opportunity. These are planning targets, not a forecast. Phone bookings are left out): ' + c.text;
     if (c.ready) t += ' Roles already on payroll: ' + c.team.map(x => x[0] + ' (' + x[1] + ')').join('; ') + '. Plan: ' + c.plan.map(x => x[0] + ': ' + x[1]).join(' ');
     return t;
   } catch (e){ console.warn('[search-case]', e.message); return ''; }
@@ -37125,19 +37125,28 @@ function sePlanFor(req, accountId, account, kind){
   if (kind.startsWith('fix_')){ const k = kind.slice(4); const d = seDashboard(req, accountId, account); const p = d.fixPlans && d.fixPlans[k]; return { key: 'fix:' + k, name: p ? p.name : '', plan: p }; }
   return { plan: null };
 }
+// What each kind of draft has to deliver on top of the shared page fields.
+const SE_DRAFT_SPECS = {
+  seo: { label: 'SEO copy', needs: 'Win the Google listing and click. Use the search phrase naturally in the page title, heading and first sentence. Extras: "Subheadings" (3 to 5) and "Internal links to add" (describe the pages to link from and the link wording; never invent a web address).' },
+  aeo: { label: 'AEO copy', needs: 'Be the answer shown or read aloud. The heading is the question a person asks. The public copy opens with a direct answer of 40 to 60 words, then supporting detail. Extras: "Short answer" and "Follow-up questions and answers" (3 to 5 pairs, one per line).' },
+  geo: { label: 'GEO copy', needs: 'Be quoted and cited by AI assistants. Use self-contained factual sentences that name the company, with no vague claims. Extras: "Company facts block" (short sentences built only from approved facts), "How we compare" (criteria a buyer weighs; no claims about competitors) and "Proof to add" (sources, reviews or third party mentions to get).' },
+  partner: { label: 'Partner outreach', needs: 'Ask another organisation to mention or link to the company. The public copy is a paragraph the partner could publish. Extras: "Email subject" and "Outreach email" (under 150 words, with what the partner gets as a [bracketed placeholder] if unknown).' }
+};
 async function seWriteDraft(accountId, account, st){
   if (!process.env.ANTHROPIC_API_KEY) return { error: 'Drafting is not set up on the server.' };
   const facts = db.prepare("SELECT factText FROM brain_facts WHERE accountId = ? AND status = 'active'").all(accountId).map(x => String(aliasVal(x, 'factText') || '').trim()).filter(Boolean).map((x, i) => (i + 1) + '. ' + x).join('\n').slice(0, 6000);
+  let voice = ''; try { voice = [voiceGuideFor(account), brandVoiceCriticalMessagesContext(account)].filter(Boolean).join('\n\n').slice(0, 5000); } catch (e){ console.warn('[se-copy voice]', e && e.message); }
+  const spec = SE_DRAFT_SPECS[st.workType === 'partnerships' ? 'partner' : SE_DRAFT_SPECS[st.goal] ? st.goal : 'seo'];
   let out;
   try {
-    out = await callClaudeForJSON({ model: ANTHROPIC_STANDARD_MODEL, maxTokens: 1800, timeoutMs: 80000, toolName: 'submit_copy', toolDescription: 'Submit draft web copy for one task.',
-      content: 'Write draft public copy for this marketing task.\nCompany: ' + seCleanCompany(account.company) + '\nWebsite: ' + String(account.websiteUrl || '') + '\nTask: ' + st.title + (st.keyword ? '\nSearch or question to serve: ' + st.keyword : '') + '\nHow the task is done: ' + st.how.join(' ') + (st.link ? '\nTop listing now (do not copy it): ' + st.link.text : '') +
+    out = await callClaudeForJSON({ model: ANTHROPIC_STANDARD_MODEL, maxTokens: 3000, timeoutMs: 80000, toolName: 'submit_copy', toolDescription: 'Submit draft web copy for one task.',
+      content: 'Write draft public copy for this marketing task.\nDraft type: ' + spec.label + '\nWhat this type needs: ' + spec.needs + '\n\nBrand voice (write in this voice; it guides tone and wording and is not a source of new facts):\n' + (voice || '(none approved yet: use plain, factual language)') + '\n\nCompany: ' + seCleanCompany(account.company) + '\nWebsite: ' + String(account.websiteUrl || '') + '\nTask: ' + st.title + (st.keyword ? '\nSearch or question to serve: ' + st.keyword : '') + '\nHow the task is done: ' + st.how.join(' ') + (st.link ? '\nTop listing now (do not copy it): ' + st.link.text : '') +
         '\n\nApproved facts about the company (the only facts you may state):\n' + (facts || '(none on file)') +
         '\n\nRules: never invent a price, date, number, award, itinerary, feature or promise. Where a needed fact is missing, leave a [bracketed placeholder] and list it in missingFacts. Page title up to 60 characters. Meta description up to 155 characters. Public copy of 80 to 180 words in plain language. Three suggested images, each with its alt text. No em dashes, no emoji, no hype words.',
-      schema: { type: 'object', properties: { pageTitle: { type: 'string' }, metaDescription: { type: 'string' }, heading: { type: 'string' }, publicCopy: { type: 'string' }, images: { type: 'array', items: { type: 'object', properties: { image: { type: 'string' }, alt: { type: 'string' } }, required: ['image', 'alt'] } }, missingFacts: { type: 'array', items: { type: 'string' } } }, required: ['pageTitle', 'metaDescription', 'heading', 'publicCopy', 'images', 'missingFacts'] } });
+      schema: { type: 'object', properties: { pageTitle: { type: 'string' }, metaDescription: { type: 'string' }, heading: { type: 'string' }, publicCopy: { type: 'string' }, images: { type: 'array', items: { type: 'object', properties: { image: { type: 'string' }, alt: { type: 'string' } }, required: ['image', 'alt'] } }, missingFacts: { type: 'array', items: { type: 'string' } }, extras: { type: 'array', description: 'The additional sections this draft type needs, in the order listed.', items: { type: 'object', properties: { label: { type: 'string' }, text: { type: 'string' } }, required: ['label', 'text'] } } }, required: ['pageTitle', 'metaDescription', 'heading', 'publicCopy', 'images', 'missingFacts', 'extras'] } });
   } catch (e){ console.warn('[se-copy]', e && e.message); return { error: 'The draft could not be written. Try again in a moment.' }; }
   const t = v => String(v || '').replace(/\s*\u2014\s*/g, ', ').trim();
-  const draft = { pageTitle: t(out.pageTitle).slice(0, 80), metaDescription: t(out.metaDescription).slice(0, 200), heading: t(out.heading).slice(0, 120), publicCopy: t(out.publicCopy).slice(0, 2500), images: (out.images || []).slice(0, 3).map(x => ({ image: t(x.image).slice(0, 160), alt: t(x.alt).slice(0, 160) })), missingFacts: (out.missingFacts || []).slice(0, 8).map(x => t(x).slice(0, 160)) };
+  const draft = { kind: spec.label, extras: (Array.isArray(out.extras) ? out.extras : []).slice(0, 6).map(x => ({ label: t(x && x.label).slice(0, 80), text: t(x && x.text).slice(0, 1500) })).filter(x => x.label && x.text), pageTitle: t(out.pageTitle).slice(0, 80), metaDescription: t(out.metaDescription).slice(0, 200), heading: t(out.heading).slice(0, 120), publicCopy: t(out.publicCopy).slice(0, 2500), images: (out.images || []).slice(0, 3).map(x => ({ image: t(x.image).slice(0, 160), alt: t(x.alt).slice(0, 160) })), missingFacts: (out.missingFacts || []).slice(0, 8).map(x => t(x).slice(0, 160)) };
   return { draft };
 }
 // Draft copy for one project on the board, kept with that project.
@@ -37145,7 +37154,8 @@ async function seProjectDraft(accountId, account, actor, projectId){
   const row = db.prepare('SELECT name, notes FROM marketing_projects WHERE id = ? AND accountId = ?').get(projectId, accountId);
   if (!row) return { error: 'That project was not found.' };
   const name = String(row.name || ''); const q = name.match(/"([^"]+)"/);
-  const made = await seWriteDraft(accountId, account, { title: name, keyword: q ? q[1] : '', how: [String(row.notes || '').slice(0, 800) || 'Write the page or answer this task asks for.'] });
+  const item = marketingProjectsFor(accountId).find(x => x.id === projectId) || {};
+  const made = await seWriteDraft(accountId, account, { goal: item.goal, workType: item.workType, title: name, keyword: q ? q[1] : '', how: [String(row.notes || '').slice(0, 800) || 'Write the page or answer this task asks for.'] });
   if (made.error) return made;
   db.prepare("DELETE FROM search_copy_drafts WHERE accountid = ? AND plankey = 'project' AND steptitle = ?").run(accountId, projectId);
   db.prepare('INSERT INTO search_copy_drafts (id, accountid, plankey, steptitle, taskid, draftjson, createdat, createdby) VALUES (?, ?, ?, ?, ?, ?, ?, ?)').run(generateId('SCD'), accountId, 'project', projectId, null, JSON.stringify(made.draft), new Date().toISOString(), actor || 'Verilume');
@@ -37163,7 +37173,7 @@ async function seDraftCopy(req, accountId, account, actor, body){
   const kind = String(body.plan || ''); const f = sePlanFor(req, accountId, account, kind);
   const st = f.plan && f.plan.steps.find(x => x.title === String(body.step || ''));
   if (!st || !st.copy) return { error: 'That step is no longer in the plan. Refresh and try again.' };
-  const made = await seWriteDraft(accountId, account, st); if (made.error) return made;
+  const made = await seWriteDraft(accountId, account, Object.assign({ goal: kind === 'answersplan' ? 'aeo' : 'seo' }, st)); if (made.error) return made;
   const draft = made.draft;
   // Save it with the project: use the plan's project, or make one that is clearly not yet approved.
   if (!sePlanRow(accountId, f.key)) sePlanCreate(accountId, actor, f.key, f.plan, f.name, SE_DRAFT_HOLD + ' ' + (f.plan.description || ''), 'Backlog');
@@ -43545,7 +43555,7 @@ function seExecutive(v){
   run(() => { const lr = v.lostRevenue, base = lr && (lr.forward || []).find(f => f.key === 'base'); if (!base || !base.years || base.years[0].withWork == null){ miss('Revenue from search (needs web analytics and revenue data)', 'se-lost-revenue'); return; }
     const last = base.years[base.years.length - 1], today = base.todayRevenue + base.todayGeoRevenue;
     x.revenue = { today, doNothing: last.doNothing, withWork: last.withWork, opportunity36: base.opportunity36, years: base.years.map(y => ({ year: y.year, doNothing: y.doNothing, withWork: y.withWork })) };
-    x.headline = `Unpaid search and AI answers are worth about ${money(today)} a year. The planning estimate puts it at ${money(last.doNothing)} in year ${last.year} with no action and ${money(last.withWork)} with the work, ${money(base.opportunity36)} more over three years.`;
+    x.headline = `Unpaid search and AI answers are worth about ${money(today)} a year. The planning estimate puts it at ${money(last.doNothing)} in year ${last.year} with Traditional Search and ${money(last.withWork)} with Search Everywhere, ${money(base.opportunity36)} more over three years.`;
     find(100, 'p', 'Search revenue depends on funding the work', `Over three years the difference between acting and not acting is ${money(base.opportunity36)} in gross revenue (planning estimate, not a forecast).`, 'se-lost-revenue'); });
   // Demand
   run(() => { const c = cards.clicks; if (!c){ miss('Search Console traffic', 'se-clicks'); return; } row('Demand', 'Unpaid Google clicks', n(c.value), against(c.changePct), 'se-clicks');
