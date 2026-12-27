@@ -21538,7 +21538,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-sepack-64';
+const BUILD_STAMP = '2026-12-31-sepack-65';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -21588,6 +21588,7 @@ function maintenanceTick(){
     const lastDay = last ? (() => { const q = rcEasternParts(new Date(last.ranat)); return q.year + '-' + q.month + '-' + q.day; })() : '';
     if (lastDay === today) return;
     runMaintenanceWindow('scheduled 3 AM ET');
+    pjSyncMarkAll();
   } catch (e){ console.warn('[maintenance] tick failed:', e.message); }
 }
 if (process.env.VERILUME_ROLE !== 'api'){ try { setInterval(maintenanceTick, 5 * 60 * 1000).unref(); } catch (e){} }
@@ -21595,8 +21596,53 @@ function dataFreshnessFor(){
   let last = null; try { last = db.prepare('SELECT ranat FROM report_cache_runs ORDER BY ranat DESC LIMIT 1').get(); } catch (e){}
   return { lastRunAt: last ? (last.ranat || last.ranAt) : null, window: '3 AM ET daily', lastPurge: global.__lastPurge || null };
 }
+// The Marketing Projects board keeps itself up to date: any change to an account's data notes it here (one cheap write), and the background
+// service updates the board a few seconds later, so a save never waits on it and nobody has to ask for a refresh.
+let pjSyncTableReady = false;
+function pjSyncTable(){
+  if (pjSyncTableReady) return;
+  db.exec('CREATE TABLE IF NOT EXISTS project_sync_due (accountid TEXT PRIMARY KEY, dueat TEXT)'); pjSyncTableReady = true;
+}
+function pjSyncMark(accountId, delayMs){
+  try {
+    pjSyncTable(); const due = new Date(Date.now() + (delayMs == null ? 10000 : delayMs)).toISOString();
+    db.prepare('INSERT INTO project_sync_due (accountid, dueat) VALUES (?,?) ON CONFLICT(accountid) DO UPDATE SET dueat = excluded.dueat').run(accountId, due);
+  } catch (e){ console.warn('[project-sync] could not note a change:', e.message); }
+}
+// Once after each release and after the nightly run, so every board catches up even when nobody has saved anything.
+function pjSyncMarkAll(){
+  try { db.prepare('SELECT accountId FROM accounts').all().forEach((r, i) => pjSyncMark(aliasVal(r, 'accountId'), i * 15000)); }
+  catch (e){ console.warn('[project-sync] could not queue all accounts:', e.message); }
+}
+// graceMs: how long overdue a change must be before this process takes it.
+function pjSyncTick(graceMs){
+  try {
+    pjSyncTable();
+    const row = db.prepare("SELECT accountid, dueat FROM project_sync_due WHERE accountid <> '__release__' AND dueat <= ? ORDER BY dueat LIMIT 1").get(new Date(Date.now() - (graceMs || 0)).toISOString());
+    if (!row) return false;
+    const accountId = aliasVal(row, 'accountid');
+    if (!db.prepare('DELETE FROM project_sync_due WHERE accountid = ? AND dueat = ?').run(accountId, aliasVal(row, 'dueat')).changes) return false;
+    // This process may not be the one that saved the change, so nothing held in memory is trusted.
+    gbInvalidate();
+    try { const pre = accountId + '|'; Array.from(sotCache.keys()).forEach(k => { if (k.startsWith(pre)) sotCache.delete(k); }); Array.from(dqSetCache.keys()).forEach(k => { if (k.startsWith(pre)) dqSetCache.delete(k); }); dqCtxCache.delete(accountId); } catch (e){ /* caches not created yet */ }
+    const r = vlReadOnce(() => syncMarketingProjectNeeds(accountId, ''));
+    if (r.added || r.closed) rcPurgeAccount(accountId);
+    return true;
+  } catch (e){ console.warn('[project-sync] update failed:', e.message); return false; }
+}
+function startProjectSync(){
+  // The background service does the work. The web service only steps in if a change has waited 5 minutes, meaning the background service is not running.
+  const grace = VL_ROLE === 'api' ? 5 * 60 * 1000 : 0;
+  try {
+    pjSyncTable();
+    const last = db.prepare("SELECT dueat FROM project_sync_due WHERE accountid = '__release__'").get();
+    if (!last || aliasVal(last, 'dueat') !== BUILD_STAMP){ db.prepare("INSERT INTO project_sync_due (accountid, dueat) VALUES ('__release__', ?) ON CONFLICT(accountid) DO UPDATE SET dueat = excluded.dueat").run(BUILD_STAMP); pjSyncMarkAll(); }
+  } catch (e){ console.warn('[project-sync] could not start:', e.message); }
+  const t = setInterval(() => pjSyncTick(grace), 15 * 1000); if (t.unref) t.unref();
+}
 // Called after any change to an account's data (see the request hook) so no surface keeps an old answer.
 function sotInvalidate(accountId){
+  pjSyncMark(accountId);
   try { rcPurgeAccount(accountId); } catch (e){ /* cache best effort */ }
   const pre = accountId + '|';
   Array.from(sotCache.keys()).forEach(k => { if (k.startsWith(pre)) sotCache.delete(k); });
@@ -67436,6 +67482,7 @@ if (require.main === module) {
   if (VL_ROLE !== 'worker') try { startMmmSchedule(); } catch (e){ console.error('[mmm-schedule] could not start:', e && e.message); }
   if (VL_ROLE !== 'api') try { startGa4Worker(); startGa4DailySchedule(); } catch (e){ console.error('[ga4-daily] could not start:', e && e.message); }
   if (VL_ROLE !== 'api') try { startMetaDailySchedule(); } catch (e){ console.error('[meta-daily] could not start:', e && e.message); }
+  try { startProjectSync(); } catch (e){ console.error('[project-sync] could not start:', e && e.message); }
   if (VL_ROLE !== 'worker') try { startBenchSchedule(); } catch (e){ console.error('[benchmarks] could not start:', e && e.message); }
   if (VL_ROLE !== 'worker') try { startWeeklyJobs(); } catch (e){ console.error('[weekly-jobs] could not start:', e && e.message); }
   if (VL_ROLE !== 'worker') try { startCredentialReminders(); } catch (e){ console.error('[credentials] could not start:', e && e.message); }
@@ -67672,6 +67719,7 @@ const vlBgKey = () => 'bg-' + (VL_ROLE === 'worker' ? 'worker' : 'api');
 function vlBgLeaderLive(){ try { const r = db.prepare('SELECT holder, untilms FROM vl_leader WHERE id = ?').get(vlBgKey()); return !!(r && Number(r.untilms) > Date.now()); } catch (e){ return false; } }
 function vlStartBackground(){
   const run = (name, fn) => { try { fn(); } catch (e){ console.error('[background] ' + name + ' could not start:', e && e.message); } };
+  run('project-sync', startProjectSync);
   if (VL_ROLE !== 'worker'){
     run('model-watch', startModelWatch); run('website-monitor', startWebsiteMonitor); run('warehouse-sync', startWarehouseSync);
     run('price-quarterly', startPriceQuarterly); run('competitor-events', startCompetitorEventsWatch); run('aic-weekly', startAicWeekly); run('site-readiness', startSiteReadinessWeekly);
