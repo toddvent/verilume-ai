@@ -21567,7 +21567,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-sepack-91';
+const BUILD_STAMP = '2026-12-31-sepack-92';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -36693,6 +36693,17 @@ function seRecommend(accountId, account, d){
   try { const h = db.prepare('SELECT COUNT(*) AS n FROM gsc_history_state WHERE accountId = ?').get(accountId); if (!h || !h.n) out.push({ text: 'Load the 16 month Search Console history so year over year views are complete.', go: 'searchOptimization' }); } catch (e){}
   return out.slice(0, 4);
 }
+// The questions put to the AI assistants, shown on the report so a reader can see what was asked and why.
+function seAskedQuestions(accountId){
+  try {
+    const account = db.prepare('SELECT * FROM accounts WHERE accountId = ?').get(accountId); if (!account) return null;
+    const state = {};
+    aicLatest(accountId).filter(r => r.ok === 1).forEach(r => { const k = r.queryKey, was = state[k]; state[k] = r.siteCited === 1 || was === 'cited' ? 'cited' : r.brandMentioned === 1 || was === 'mentioned' ? 'mentioned' : 'absent'; });
+    const searches = gscQuestionList(accountId).filter(q => q.status !== 'skipped').slice(0, AIC_MAX_QUESTIONS).map(q => ({ question: q.question, seen: q.impressions, state: state[q.queryKey] || null }));
+    const compare = aicCompetitorQuestions(accountId, account).map(q => ({ question: q.question, seen: null, state: state[q.queryKey] || null }));
+    return { max: AIC_MAX_QUESTIONS, minSeen: GSC_SETTINGS.questionMinImp, searches, compare };
+  } catch (e){ console.warn('[se-asked]', e && e.message); return null; }
+}
 function seDashboard(req, accountId, account){
   const status = gscStatus(accountId);
   const out = { status, generatedAt: new Date().toISOString() };
@@ -36703,7 +36714,7 @@ function seDashboard(req, accountId, account){
       priorities: page.priorities ? { totalOpen: page.priorities.totalOpen, active: page.priorities.active, waiting: page.priorities.waiting, done: page.priorities.done, limit: page.priorities.limit } : null };
   }
   let ai = null, opp = null; try { ai = aicSummary(accountId, account); } catch (e){} try { opp = aicOpportunity(accountId, account); } catch (e){}
-  out.aiAnswers = ai ? { providers: ai.providers, totals: ai.totals, perProvider: ai.perProvider, lastRun: ai.lastRun, running: ai.running, competitorShare: ai.competitorShare, topHosts: (ai.topHosts || []).slice(0, 5) } : null;
+  out.aiAnswers = ai ? { providers: ai.providers, totals: ai.totals, perProvider: ai.perProvider, lastRun: ai.lastRun, running: ai.running, competitorShare: ai.competitorShare, topHosts: (ai.topHosts || []).slice(0, 5), asked: seAskedQuestions(accountId) } : null;
   out.opportunity = opp ? { configured: opp.configured, competitors: opp.competitors, totals: opp.totals, opportunities: (opp.opportunities || []).slice(0, 5), lostQuestions: (opp.lostQuestions || []).slice(0, 5), share: opp.share, lastRun: opp.lastRun, thin: opp.thin } : null;
   out.week = seWeek(accountId, account, status.latestDay, ai, opp);
   out.aiPlan = seAnswerPlan(account || {}, opp); out.aiPlanProject = sePlanProject(accountId, 'answersplan');
@@ -43572,6 +43583,7 @@ function seDashServe(req, accountId, account){
           try { const on = {}; db.prepare('SELECT sourcekey, status FROM marketing_projects WHERE accountId = ? AND sourcekey IS NOT NULL').all(accountId).forEach(r => { on[r.sourcekey] = r.status; });
             Object.keys(v).forEach(k => { if (Array.isArray(v[k])) v[k].forEach(i => { if (i && i.board) i.projectStatus = on[i.board] || null; }); }); } catch (e){}
           seDashRunning(accountId, v);
+          if (v.aiAnswers) v.aiAnswers.asked = seAskedQuestions(accountId);
           try { if (v.lostRevenue) v.lostRevenue.projects = seProjectOutlook(accountId, v.lostRevenue); } catch (e){}
           v.savedAt = aliasVal(row, 'builtat');
           // A visit never rebuilds. The background pass rebuilds after a change, a new release or the 3 AM ET run.
