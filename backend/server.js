@@ -12169,7 +12169,7 @@ function prSearchStatus(accountId, row){
   const out = { publishedDate: published, url: row.publishedUrl || null, suggestions: run ? { accepted: run.acceptedCount || 0, total: run.totalCount || 0 } : null, aiAnswers: aicReleaseSummary(accountId, row.id) };
   if (!row.publishedUrl) return Object.assign(out, { needsUrl: true });
   const key = gscUrlKey(row.publishedUrl);
-  try { const a = db.prepare('SELECT auditJson, ranAt FROM website_audits WHERE accountId = ? ORDER BY ranAt DESC LIMIT 1').get(accountId); if (a){ const pages = JSON.parse(a.auditJson).pages || []; out.siteCheck = { checkedAt: String(a.ranAt || '').slice(0, 10), found: pages.some(p => p && p.url && gscUrlKey(p.url) === key) }; } } catch (e){}
+  try { const a = siteAudit(accountId); if (a){ const pages = JSON.parse(a.auditJson).pages || []; out.siteCheck = { checkedAt: String(a.ranAt || '').slice(0, 10), found: pages.some(p => p && p.url && gscUrlKey(p.url) === key) }; } } catch (e){}
   const up = db.prepare("SELECT periodStart, periodEnd FROM gsc_uploads WHERE accountId = ? AND kind = 'pages' ORDER BY uploadedAt DESC LIMIT 1").get(accountId);
   if (!up){ out.pagesFile = null; return out; }
   const hit = db.prepare("SELECT dimKey, impressions, clicks FROM gsc_rows WHERE accountId = ? AND kind = 'pages'").all(accountId).filter(r => gscUrlKey(r.dimKey) === key);
@@ -21338,6 +21338,13 @@ const FD_REGISTRY = [
   { key: 'se-reviews-google', mount: 'se-reviews-google', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], tab: 'brand', tabLabel: 'Organic Performance', title: 'Google reviews: you and your competitors', subjects: ['channel'], needs: ['number','compare'], words: ['google reviews','google rating','reviews','star rating','review replies'] },
   { key: 'se-reviews-tripadvisor', mount: 'se-reviews-tripadvisor', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], tab: 'brand', tabLabel: 'Organic Performance', title: 'Tripadvisor reviews: you and your competitors', subjects: ['channel'], needs: ['number','compare'], words: ['tripadvisor reviews','tripadvisor rating','reviews','star rating','review replies'] },
   { key: 'se-reviews-trustpilot', mount: 'se-reviews-trustpilot', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], tab: 'brand', tabLabel: 'Organic Performance', title: 'Trustpilot reviews: you and your competitors', subjects: ['channel'], needs: ['number','compare'], words: ['trustpilot reviews','trustpilot rating','reviews','star rating','review replies'] },
+  { key: 'se-ai-mode', mount: 'se-ai-mode', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], tab: 'brand', tabLabel: 'Organic Performance', title: 'Google AI Mode: who is cited for your searches', subjects: ['channel'], needs: ['number','compare'], words: ['google ai mode','ai mode citations'] },
+  { key: 'se-ai-mentions', mount: 'se-ai-mentions', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], tab: 'brand', tabLabel: 'Organic Performance', title: 'Brand mentions in AI answers', subjects: ['channel'], needs: ['number','compare'], words: ['brand mentions','ai mentions','mentions in chatgpt'] },
+  { key: 'se-backlinks', mount: 'se-backlinks', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], tab: 'brand', tabLabel: 'Organic Performance', title: 'Backlinks: you and your competitors', subjects: ['channel'], needs: ['number','compare'], words: ['backlinks','referring domains','link gap'] },
+  { key: 'se-keyword-gap', mount: 'se-keyword-gap', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], tab: 'brand', tabLabel: 'Organic Performance', title: 'Searches competitors win and you do not', subjects: ['channel'], needs: ['number','compare'], words: ['keyword gap','competitor keywords'] },
+  { key: 'se-youtube', mount: 'se-youtube', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], tab: 'brand', tabLabel: 'Organic Performance', title: 'YouTube results for your searches', subjects: ['channel'], needs: ['number','compare'], words: ['youtube','video rankings'] },
+  { key: 'se-news', mount: 'se-news', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], tab: 'brand', tabLabel: 'Organic Performance', title: 'Google News: you and your competitors', subjects: ['channel'], needs: ['number','compare'], words: ['google news','news coverage','press coverage'] },
+  { key: 'se-site-crawl', mount: 'se-site-crawl', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], tab: 'brand', tabLabel: 'Organic Performance', title: 'Technical site audit: every page', subjects: ['channel'], needs: ['number','compare'], words: ['technical audit','site audit','site crawl','technical seo'] },
   { key: 'se-links', mount: 'se-links', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], tab: 'brand', tabLabel: 'Organic Performance', title: 'Internal linking opportunities', subjects: ['channel'], needs: ['number','compare'], words: ['internal links','internal linking','link suggestions','orphan pages','anchor text','page relevance','striking distance'] },
   { key: 'se-targets', mount: 'se-targets', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], tab: 'brand', tabLabel: 'Organic Performance', title: 'Link and mention targets', subjects: ['channel'], needs: ['number','compare'], words: ['backlinks','link building','where to get links','link targets','mention targets','citation sources','digital pr'] },
   { key: 'se-referrals', mount: 'se-referrals', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], tab: 'brand', tabLabel: 'Organic Performance', title: 'Visits from AI assistants and websites', subjects: ['channel'], needs: ['number','compare'], words: ['referral traffic','ai referrals','chatgpt traffic','perplexity traffic','partner traffic'] },
@@ -21544,7 +21551,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-sepack-76';
+const BUILD_STAMP = '2026-12-31-sepack-78';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -35704,7 +35711,7 @@ function gscQuestionList(accountId){
   const groups = gscGroups(accountId); const qWins = gscGroupWindows(accountId);
   const dec = db.prepare('SELECT queryKey, groupType, groupValue, status FROM search_group_matches WHERE accountId = ?').all(accountId); const decMap = {}; dec.forEach(d => { decMap[d.queryKey + '|' + d.groupType + '|' + d.groupValue] = d.status; });
   const stored = {}; db.prepare('SELECT * FROM search_questions WHERE accountId = ?').all(accountId).forEach(r => { stored[r.queryKey] = r; });
-  let pages = []; try { const a = db.prepare('SELECT auditJson FROM website_audits WHERE accountId = ? ORDER BY ranAt DESC LIMIT 1').get(accountId); pages = a ? (JSON.parse(a.auditJson).pages || []) : []; } catch (e){}
+  let pages = []; try { const a = siteAudit(accountId); pages = a ? (JSON.parse(a.auditJson).pages || []) : []; } catch (e){}
   return q.map(r => {
     const key = gscNorm(r.dimKey); const toks = gscTokens(r.dimKey); const st = stored[key];
     const matched = []; groups.forEach(g => { const d = decMap[key + '|' + g.type + '|' + g.value]; if (d === 'rejected') return; const m = d === 'accepted' ? { m: 'accepted' } : gscMatchQuery(toks, g); if (m && (m.m === 'strong' || m.m === 'accepted')) matched.push({ type: g.type, value: g.value, typeLabel: g.typeLabel }); });
@@ -36023,7 +36030,7 @@ function gscUrlKey(u){ try { const x = new URL(u); return x.hostname.replace(/^w
 function seNameSearches(accountId){
   const confirmed = gscConfirmedTerms(accountId).slice().sort((a, b) => b.length - a.length); if (!confirmed.length) return null;
   const rows = db.prepare("SELECT dimKey, clicks, impressions, ctr, avgPosition FROM gsc_rows WHERE accountId = ? AND kind = 'queries' AND isBrand = 1").all(accountId).sort((a, b) => (Number(b.impressions) || 0) - (Number(a.impressions) || 0));
-  const aRow = db.prepare('SELECT auditJson FROM website_audits WHERE accountId = ? ORDER BY ranAt DESC LIMIT 1').get(accountId);
+  const aRow = siteAudit(accountId);
   let pages = []; try { pages = JSON.parse(aliasVal(aRow, 'auditJson')).pages || []; } catch (e){}
   const said = new Set(gscNorm(pages.map(p => [p.title, p.metaDescription].concat(Array.isArray(p.questionHeadings) ? p.questionHeadings : []).filter(Boolean).join(' ')).join(' ')).split(' ').map(gscStem));
   const lead = seBrandLead(accountId); const used = new Set(); let clicks = 0, impressions = 0;
@@ -36045,7 +36052,7 @@ function seNameDecide(accountId, b){
   return { ok: true };
 }
 function gscBrandCheckData(accountId, account, expanded){
-  const aRow = db.prepare('SELECT ranAt, auditJson FROM website_audits WHERE accountId = ? ORDER BY ranAt DESC LIMIT 1').get(accountId);
+  const aRow = siteAudit(accountId);
   let audit = null; if (aRow){ try { audit = JSON.parse(aRow.auditJson); } catch (e){} }
   const aPages = audit && Array.isArray(audit.pages) ? audit.pages.filter(p => p && p.url && p.status < 400 && p.title !== undefined) : [];
   const aMap = {}; aPages.forEach(p => { const k = gscUrlKey(p.url); if (!aMap[k]) aMap[k] = p; });
@@ -36587,10 +36594,10 @@ function seTechnical(accountId, health, all){
   const lv = { high: 3, medium: 2, low: 1 };
   try { const sr = getSiteReadiness(accountId); if (sr && sr.findings) sr.findings.filter(f => f.level && f.level !== 'ok').forEach(f => items.push({ title: f.text, action: f.fix || '', source: 'Site check, ' + String(sr.ranAt || '').slice(0, 10), level: f.level, score: lv[f.level] || 1, kind: 'site', key: 'site:' + String(f.id || f.key || f.text).replace(/\d+/g, '#') })); } catch (e){}
   try {
-    const a = db.prepare('SELECT ranAt, auditJson FROM website_audits WHERE accountId = ? ORDER BY ranAt DESC LIMIT 1').get(accountId);
+    const a = siteAudit(accountId);
     if (a){ const j = JSON.parse(aliasVal(a, 'auditJson') || '{}'); const g = {};
-      (j.issues || []).forEach(i => { const k = (i.area || 'Site') + '|' + i.severity; const o = g[k] = g[k] || { area: i.area || 'Site', severity: i.severity, n: 0, first: i }; o.n++; });
-      Object.values(g).forEach(o => items.push({ title: `${o.area}: ${o.first.finding}${o.n > 1 ? ' (and ' + (o.n - 1) + ' more page' + (o.n === 2 ? '' : 's') + ')' : ''}`, action: o.first.recommendation || '', source: 'Site scan, ' + String(aliasVal(a, 'ranAt') || '').slice(0, 10), level: o.severity, score: (lv[o.severity] || 1) + Math.min(0.9, o.n / 50), kind: 'scan', key: 'scan:' + o.area + '|' + o.severity })); }
+      (j.issues || []).forEach(i => { const k = (i.area || 'Site') + '|' + i.severity + '|' + (i.type || ''); const o = g[k] = g[k] || { area: i.area || 'Site', severity: i.severity, n: 0, first: i }; o.n += i.count || 1; });
+      Object.values(g).forEach(o => items.push({ title: `${o.area}: ${o.first.finding}${o.first.type ? ' (' + o.n + ' page' + (o.n === 1 ? '' : 's') + ')' : o.n > 1 ? ' (and ' + (o.n - 1) + ' more page' + (o.n === 2 ? '' : 's') + ')' : ''}`, action: o.first.recommendation || '', source: 'Site scan, ' + String(aliasVal(a, 'ranAt') || '').slice(0, 10), level: o.severity, score: (lv[o.severity] || 1) + Math.min(0.9, o.n / 50), kind: 'scan', key: 'scan:' + o.area + '|' + o.severity + (o.first.type ? '|' + o.first.type : '') })); }
   } catch (e){}
   ((health && health.issues) || []).filter(i => i.tier === 'fix' || i.tier === 'check').slice(0, all ? 50 : 4).forEach(i => items.push({ title: `${i.pages} page${i.pages === 1 ? '' : 's'} not indexed: ${i.reason}`, action: i.tier === 'fix' ? 'Fix' : 'Check', source: 'Search Console index report', level: i.tier === 'fix' ? 'high' : 'medium', score: (i.tier === 'fix' ? 3 : 2) + Math.min(0.9, (i.pages || 0) / 200), kind: 'index', key: 'index:' + i.reason }));
   const keys = seTechKeys();
@@ -36757,6 +36764,8 @@ function seAutoRun(accountId, actor, force){
   try { if (serpConfigured() && account.paidTier && account.paidTier !== 'spark' && !seJobState(accountId, 'serp') && (serpTodo(accountId).length || serpVolumeTodo(accountId).length)){ if (seJobStart(accountId, 'serp', 0, st => seSerpRun(accountId, st)).started) out.ranks = true; } } catch (e){ console.warn('[se-rank]', e && e.message); }
   Object.keys(SERP_ENGINES).forEach(e => { try { if (serpConfigured() && account.paidTier && account.paidTier !== 'spark' && !seJobState(accountId, 'serp-' + e) && serpEngineTodo(accountId, e).length){ if (seJobStart(accountId, 'serp-' + e, 0, st => seEngineRun(accountId, e, st)).started) out.ranks = true; } } catch (err){ console.warn('[se-engine]', err && err.message); } });
   Object.keys(REVIEW_PLATFORMS).forEach(pl => { try { if (serpConfigured() && account.paidTier && account.paidTier !== 'spark' && !seJobState(accountId, 'reviews-' + pl) && reviewDue(accountId, account, pl).length){ if (seJobStart(accountId, 'reviews-' + pl, 0, st => seReviewsRun(accountId, account, pl, st)).started) out.ranks = true; } } catch (err){ console.warn('[reviews]', err && err.message); } });
+  Object.keys(DFS_REPORTS).forEach(rp => { try { if (serpConfigured() && account.paidTier && account.paidTier !== 'spark' && !seJobState(accountId, 'dfs-' + rp) && dfsDue(accountId, account, rp).length){ if (seJobStart(accountId, 'dfs-' + rp, 0, st => dfsRun(accountId, account, rp, st)).started) out.ranks = true; } } catch (err){ console.warn('[dfs]', err && err.message); } });
+  try { if (crawlEligible(account) && crawlDue(accountId) && !seJobState(accountId, 'crawl')){ if (seJobStart(accountId, 'crawl', 0, () => seCrawlStart(accountId, account)).started) out.site = true; } } catch (e){ console.warn('[crawl]', e && e.message); }
   out.started = out.scan || out.checks > 0 || !!out.names || !!out.site || !!out.ranks;
   out.note = out.checks ? '' : notes.join(' ') || (out.started ? '' : 'Both checks are already current.'); // say why no answer check was queued, even when something else started
   return out;
@@ -36764,6 +36773,7 @@ function seAutoRun(accountId, actor, force){
 let seAutoBusy = false;
 function seAutoTick(){
   seReviewsSweep().catch(() => {});
+  seCrawlSweep().catch(() => {});
   if (seAutoBusy || String(process.env.AIC_WEEKLY || '') === '0') return; seAutoBusy = true;
   try {
     let ran = 0;
@@ -36784,7 +36794,7 @@ const seSiteRuns = {}; const seSiteTried = {};
 function seSiteStart(accountId, account, maxAgeMs, actor){
   if (seSiteRuns[accountId]) return { started: false, running: true };
   if (!aicSiteHost(account)) return { started: false, note: 'Add your website address in Company Profile.' };
-  const last = db.prepare('SELECT ranAt FROM website_audits WHERE accountId = ? ORDER BY ranAt DESC LIMIT 1').get(accountId);
+  const last = db.prepare("SELECT ranAt FROM website_audits WHERE accountId = ? AND COALESCE(createdBy, '') <> 'full-crawl' ORDER BY ranAt DESC LIMIT 1").get(accountId);
   if (last && Date.now() - new Date(aliasVal(last, 'ranAt')).getTime() < maxAgeMs) return { started: false, current: true };
   if (seSiteTried[accountId] && Date.now() - seSiteTried[accountId] < 5 * 60 * 1000) return { started: false, note: 'A site check ran a moment ago. Give it a few minutes.' };
   seSiteTried[accountId] = Date.now(); seSiteRuns[accountId] = true;
@@ -37551,6 +37561,319 @@ function seReviewMatch(accountId, account, body){
   db.prepare('DELETE FROM review_checks WHERE accountid = ? AND platform = ? AND business = ?').run(accountId, platform, business);
   return { ok: true };
 }
+// ---- Six more DataForSEO reports: Google AI Mode, AI brand mentions, backlinks, competitor keyword gap, YouTube and Google News. ----
+// All are "live" calls. Each report lists its calls; a call is made again after 6 days, or after 1 day if it failed.
+createTableIfNeeded(`
+  CREATE TABLE IF NOT EXISTS dfs_pulls (
+    id TEXT PRIMARY KEY,
+    accountid TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    target TEXT NOT NULL,
+    ranat TEXT NOT NULL,
+    ok INTEGER NOT NULL DEFAULT 0,
+    errortext TEXT,
+    resultjson TEXT,
+    cost REAL
+  );
+`);
+const DFS_REPORTS = { 'ai-mode': 'Google AI Mode', 'ai-mentions': 'Brand mentions in AI answers', backlinks: 'Backlinks', 'keyword-gap': 'Competitor keyword gap', youtube: 'YouTube', news: 'Google News' };
+const dfsText = (v, n) => String(v == null ? '' : v).slice(0, n);
+const dfsWeb = u => (/^https?:\/\//i.test(String(u || '')) ? String(u) : null);
+const dfsHost = d => String(d || '').toLowerCase().replace(/^https?:\/\//, '').replace(/^www\./, '').replace(/[/?#].*$/, '');
+const dfsSame = (d, host) => !!host && (dfsHost(d) === host || dfsHost(d).endsWith('.' + host));
+function dfsTasks(accountId, account, report){
+  const loc = Number(process.env.DATAFORSEO_LOCATION_CODE || 2840), lang = 'en';
+  const businesses = reviewBusinesses(accountId, account), own = businesses.find(b => b.own), rivals = businesses.filter(b => !b.own);
+  const out = [];
+  if (report === 'ai-mode') serpKeywords(accountId).slice(0, SERP_MAX_PER_RUN).forEach(k => out.push({ kind: 'aimode', target: k, path: 'serp/google/ai_mode/live/advanced', body: { keyword: k, location_code: loc, language_code: lang } }));
+  if (report === 'youtube') serpKeywords(accountId).slice(0, SERP_MAX_PER_RUN).forEach(k => out.push({ kind: 'youtube', target: k, path: 'serp/youtube/organic/live/advanced', body: { keyword: k, location_code: loc, language_code: lang, block_depth: 20 } }));
+  if (report === 'news') businesses.forEach(b => out.push({ kind: 'news', target: b.name, path: 'serp/google/news/live/advanced', body: { keyword: '"' + b.name + '"', location_code: loc, language_code: lang, depth: 30 } }));
+  if (report === 'ai-mentions') ['google', 'chat_gpt'].forEach(platform => {
+    businesses.forEach(b => out.push({ kind: 'mentions', target: platform + '|' + b.name, path: 'ai_optimization/llm_mentions/target_metrics/live', body: { target: [{ keyword: b.name, search_scope: ['answer'] }], platform, location_code: loc, language_code: lang } }));
+    if (own) out.push({ kind: 'mentionq', target: platform + '|' + own.name, path: 'ai_optimization/llm_mentions/search_mentions/live', body: { target: [{ keyword: own.name, search_scope: ['answer'] }], platform, location_code: loc, language_code: lang, order_by: ['ai_search_volume,desc'], limit: 20 } });
+  });
+  if (report === 'backlinks'){
+    businesses.filter(b => b.host).forEach(b => out.push({ kind: 'links', target: b.host, path: 'backlinks/summary/live', body: { target: b.host, include_subdomains: true } }));
+    const hosts = rivals.filter(b => b.host).map(b => b.host).slice(0, 10);
+    if (own && own.host && hosts.length){
+      const targets = {}; hosts.forEach((h, i) => { targets[String(i + 1)] = h; });
+      out.push({ kind: 'linkgap', target: hosts.join(' '), path: 'backlinks/domain_intersection/live', body: { targets, exclude_targets: [own.host], intersection_mode: 'partial', limit: 100, order_by: ['1.rank,desc'] } });
+    }
+  }
+  if (report === 'keyword-gap' && own && own.host){
+    out.push({ kind: 'ranked', target: own.host, path: 'dataforseo_labs/google/ranked_keywords/live', body: { target: own.host, location_code: loc, language_code: lang, item_types: ['organic'], limit: 1000, order_by: ['keyword_data.keyword_info.search_volume,desc'] } });
+    rivals.filter(b => b.host).forEach(b => out.push({ kind: 'ranked', target: b.host, path: 'dataforseo_labs/google/ranked_keywords/live', body: { target: b.host, location_code: loc, language_code: lang, item_types: ['organic'], limit: 200, filters: [['ranked_serp_element.serp_item.rank_group', '<=', 10]], order_by: ['keyword_data.keyword_info.search_volume,desc'] } }));
+  }
+  return out;
+}
+// Keeps only what the report shows.
+function dfsParse(kind, res, ctx){
+  const items = (res && res.items || []).filter(Boolean);
+  if (kind === 'aimode'){
+    const refs = [], text = [];
+    const walk = o => { if (Array.isArray(o)) return o.forEach(walk); if (!o || typeof o !== 'object') return; if (o.type === 'ai_overview_reference' && (o.url || o.domain)) refs.push(o); Object.values(o).forEach(walk); };
+    items.filter(i => i.type === 'ai_overview').forEach(i => { walk(i); text.push(String(i.markdown || (i.items || []).map(x => x && (x.markdown || x.text) || '').join(' '))); });
+    const seen = new Set(), sources = [];
+    refs.forEach(r => { const d = dfsHost(r.domain || r.url); if (d && !seen.has(d)){ seen.add(d); sources.push({ domain: d, url: dfsWeb(r.url), title: dfsText(r.title, 140) }); } });
+    const answer = text.join(' ').toLowerCase(), named = b => answer.includes(String(b.name).toLowerCase());
+    return { answered: text.length > 0, cited: sources.some(x => dfsSame(x.domain, ctx.own && ctx.own.host)), named: !!(ctx.own && named(ctx.own)),
+      rivals: ctx.rivals.filter(b => named(b) || sources.some(x => dfsSame(x.domain, b.host))).map(b => b.name), sources: sources.slice(0, 8) };
+  }
+  if (kind === 'youtube'){
+    const vids = items.filter(i => i.type === 'youtube_video').slice(0, 20);
+    const by = b => vids.filter(v => String(v.channel_name || '').toLowerCase().includes(String(b.name).toLowerCase()));
+    const mine = ctx.own ? by(ctx.own) : [];
+    return { position: mine.length ? mine[0].rank_group : null, rivals: ctx.rivals.filter(b => by(b).length).map(b => b.name),
+      videos: vids.slice(0, 5).map(v => ({ title: dfsText(v.title, 140), channel: dfsText(v.channel_name, 80), views: v.views_count != null ? Number(v.views_count) : null, url: dfsWeb(v.url) })) };
+  }
+  if (kind === 'news'){
+    const flat = []; items.forEach(i => { if (i.type === 'news_search') flat.push(i); else (i.items || []).forEach(x => x && flat.push(x)); });
+    return { count: flat.length, stories: flat.slice(0, 10).map(x => ({ title: dfsText(x.title, 160), source: dfsText(x.source || x.domain, 80), date: dfsText(x.timestamp, 10), url: dfsWeb(x.url) })) };
+  }
+  if (kind === 'mentions'){ const t = res && res.aggregated_metrics && res.aggregated_metrics.total || {}; return { mentions: Number(t.mentions || 0), volume: Number(t.ai_search_volume || 0) }; }
+  if (kind === 'mentionq') return { questions: items.slice(0, 20).map(x => ({ question: dfsText(x.question, 200), volume: x.ai_search_volume != null ? Number(x.ai_search_volume) : null,
+    sources: (x.sources || []).slice(0, 4).map(y => ({ domain: dfsHost(y.domain || y.url), url: dfsWeb(y.url) })).filter(y => y.domain) })) };
+  if (kind === 'links') return { backlinks: Number(res && res.backlinks || 0), domains: Number(res && (res.referring_main_domains != null ? res.referring_main_domains : res.referring_domains) || 0), rank: res && res.rank != null ? Number(res.rank) : null, broken: Number(res && res.broken_backlinks || 0) };
+  if (kind === 'linkgap'){
+    const sites = [];
+    items.forEach(i => { const m = i.domain_intersection || {}, keys = Object.keys(m); if (!keys.length) return;
+      const domain = dfsHost(m[keys[0]].target); if (!domain) return;
+      sites.push({ domain, rank: Math.max(...keys.map(k => Number(m[k].rank || 0))), links: keys.map(k => res.targets && res.targets[k]).filter(Boolean).map(dfsHost) }); });
+    return { sites: sites.sort((a, b) => b.links.length - a.links.length || b.rank - a.rank).slice(0, 50) };
+  }
+  if (kind === 'ranked') return { keywords: items.map(i => { const k = i.keyword_data || {}, info = k.keyword_info || {}, r = i.ranked_serp_element && i.ranked_serp_element.serp_item || {};
+    return { keyword: dfsText(k.keyword, 120), volume: info.search_volume != null ? Number(info.search_volume) : null, position: r.rank_group != null ? Number(r.rank_group) : null }; }).filter(x => x.keyword) };
+  return {};
+}
+function dfsRows(accountId){ try { return db.prepare('SELECT kind, target, ranat, ok, errortext FROM dfs_pulls WHERE accountid = ?').all(accountId); } catch (e){ return []; } }
+function dfsDue(accountId, account, report){
+  const rows = dfsRows(accountId), week = new Date(Date.now() - 6 * 86400000).toISOString(), day = new Date(Date.now() - 86400000).toISOString();
+  return dfsTasks(accountId, account, report).filter(t => !rows.some(r => r.kind === t.kind && r.target === t.target && r.ranat > (r.ok ? week : day)));
+}
+async function dfsCall(path, body){
+  const auth = Buffer.from(process.env.DATAFORSEO_LOGIN + ':' + process.env.DATAFORSEO_PASSWORD).toString('base64');
+  const resp = await fetchWithTimeout('https://api.dataforseo.com/v3/' + path, { method: 'POST', headers: { 'Content-Type': 'application/json', 'Authorization': 'Basic ' + auth }, body: JSON.stringify([body]) }, 120000);
+  if (!resp.ok){ let b = ''; try { b = (await resp.text()).slice(0, 160); } catch (e){} throw Object.assign(new Error('HTTP ' + resp.status + (b ? ': ' + b : '')), { stop: resp.status === 401 || resp.status === 402 || resp.status === 403 }); }
+  const data = await resp.json(); const task = data && data.tasks && data.tasks[0];
+  if (!task) throw new Error('DataForSEO: ' + String(data && data.status_message || 'no result').slice(0, 160));
+  if (task.status_code !== 20000 && task.status_code !== 40102) throw Object.assign(new Error(String(task.status_message || 'not accepted').slice(0, 200)), { stop: task.status_code >= 40100 && task.status_code < 40300 });
+  return { result: task.result && task.result[0] || {}, cost: typeof task.cost === 'number' ? task.cost : null };
+}
+async function dfsRun(accountId, account, report, st){
+  if (!serpConfigured() || !DFS_REPORTS[report]) return;
+  const todo = dfsDue(accountId, account, report); if (st) st.total = todo.length;
+  const businesses = reviewBusinesses(accountId, account), ctx = { own: businesses.find(b => b.own), rivals: businesses.filter(b => !b.own) };
+  let next = 0, stop = false;
+  const worker = async () => {
+    while (!stop && next < todo.length){
+      const t = todo[next++]; let ok = 0, err = null, result = null, cost = null;
+      try { const r = await dfsCall(t.path, t.body); result = JSON.stringify(dfsParse(t.kind, r.result, ctx)); cost = r.cost; ok = 1; }
+      catch (e){ err = String(e && e.message || e).slice(0, 200); if (e && e.stop) stop = true; } // a login, balance or access problem stops the run
+      if (ok) db.prepare('DELETE FROM dfs_pulls WHERE accountid = ? AND kind = ? AND target = ?').run(accountId, t.kind, t.target);
+      else db.prepare('DELETE FROM dfs_pulls WHERE accountid = ? AND kind = ? AND target = ? AND ok = 0').run(accountId, t.kind, t.target);
+      db.prepare('INSERT INTO dfs_pulls (id, accountid, kind, target, ranat, ok, errortext, resultjson, cost) VALUES (?,?,?,?,?,?,?,?,?)').run(generateId('DFS'), accountId, t.kind, t.target, new Date().toISOString(), ok, err, result, cost);
+      if (st) st.done++;
+    }
+  };
+  await Promise.all([worker(), worker(), worker(), worker()]);
+}
+const DFS_KINDS = { 'ai-mode': ['aimode'], 'ai-mentions': ['mentions', 'mentionq'], backlinks: ['links', 'linkgap'], 'keyword-gap': ['ranked'], youtube: ['youtube'], news: ['news'] };
+function seDfs(accountId, account){
+  let rows = []; try { rows = db.prepare('SELECT kind, target, ranat, ok, errortext, resultjson FROM dfs_pulls WHERE accountid = ? ORDER BY ranat').all(accountId); } catch (e){}
+  const businesses = reviewBusinesses(accountId, account), own = businesses.find(b => b.own), out = {};
+  Object.keys(DFS_REPORTS).forEach(report => {
+    const tasks = dfsTasks(accountId, account, report), wanted = new Set(tasks.map(t => t.kind + '|' + t.target));
+    const mine = rows.filter(r => DFS_KINDS[report].includes(r.kind)), good = [];
+    mine.filter(r => r.ok && wanted.has(r.kind + '|' + r.target)).forEach(r => { try { good.push({ kind: r.kind, target: r.target, ranAt: r.ranat, data: JSON.parse(r.resultjson || '{}') }); } catch (e){} });
+    const failed = mine.filter(r => !r.ok).slice(-1)[0];
+    const o = { name: DFS_REPORTS[report], configured: serpConfigured(), running: seJobState(accountId, 'dfs-' + report), waiting: serpConfigured() ? dfsDue(accountId, account, report).length : 0, planned: tasks.length,
+      ranAt: good.length ? good.map(g => g.ranAt).sort().slice(-1)[0] : null, error: failed ? failed.errortext : null, own: own ? own.name : '' };
+    if (report === 'ai-mode') o.rows = good.map(g => Object.assign({ keyword: g.target }, g.data));
+    if (report === 'youtube') o.rows = good.map(g => Object.assign({ keyword: g.target }, g.data));
+    if (report === 'news') o.rows = businesses.map(b => { const g = good.find(x => x.target === b.name); return g ? Object.assign({ name: b.name, own: b.own }, g.data) : null; }).filter(Boolean);
+    if (report === 'ai-mentions'){
+      o.rows = businesses.map(b => { const at = pl => { const g = good.find(x => x.kind === 'mentions' && x.target === pl + '|' + b.name); return g ? g.data.mentions : null; }; return { name: b.name, own: b.own, google: at('google'), chatgpt: at('chat_gpt') }; });
+      o.questions = [].concat(...good.filter(g => g.kind === 'mentionq').map(g => (g.data.questions || []).map(q => Object.assign({ platform: g.target.startsWith('google|') ? 'Google AI' : 'ChatGPT' }, q)))).sort((a, b) => (b.volume || 0) - (a.volume || 0)).slice(0, 30);
+    }
+    if (report === 'backlinks'){
+      o.rows = businesses.filter(b => b.host).map(b => { const g = good.find(x => x.kind === 'links' && x.target === b.host); return Object.assign({ name: b.name, own: b.own, host: b.host }, g ? g.data : {}); });
+      const gap = good.find(x => x.kind === 'linkgap'); o.sites = gap ? gap.data.sites || [] : [];
+      o.names = {}; businesses.forEach(b => { if (b.host) o.names[b.host] = b.name; });
+    }
+    if (report === 'keyword-gap'){
+      const ownRow = own && good.find(g => g.target === own.host), have = new Set(ownRow ? ownRow.data.keywords.map(k => gscNorm(k.keyword)) : []), gap = {};
+      if (ownRow) good.filter(g => g.target !== own.host).forEach(g => { const rival = businesses.find(b => b.host === g.target); (g.data.keywords || []).forEach(k => { const n = gscNorm(k.keyword); if (!n || have.has(n)) return;
+        const x = gap[n] || (gap[n] = { keyword: k.keyword, volume: k.volume, who: [] }); if (rival) x.who.push({ name: rival.name, position: k.position }); }); });
+      o.ownCount = ownRow ? ownRow.data.keywords.length : null; o.rows = Object.values(gap).sort((a, b) => (b.volume || 0) - (a.volume || 0)).slice(0, 100);
+    }
+    out[report] = o;
+  });
+  return out;
+}
+// ---- Whole-site crawl (DataForSEO On-Page). Saved in the same shape as the site check, so technical projects and internal linking read every page. ----
+const SE_CRAWL_MAX_PAGES = Math.max(10, Number(process.env.SE_CRAWL_MAX_PAGES) || 3000);
+createTableIfNeeded(`
+  CREATE TABLE IF NOT EXISTS site_crawls (
+    id TEXT PRIMARY KEY,
+    accountid TEXT NOT NULL,
+    taskid TEXT,
+    status TEXT NOT NULL,
+    postedat TEXT NOT NULL,
+    claimedat TEXT,
+    finishedat TEXT,
+    crawled INTEGER,
+    errortext TEXT,
+    summaryjson TEXT,
+    cost REAL
+  );
+`);
+const siteAuditCache = new Map();
+// The newest whole-site crawl from the last 30 days, else the newest sample check. The text is kept in memory so it is read from the database once.
+function siteAudit(accountId){
+  const cols = 'id, ranAt, pageCount, createdBy';
+  const row = db.prepare("SELECT " + cols + " FROM website_audits WHERE accountId = ? AND createdBy = 'full-crawl' AND ranAt > ? ORDER BY ranAt DESC LIMIT 1").get(accountId, new Date(Date.now() - 30 * 86400000).toISOString())
+    || db.prepare("SELECT " + cols + " FROM website_audits WHERE accountId = ? ORDER BY ranAt DESC LIMIT 1").get(accountId);
+  if (!row) return undefined;
+  const id = aliasVal(row, 'id'); let hit = siteAuditCache.get(accountId);
+  if (!hit || hit.id !== id){
+    const j = db.prepare('SELECT auditJson FROM website_audits WHERE id = ?').get(id);
+    hit = { id, auditJson: aliasVal(j, 'auditJson') };
+    siteAuditCache.delete(accountId); siteAuditCache.set(accountId, hit);
+    if (siteAuditCache.size > 6) siteAuditCache.delete(siteAuditCache.keys().next().value);
+  }
+  return { id, ranAt: aliasVal(row, 'ranAt'), pageCount: aliasVal(row, 'pageCount'), createdBy: aliasVal(row, 'createdBy'), auditJson: hit.auditJson };
+}
+async function crawlCall(path, body){
+  const auth = Buffer.from(process.env.DATAFORSEO_LOGIN + ':' + process.env.DATAFORSEO_PASSWORD).toString('base64');
+  const resp = await fetchWithTimeout('https://api.dataforseo.com/v3/on_page/' + path, body ? { method: 'POST', headers: { 'Content-Type': 'application/json', 'Authorization': 'Basic ' + auth }, body: JSON.stringify(body) } : { method: 'GET', headers: { 'Authorization': 'Basic ' + auth } }, 120000);
+  if (!resp.ok){ let b = ''; try { b = (await resp.text()).slice(0, 160); } catch (e){} throw new Error('HTTP ' + resp.status + (b ? ': ' + b : '')); }
+  const data = await resp.json(); const task = data && data.tasks && data.tasks[0];
+  if (!task) throw new Error('DataForSEO: ' + String(data && data.status_message || 'no result').slice(0, 160));
+  return task;
+}
+const crawlEligible = account => !!(serpConfigured() && account && account.paidTier && account.paidTier !== 'spark' && aicSiteHost(account));
+function crawlLast(accountId){ return db.prepare('SELECT * FROM site_crawls WHERE accountid = ? ORDER BY postedat DESC LIMIT 1').get(accountId); }
+// Weekly: none running, none finished in 6 days, and a failed one waits a day.
+function crawlDue(accountId, manual){
+  const r = crawlLast(accountId); if (!r) return true;
+  if (r.status === 'crawling' || r.status === 'collecting') return false;
+  return r.postedat < new Date(Date.now() - (r.status === 'ok' ? (manual ? 1 : 6) : (manual ? 0 : 1)) * 86400000).toISOString();
+}
+async function seCrawlStart(accountId, account, manual){
+  if (!serpConfigured() || !aicSiteHost(account) || !crawlDue(accountId, manual)) return false;
+  const u = new URL(/^https?:/i.test(account.websiteUrl) ? account.websiteUrl : 'https://' + account.websiteUrl);
+  const id = generateId('CRW');
+  db.prepare('INSERT INTO site_crawls (id, accountid, status, postedat) VALUES (?,?,?,?)').run(id, accountId, 'crawling', new Date().toISOString()); // claimed first, so a second process does not pay for it too
+  try {
+    const t = await crawlCall('task_post', [{ target: u.hostname.replace(/^www\./, ''), start_url: u.origin + '/', max_crawl_pages: SE_CRAWL_MAX_PAGES, crawl_delay: 1000 }]);
+    if (t.status_code !== 20100 || !t.id) throw new Error(String(t.status_message || 'not accepted'));
+    db.prepare('UPDATE site_crawls SET taskid = ?, cost = ? WHERE id = ?').run(t.id, typeof t.cost === 'number' ? t.cost : null, id);
+    return true;
+  } catch (e){ db.prepare("UPDATE site_crawls SET status = 'error', errortext = ? WHERE id = ?").run(String(e && e.message || e).slice(0, 200), id); return false; }
+}
+async function crawlAll(path, base, max){
+  const out = [];
+  for (let offset = 0; offset < max; offset += 1000){
+    const t = await crawlCall(path, [Object.assign({ limit: 1000, offset }, base)]);
+    if (t.status_code !== 20000) throw new Error(String(t.status_message || 'could not read the crawl'));
+    const items = t.result && t.result[0] && t.result[0].items || []; out.push(...items);
+    if (items.length < 1000) break;
+  }
+  return out;
+}
+// check name -> area, severity, what is wrong, what to do
+const CRAWL_CHECKS = {
+  is_4xx_code: ['Redirects', 'high', 'Pages that return "not found" or another 4xx error.', 'Restore each page, or 301 redirect it to the closest live page.'],
+  is_5xx_code: ['Redirects', 'high', 'Pages that return a server error.', 'Ask your web team to fix the server error.'],
+  redirect_chain: ['Redirects', 'medium', 'Addresses that go through several redirects.', 'Redirect the first address straight to the final page.'],
+  has_links_to_redirects: ['Links', 'low', 'Pages that link to an address that redirects.', 'Point each link at the final page.'],
+  canonical_to_broken: ['Crawl', 'high', 'Canonical tags that point to a broken page.', 'Point the canonical tag at a live page.'],
+  canonical_to_redirect: ['Crawl', 'medium', 'Canonical tags that point to an address that redirects.', 'Point the canonical tag at the final page.'],
+  canonical_chain: ['Crawl', 'medium', 'Canonical tags that point to another canonical.', 'Point each canonical tag at the preferred page.'],
+  no_title: ['Titles', 'high', 'Pages with no title.', 'Write a unique title for each page.'],
+  duplicate_title_tag: ['Titles', 'medium', 'Pages with more than one title tag.', 'Keep one title tag on each page.'],
+  title_too_long: ['Titles', 'low', 'Titles that are too long.', 'Shorten so the main point shows in search results.'],
+  no_description: ['Meta description', 'medium', 'Pages with no meta description.', 'Add a short description of what the page offers.'],
+  no_h1_tag: ['Headings', 'high', 'Pages with no main heading.', 'Add one H1 that states the page topic.'],
+  is_orphan_page: ['Links', 'medium', 'Pages that no other page links to.', 'Link to each from a related page, or remove it.'],
+  no_image_alt: ['Images', 'low', 'Pages with images that have no alt text.', 'Describe what each image shows.'],
+  low_character_count: ['Crawl', 'low', 'Pages with very little text.', 'Add useful copy, or combine with a related page.'],
+  https_to_http_links: ['Links', 'low', 'Secure pages that link to insecure addresses.', 'Change the links to https.']
+};
+function crawlBuild(origin, pageItems, linkItems, sample){
+  const key = u => gscUrlKey(u);
+  const html = pageItems.filter(x => x && x.url && (!x.resource_type || x.resource_type === 'html' || x.resource_type === 'broken' || x.resource_type === 'redirect'));
+  const links = {}; linkItems.forEach(l => { if (!l || !l.link_from || !l.link_to) return; const me = key(l.link_from); if (me === key(l.link_to)) return; (links[me] = links[me] || []).push({ to: l.link_to, text: String(l.text || '').slice(0, 60) }); });
+  const froms = Object.keys(links), seen = {}; froms.forEach(f => new Set(links[f].map(a => key(a.to))).forEach(k => { seen[k] = (seen[k] || 0) + 1; }));
+  const wide = new Set(froms.length >= 8 ? Object.keys(seen).filter(k => seen[k] >= froms.length * 0.8) : []); // menu and footer links
+  const wideUrls = {}; const samplePages = {}; (sample.pages || []).forEach(x => { samplePages[key(x.finalUrl || x.url)] = x; });
+  const pages = html.map(x => {
+    const m = x.meta || {}, h = m.htags || {}, k = key(x.url);
+    const own = (links[k] || []).filter(a => { const t = key(a.to); if (wide.has(t)){ wideUrls[t] = a.to; return false; } return true; });
+    const uniq = [...new Set(own.map(a => a.to))];
+    const base = { url: x.url, finalUrl: x.url, status: x.status_code, title: String(m.title || '').slice(0, 160), h1: String((h.h1 || [])[0] || '').slice(0, 160), metaDescription: String(m.description || '').slice(0, 200),
+      wordCount: m.content && m.content.plain_text_word_count || null, depth: x.click_depth != null ? x.click_depth : null, questionHeadings: [].concat(h.h2 || [], h.h3 || []).filter(t => /\?\s*$/.test(t)).slice(0, 5) };
+    const sm = samplePages[k]; delete samplePages[k];
+    return Object.assign(base, sm ? Object.assign({}, sm, { depth: base.depth }) : {}, { linkCount: m.internal_links_count != null ? m.internal_links_count : uniq.length, anchors: own.slice(0, 30), internalLinks: uniq.slice(0, 60) });
+  });
+  const found = {}; const hit = (type, url) => { (found[type] = found[type] || []).push(url); };
+  html.forEach(x => { const c = x.checks || {}; Object.keys(CRAWL_CHECKS).forEach(t => { if (c[t] === true && !(t === 'is_orphan_page' && key(x.url) === key(origin + '/'))) hit(t, x.url); }); });
+  const problems = Object.keys(found).map(t => ({ type: t, area: CRAWL_CHECKS[t][0], severity: CRAWL_CHECKS[t][1], finding: CRAWL_CHECKS[t][2], recommendation: CRAWL_CHECKS[t][3], count: found[t].length, examples: found[t].slice(0, 20) }));
+  const extra = (type, area, severity, finding, recommendation, urls) => { if (urls.length) problems.push({ type, area, severity, finding, recommendation, count: urls.length, examples: urls.slice(0, 20) }); };
+  const dup = field => { const m = {}; pages.filter(x => x.status >= 200 && x.status < 300).forEach(x => { const v = String(x[field] || '').trim().toLowerCase(); if (v) (m[v] = m[v] || []).push(x.url); }); return [].concat(...Object.values(m).filter(a => a.length > 1)); };
+  extra('same_title', 'Titles', 'medium', 'Pages that share a title with another page.', 'Give each page its own title.', dup('title'));
+  extra('same_description', 'Meta description', 'medium', 'Pages that share a meta description with another page.', 'Give each page its own description.', dup('metaDescription'));
+  extra('deep_page', 'Links', 'low', 'Pages more than 3 clicks from the home page.', 'Link to the important ones from pages nearer the home page.', pages.filter(x => x.depth > 3 && x.status < 300).map(x => x.url));
+  // The sample check still supplies what the crawl does not: AI crawler access, structured data, noindex and canonical tags.
+  const keep = (sample.issues || []).filter(i => !['Titles', 'Meta description', 'Headings', 'Redirects', 'Images'].includes(i.area));
+  const issues = problems.map(x => ({ pageUrl: x.examples[0], area: x.area, severity: x.severity, type: x.type, count: x.count, finding: x.finding, recommendation: x.recommendation })).concat(keep);
+  const rank = { high: 0, medium: 1, low: 2 }; issues.sort((a, b) => rank[a.severity] - rank[b.severity]); problems.sort((a, b) => rank[a.severity] - rank[b.severity] || b.count - a.count);
+  const counts = { high: 0, medium: 0, low: 0 }; issues.forEach(i => counts[i.severity]++);
+  const all = pages.concat(Object.values(samplePages));
+  return { audit: { origin, full: true, ranAt: new Date().toISOString(), pagesChecked: all.length, pagesSkipped: 0, linksChecked: linkItems.length, counts, files: sample.files || null, sitewide: Object.values(wideUrls), pages: all, issues }, problems };
+}
+async function seCrawlCollect(row){
+  const id = row.id, accountId = row.accountid;
+  if (db.prepare("UPDATE site_crawls SET status = 'collecting', claimedat = ? WHERE id = ? AND status = 'crawling'").run(new Date().toISOString(), id).changes !== 1) return;
+  const back = () => db.prepare("UPDATE site_crawls SET status = 'crawling' WHERE id = ?").run(id);
+  const fail = m => db.prepare("UPDATE site_crawls SET status = 'error', errortext = ?, finishedat = ? WHERE id = ?").run(String(m).slice(0, 200), new Date().toISOString(), id);
+  const old = row.postedat < new Date(Date.now() - 2 * 86400000).toISOString();
+  try {
+    const sum = await crawlCall('summary/' + encodeURIComponent(row.taskid));
+    const r = sum.status_code === 20000 && sum.result && sum.result[0];
+    if (!r || r.crawl_progress !== 'finished'){
+      if (old) return fail('The crawl did not finish.');
+      db.prepare('UPDATE site_crawls SET crawled = ? WHERE id = ?').run(r && r.crawl_status && r.crawl_status.pages_crawled || null, id); return back();
+    }
+    const account = db.prepare('SELECT * FROM accounts WHERE accountId = ?').get(accountId); if (!account) return fail('Account not found.');
+    const pageItems = await crawlAll('pages', { id: row.taskid }, SE_CRAWL_MAX_PAGES);
+    if (!pageItems.length) return fail('The crawl could not read any page. The site may block crawlers.');
+    const linkItems = await crawlAll('links', { id: row.taskid, filters: [['direction', '=', 'internal'], 'and', ['type', '=', 'anchor']] }, SE_CRAWL_MAX_PAGES * 100);
+    let sample = {}; try { const s = await srchRunWebsiteAudit(account, {}); sample = s.audit || {}; } catch (e){ console.warn('[crawl] sample check:', e && e.message); }
+    const origin = sample.origin || new URL(/^https?:/i.test(account.websiteUrl) ? account.websiteUrl : 'https://' + account.websiteUrl).origin;
+    const built = crawlBuild(origin, pageItems, linkItems, sample);
+    db.prepare('INSERT INTO website_audits (id, accountId, ranAt, pageCount, auditJson, createdBy) VALUES (?,?,?,?,?,?)').run(generateId('WAU'), accountId, built.audit.ranAt, built.audit.pagesChecked, JSON.stringify(built.audit), 'full-crawl');
+    db.prepare("SELECT id FROM website_audits WHERE accountId = ? AND createdBy = 'full-crawl' ORDER BY ranAt DESC").all(accountId).slice(2).forEach(x => db.prepare('DELETE FROM website_audits WHERE id = ?').run(aliasVal(x, 'id')));
+    db.prepare("UPDATE site_crawls SET status = 'ok', finishedat = ?, crawled = ?, errortext = NULL, summaryjson = ? WHERE id = ?")
+      .run(new Date().toISOString(), pageItems.length, JSON.stringify({ problems: built.problems, pages: built.audit.pagesChecked, limit: pageItems.length >= SE_CRAWL_MAX_PAGES, other: built.audit.issues.filter(i => !i.type).slice(0, 100).map(i => ({ area: i.area, severity: i.severity, finding: i.finding, recommendation: i.recommendation, pageUrl: i.pageUrl })) }), id);
+    try { sotInvalidate(accountId); } catch (e){}
+  } catch (e){ console.warn('[crawl] collect:', e && e.message); if (old) fail(e && e.message); else back(); }
+}
+let crawlSweeping = false;
+async function seCrawlSweep(){
+  if (crawlSweeping || !serpConfigured()) return; crawlSweeping = true;
+  try {
+    db.prepare("UPDATE site_crawls SET status = 'error', errortext = 'The crawl did not start.' WHERE status = 'crawling' AND taskid IS NULL AND postedat < ?").run(new Date(Date.now() - 3600000).toISOString());
+    db.prepare("UPDATE site_crawls SET status = 'crawling' WHERE status = 'collecting' AND claimedat < ?").run(new Date(Date.now() - 3600000).toISOString()); // a restart cut the collection off
+    for (const r of db.prepare("SELECT * FROM site_crawls WHERE status = 'crawling' AND taskid IS NOT NULL LIMIT 10").all()) await seCrawlCollect(r);
+  } catch (e){ console.warn('[crawl] sweep:', e && e.message); } finally { crawlSweeping = false; }
+}
+function seCrawlState(accountId, account){
+  const last = crawlLast(accountId), ok = db.prepare("SELECT * FROM site_crawls WHERE accountid = ? AND status = 'ok' ORDER BY postedat DESC LIMIT 1").get(accountId);
+  let sum = null; try { sum = ok ? JSON.parse(ok.summaryjson) : null; } catch (e){}
+  return { configured: serpConfigured(), site: aicSiteHost(account) || null, max: SE_CRAWL_MAX_PAGES, running: !!last && (last.status === 'crawling' || last.status === 'collecting'), crawled: last && last.crawled != null ? Number(last.crawled) : null, canStart: serpConfigured() && crawlDue(accountId, true),
+    finishedAt: ok ? ok.finishedat : null, pages: sum ? sum.pages : null, atLimit: !!(sum && sum.limit), problems: sum ? sum.problems : [], other: sum ? sum.other : [], error: last && last.status === 'error' ? last.errortext : null };
+}
 function serpGscKeywords(accountId){
   try { return db.prepare("SELECT dimKey, SUM(impressions) AS imp FROM gsc_rows WHERE accountId = ? AND kind = 'queries' AND isBrand = 0 GROUP BY dimKey ORDER BY imp DESC LIMIT 150").all(accountId).map(r => String(aliasVal(r, 'dimKey') || '').trim()).filter(k => k.length >= 4); } catch (e){ return []; }
 }
@@ -37589,11 +37912,14 @@ const SE_STOP = new Set('the a an and or of to in on for with at by from is are 
 function seTopicTokens(text){ return [...new Set(gscTokens(text).filter(t => t.length > 2 && !SE_STOP.has(t)))]; }
 function seInternalLinks(accountId, account){
   const health = (() => { try { return seLinkHealth(accountId); } catch (e){ return { heavy: new Set(), anchorCount: {} }; } })();
-  let audit = null; try { const a = db.prepare('SELECT auditJson, ranAt FROM website_audits WHERE accountId = ? ORDER BY ranAt DESC LIMIT 1').get(accountId); if (a){ audit = JSON.parse(aliasVal(a, 'auditJson')); audit.ranAt = audit.ranAt || aliasVal(a, 'ranAt'); } } catch (e){}
+  let audit = null; try { const a = siteAudit(accountId); if (a){ audit = JSON.parse(aliasVal(a, 'auditJson')); audit.ranAt = audit.ranAt || aliasVal(a, 'ranAt'); } } catch (e){}
   const pages = audit && Array.isArray(audit.pages) ? audit.pages.filter(p => p && p.status >= 200 && p.status < 300 && p.title) : [];
   if (pages.length < 3) return { ready: false, reason: 'site-scan', scanned: pages.length, opportunities: [], orphans: [] };
   const byKey = {}; pages.forEach(p => { byKey[gscUrlKey(p.finalUrl || p.url)] = p; });
   const inlinks = {}; pages.forEach(p => { const me = gscUrlKey(p.finalUrl || p.url); (p.internalLinks || []).forEach(l => { const k = gscUrlKey(l); if (k !== me) (inlinks[k] = inlinks[k] || new Set()).add(me); }); });
+  (audit.sitewide || []).forEach(l => { inlinks[gscUrlKey(l)] = new Set(pages.map(p => gscUrlKey(p.finalUrl || p.url))); }); // menu and footer pages are linked from everywhere
+  const linkKeys = {}; pages.forEach(p => { linkKeys[gscUrlKey(p.finalUrl || p.url)] = new Set((p.internalLinks || []).map(gscUrlKey)); });
+  const wideKeys = new Set((audit.sitewide || []).map(gscUrlKey));
   const stats = {}; try { db.prepare("SELECT dimKey, clicks, impressions, avgPosition FROM gsc_rows WHERE accountId = ? AND kind = 'pages'").all(accountId).forEach(r => { const k = gscUrlKey(aliasVal(r, 'dimKey')); const o = stats[k] = stats[k] || { imp: 0, clicks: 0, posW: 0 }; const im = Number(aliasVal(r, 'impressions')) || 0; o.imp += im; o.clicks += Number(aliasVal(r, 'clicks')) || 0; o.posW += (Number(aliasVal(r, 'avgPosition')) || 0) * im; }); } catch (e){}
   const queries = []; try { db.prepare("SELECT dimKey, SUM(impressions) AS imp FROM gsc_rows WHERE accountId = ? AND kind = 'queries' AND isBrand = 0 GROUP BY dimKey ORDER BY imp DESC LIMIT 300").all(accountId).forEach(r => { const q = String(aliasVal(r, 'dimKey') || ''); const w = q.split(/\s+/).length; if (w >= 2 && w <= 6) queries.push({ q, tokens: seTopicTokens(q), imp: Number(aliasVal(r, 'imp')) || 0 }); }); } catch (e){}
   const home = (() => { try { return gscUrlKey(audit.origin || pages[0].url); } catch (e){ return ''; } })();
@@ -37602,10 +37928,10 @@ function seInternalLinks(accountId, account){
   const hasGsc = Object.keys(stats).length > 0;
   const targets = pages.map(p => { const k = gscUrlKey(p.finalUrl || p.url); const st = stats[k]; const pos = st && st.imp ? st.posW / st.imp : null; return { p, k, imp: st ? st.imp : 0, pos, n: inlinks[k] ? inlinks[k].size : 0 }; })
     .filter(t => t.k !== home && (hasGsc ? (t.imp >= 100 && t.pos != null && t.pos >= 4 && t.pos <= 20) : t.n === 0))
-    .sort((a, b) => (hasGsc ? (b.imp / Math.max(1, b.pos)) - (a.imp / Math.max(1, a.pos)) : 0)).slice(0, 8);
+    .sort((a, b) => (hasGsc ? (b.imp / Math.max(1, b.pos)) - (a.imp / Math.max(1, a.pos)) : 0)).filter(t => !wideKeys.has(t.k)).slice(0, audit.full ? 40 : 8);
   const opportunities = targets.map(t => {
     const tt = topics[t.k]; if (tt.length < 2) return null;
-    const cands = pages.filter(s => { const sk = gscUrlKey(s.finalUrl || s.url); return sk !== t.k && !(s.internalLinks || []).some(l => gscUrlKey(l) === t.k); })
+    const cands = pages.filter(s => { const sk = gscUrlKey(s.finalUrl || s.url); return sk !== t.k && !(linkKeys[sk] && linkKeys[sk].has(t.k)); })
       .filter(s => !health.heavy.has(gscUrlKey(s.finalUrl || s.url)))
       .map(s => { const st = topics[gscUrlKey(s.finalUrl || s.url)]; const shared = tt.filter(x => st.includes(x)); return { s, shared }; }).filter(c => c.shared.length >= 2).sort((a, b) => b.shared.length - a.shared.length).slice(0, 3);
     if (!cands.length) return null;
@@ -37615,9 +37941,9 @@ function seInternalLinks(accountId, account){
     if (bestQ && used(anchor) >= 3){ if (used(heading) < 3) anchor = heading; else crowded = true; }
     return { target: { url: t.p.finalUrl || t.p.url, title: String(t.p.title).slice(0, 100), impressions: Math.round(t.imp), position: t.pos != null ? Math.round(t.pos * 10) / 10 : null, linksIn: t.n }, anchor, why: hasGsc ? `Ranks around position ${Math.round(t.pos)} with ${gscFmt(Math.round(t.imp))} impressions. A few internal links can move it onto page one.` : 'No scanned page links to it.', crowded, alt: bestQ && anchor !== heading ? heading : null, links: cands.map(c => ({ url: c.s.finalUrl || c.s.url, title: String(c.s.title).slice(0, 100), shared: c.shared.slice(0, 4) })) };
   }).filter(Boolean);
-  const orphans = hasGsc ? pages.filter(p => { const k = gscUrlKey(p.finalUrl || p.url); return k !== home && !(inlinks[k] && inlinks[k].size); }).slice(0, 6).map(p => ({ url: p.finalUrl || p.url, title: String(p.title).slice(0, 100) })) : [];
+  const orphans = hasGsc ? pages.filter(p => { const k = gscUrlKey(p.finalUrl || p.url); return k !== home && !(inlinks[k] && inlinks[k].size); }).map(p => ({ url: p.finalUrl || p.url, title: String(p.title).slice(0, 100) })) : [];
   const onBoard = (() => { try { return marketingProjectsFor(accountId).filter(p => String(p.sourceKey || '').startsWith('ilink:') && p.status !== 'Archived').length; } catch (e){ return 0; } })();
-  return { ready: true, scanned: pages.length, scanCap: SRCH_PAGE_CAP, scannedAt: audit.ranAt || null, hasSearchData: hasGsc, opportunities, orphans, onBoard };
+  return { ready: true, scanned: pages.length, full: !!audit.full, scanCap: audit.full ? SE_CRAWL_MAX_PAGES : SRCH_PAGE_CAP, scannedAt: audit.ranAt || null, hasSearchData: hasGsc, opportunities, orphans: orphans.slice(0, 100), orphanCount: orphans.length, onBoard };
 }
 function seLinkTargets(accountId, account){
   const items = [];
@@ -37640,7 +37966,7 @@ function seLinksBoard(accountId, account, actor, kind){
 const SE_LINK_LIMITS = { manyLinks: 40, manyLinksHigh: 100, wordsPerLink: 60, sameAnchorPages: 5, sameTargetOnPage: 3, anchorShare: 0.6, anchorShareMin: 5 };
 const SE_GENERIC_ANCHOR = /^(click here|here|read more|learn more|more|this|link|view|see more|details|find out more|continue)$/i;
 function seLinkHealth(accountId){
-  let audit = null; try { const a = db.prepare('SELECT auditJson FROM website_audits WHERE accountId = ? ORDER BY ranAt DESC LIMIT 1').get(accountId); if (a) audit = JSON.parse(aliasVal(a, 'auditJson')); } catch (e){}
+  let audit = null; try { const a = siteAudit(accountId); if (a) audit = JSON.parse(aliasVal(a, 'auditJson')); } catch (e){}
   const pages = audit && Array.isArray(audit.pages) ? audit.pages.filter(p => p && p.status >= 200 && p.status < 300) : [];
   if (pages.length < 3) return { ready: false, reason: 'site-scan', heavy: new Set(), anchorCount: {} };
   if (!pages.some(p => Array.isArray(p.anchors))) return { ready: false, reason: 'rescan', pagesChecked: pages.length, heavy: new Set(), anchorCount: {} };
@@ -37675,7 +38001,9 @@ function seInsights(accountId, account){
   try { out.competitors = seCompetitorScanSummary(accountId); } catch (e){ out.competitors = null; }
   try { out.engines = seEngines(accountId, account); } catch (e){ console.warn('[se-engine]', e && e.message); out.engines = null; }
   try { out.reviews = seReviews(accountId, account); } catch (e){ console.warn('[reviews]', e && e.message); out.reviews = null; }
+  try { out.dfs = seDfs(accountId, account); } catch (e){ console.warn('[dfs]', e && e.message); out.dfs = null; }
   try { out.reddit = seReddit(accountId, account); } catch (e){ console.warn('[se-reddit]', e && e.message); out.reddit = null; }
+  try { out.crawl = seCrawlState(accountId, account); } catch (e){ console.warn('[crawl]', e && e.message); out.crawl = null; }
   try { out.links = seInternalLinks(accountId, account); } catch (e){ console.warn('[se-links]', e && e.message); out.links = null; }
   try { const h = seLinkHealth(accountId); delete h.heavy; delete h.anchorCount; out.linkHealth = h; } catch (e){ console.warn('[se-link-health]', e && e.message); out.linkHealth = null; }
   try { out.targets = seLinkTargets(accountId, account); } catch (e){ console.warn('[se-targets]', e && e.message); out.targets = null; }
@@ -37777,7 +38105,7 @@ const SE_SPEED_PAGES = 5;
 function seSpeedTargets(accountId, account){
   const site = aicSiteHost(account); if (!site) return [];
   const out = [new URL(/^https?:/i.test(account.websiteUrl) ? account.websiteUrl : 'https://' + account.websiteUrl).origin + '/'];
-  try { const a = db.prepare('SELECT auditJson FROM website_audits WHERE accountId = ? ORDER BY ranAt DESC LIMIT 1').get(accountId); const pages = a ? JSON.parse(aliasVal(a, 'auditJson')).pages || [] : [];
+  try { const a = siteAudit(accountId); const pages = a ? JSON.parse(aliasVal(a, 'auditJson')).pages || [] : [];
     pages.filter(p => p && p.status >= 200 && p.status < 300).forEach(p => { const u = p.finalUrl || p.url; if (u && !out.includes(u) && out.length < SE_SPEED_PAGES) out.push(u); }); } catch (e){}
   return out;
 }
@@ -59862,7 +60190,7 @@ Submit the rewritten copy with the submit_copy tool.`;
           const run = db.prepare(`SELECT id, acceptedCount, totalCount, appliedAt, createdAt FROM search_optimizations WHERE accountId = ? AND surface = 'press' AND targetRef = ? ORDER BY createdAt DESC LIMIT 1`).get(accountId, p.id);
           return { ...p, optimized: run ? { runId: run.id, acceptedCount: run.acceptedCount, totalCount: run.totalCount, appliedAt: run.appliedAt, ranAt: run.createdAt } : null };
         });
-        const a = db.prepare('SELECT ranAt, pageCount, auditJson FROM website_audits WHERE accountId = ? ORDER BY ranAt DESC LIMIT 1').get(accountId);
+        const a = siteAudit(accountId);
         let auditSummary = null; if (a){ try { const j = JSON.parse(a.auditJson); auditSummary = { ranAt: a.ranAt, pagesChecked: j.pagesChecked, counts: j.counts }; } catch (e){} }
         const pages = db.prepare(`SELECT id, path, title FROM brand_copy_website_examples WHERE accountId = ? AND scope = 'page' AND mode = 'include' AND status = 'active' ORDER BY createdAt`).all(accountId);
         return sendJson(res, 200, { keywordCounts: { targets: kw.targets.length, queries: kw.queries.length, negatives: kw.negatives.length, suggested: kw.suggested.length }, press, websiteUrl: account.websiteUrl || null, websitePages: pages, auditSummary });
@@ -60079,6 +60407,8 @@ Submit the rewritten copy with the submit_copy tool.`;
           else if (what === 'serp'){ if (!serpConfigured()) return sendJson(res, 400, { error: 'Add DATAFORSEO_LOGIN and DATAFORSEO_PASSWORD to the server settings first.' }); r = seJobStart(accountId, 'serp', 0, st => seSerpRun(accountId, st)); }
           else if (what === 'serp-bing' || what === 'serp-yahoo'){ if (!serpConfigured()) return sendJson(res, 400, { error: 'Add DATAFORSEO_LOGIN and DATAFORSEO_PASSWORD to the server settings first.' }); r = seJobStart(accountId, what, 0, st => seEngineRun(accountId, what.slice(5), st)); }
           else if (/^reviews-(google|tripadvisor|trustpilot)$/.test(what)){ if (!serpConfigured()) return sendJson(res, 400, { error: 'Add DATAFORSEO_LOGIN and DATAFORSEO_PASSWORD to the server settings first.' }); r = seJobStart(accountId, what, 0, st => seReviewsRun(accountId, account, what.slice(8), st)); }
+          else if (/^dfs-(ai-mode|ai-mentions|backlinks|keyword-gap|youtube|news)$/.test(what)){ if (!serpConfigured()) return sendJson(res, 400, { error: 'Add DATAFORSEO_LOGIN and DATAFORSEO_PASSWORD to the server settings first.' }); r = seJobStart(accountId, what, 0, st => dfsRun(accountId, account, what.slice(4), st)); }
+          else if (what === 'crawl'){ if (!serpConfigured()) return sendJson(res, 400, { error: 'Add DATAFORSEO_LOGIN and DATAFORSEO_PASSWORD to the server settings first.' }); if (!aicSiteHost(account)) return sendJson(res, 400, { error: 'Add your website address in Company Profile.' }); r = seJobStart(accountId, 'crawl', 0, async () => { await seCrawlSweep(); await seCrawlStart(accountId, account, true); }); }
           else if (what === 'reviewmatch'){ const b = (await readBody(req)) || {}; const out = seReviewMatch(accountId, account, b); return sendJson(res, out.error ? 400 : 200, out); }
           else if (what === 'ilinkboard' || what === 'targetboard'){ return sendJson(res, 200, seLinksBoard(accountId, account, actor, what === 'ilinkboard' ? 'ilink' : 'target')); }
           else if (what === 'refresh'){ return sendJson(res, 200, seAutoRun(accountId, actor || 'user', true)); }
@@ -60271,8 +60601,8 @@ Submit the rewritten copy with the submit_copy tool.`;
       // ---- Website audit ----
       if (sub === 'website-audit'){
         if (req.method === 'GET' && parts.length === 5){
-          const a = db.prepare('SELECT * FROM website_audits WHERE accountId = ? ORDER BY ranAt DESC LIMIT 1').get(accountId);
-          let audit = null; if (a){ try { audit = JSON.parse(a.auditJson); } catch (e){} }
+          const a = db.prepare('SELECT auditJson FROM website_audits WHERE accountId = ? ORDER BY ranAt DESC LIMIT 1').get(accountId); // this screen shows the latest run
+          let audit = null; if (a){ try { audit = JSON.parse(a.auditJson); if (audit.full) audit = Object.assign({}, audit, { pages: audit.pages.slice(0, 200), sitewide: undefined }); } catch (e){} }
           return sendJson(res, 200, { audit });
         }
         if (req.method === 'POST' && parts.length === 5){
@@ -60287,9 +60617,9 @@ Submit the rewritten copy with the submit_copy tool.`;
         // Draft a title, meta description and alt-text lines for one audited page.
         if (req.method === 'POST' && parts.length === 6 && parts[5] === 'draft'){
           const body = await readBody(req);
-          const a = db.prepare('SELECT * FROM website_audits WHERE accountId = ? ORDER BY ranAt DESC LIMIT 1').get(accountId);
-          let audit = null; try { audit = a ? JSON.parse(a.auditJson) : null; } catch (e){}
-          const page = audit && (audit.pages || []).find(p => p.url === body.pageUrl);
+          const a = siteAudit(accountId);
+          const latest = db.prepare('SELECT auditJson FROM website_audits WHERE accountId = ? ORDER BY ranAt DESC LIMIT 1').get(accountId);
+          let page = null; for (const row of [latest, a]){ try { page = page || (JSON.parse(row.auditJson).pages || []).find(p => p.url === body.pageUrl); } catch (e){} }
           if (!page) return sendJson(res, 404, { error: 'Run the site check first, then pick a page from it.' });
           if (!process.env.ANTHROPIC_API_KEY) return sendJson(res, 200, { error: 'Drafting requires ANTHROPIC_API_KEY to be configured.' });
           const kw = srchKeywordsForAccount(accountId);
