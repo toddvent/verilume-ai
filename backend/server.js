@@ -21551,7 +21551,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-sepack-79';
+const BUILD_STAMP = '2026-12-31-sepack-81';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -36773,7 +36773,7 @@ function seAutoRun(accountId, actor, force){
 let seAutoBusy = false;
 function seAutoTick(){
   seReviewsSweep().catch(() => {});
-  seCrawlSweep(VL_ROLE === 'api' ? 3 * 3600000 : 0).catch(() => {});
+  seCrawlSweep(VL_ROLE === 'api' ? 3 * 3600000 : 0).catch(() => {}).then(() => { if (VL_ROLE === 'all') return seDeepSweep(); });
   if (seAutoBusy || String(process.env.AIC_WEEKLY || '') === '0') return; seAutoBusy = true;
   try {
     let ran = 0;
@@ -37781,6 +37781,11 @@ async function crawlAll(path, base, max){
   }
   return out;
 }
+const sitemapCount = audit => audit.files && audit.files.sitemap && audit.files.sitemap.urlCount || null;
+function deepState(ok){
+  if (!ok) return null; const r = db.prepare('SELECT status, done, total, errortext FROM site_page_checks WHERE crawlid = ?').get(ok.id);
+  return r ? { status: r.status, done: Number(r.done), total: Number(r.total), error: r.errortext || null } : { status: 'waiting' };
+}
 // check name -> area, severity, what is wrong, what to do
 const CRAWL_CHECKS = {
   is_4xx_code: ['Redirects', 'high', 'Pages that return "not found" or another 4xx error.', 'Restore each page, or 301 redirect it to the closest live page.'],
@@ -37855,7 +37860,7 @@ async function seCrawlCollect(row){
     db.prepare('INSERT INTO website_audits (id, accountId, ranAt, pageCount, auditJson, createdBy) VALUES (?,?,?,?,?,?)').run(generateId('WAU'), accountId, built.audit.ranAt, built.audit.pagesChecked, JSON.stringify(built.audit), 'full-crawl');
     db.prepare("SELECT id FROM website_audits WHERE accountId = ? AND createdBy = 'full-crawl' ORDER BY ranAt DESC").all(accountId).slice(2).forEach(x => db.prepare('DELETE FROM website_audits WHERE id = ?').run(aliasVal(x, 'id')));
     db.prepare("UPDATE site_crawls SET status = 'ok', finishedat = ?, crawled = ?, errortext = NULL, summaryjson = ? WHERE id = ?")
-      .run(new Date().toISOString(), pageItems.length, JSON.stringify({ problems: built.problems, pages: built.audit.pagesChecked, limit: pageItems.length >= SE_CRAWL_MAX_PAGES, other: built.audit.issues.filter(i => !i.type).slice(0, 100).map(i => ({ area: i.area, severity: i.severity, finding: i.finding, recommendation: i.recommendation, pageUrl: i.pageUrl })) }), id);
+      .run(new Date().toISOString(), pageItems.length, JSON.stringify({ problems: built.problems, sitemap: sitemapCount(built.audit), pages: built.audit.pagesChecked, limit: pageItems.length >= SE_CRAWL_MAX_PAGES, other: built.audit.issues.filter(i => !i.type).slice(0, 100).map(i => ({ area: i.area, severity: i.severity, finding: i.finding, recommendation: i.recommendation, pageUrl: i.pageUrl })) }), id);
     try { sotInvalidate(accountId); } catch (e){}
   } catch (e){ console.warn('[crawl] collect:', e && e.message); if (old) fail(e && e.message); else back(); }
 }
@@ -37891,11 +37896,106 @@ async function seCrawlSweep(minAgeMs){
     for (const r of db.prepare("SELECT * FROM site_crawls WHERE status = 'crawling' AND taskid IS NOT NULL AND postedat <= ? LIMIT 10").all(new Date(Date.now() - (minAgeMs || 0)).toISOString())) await seCrawlCollect(r);
   } catch (e){ console.warn('[crawl] sweep:', e && e.message); } finally { crawlSweeping = false; }
 }
+// ---- AEO and GEO checks on every crawled page. The background service reads each page itself and runs the same checks as the site check. ----
+createTableIfNeeded(`
+  CREATE TABLE IF NOT EXISTS site_page_checks (
+    crawlid TEXT PRIMARY KEY,
+    accountid TEXT NOT NULL,
+    status TEXT NOT NULL,
+    claimedat TEXT NOT NULL,
+    done INTEGER NOT NULL,
+    total INTEGER NOT NULL,
+    resultjson TEXT,
+    errortext TEXT
+  );
+`);
+// [matches the single-page finding, id, what the report says about many pages]
+const DEEP_CHECKS = [
+  [/has no structured data/, 'no_schema', 'Pages with no structured data (schema markup).'],
+  [/No headings are written as questions/, 'no_question_heading', 'Pages with no heading written as a question.'],
+  [/question headings but no FAQPage/, 'no_faq_markup', 'Pages with question headings but no FAQPage markup (optional).'],
+  [/home page has no Organization markup/, 'no_organization', 'The home page has no Organization markup.'],
+  [/No author or date signal/, 'no_author_date', 'Long pages with no author or date shown.'],
+  [/marked noindex/, 'noindex', 'Pages marked noindex, so search and AI engines are told to leave them out.'],
+  [/has no canonical tag/, 'no_canonical', 'Pages with no canonical tag.'],
+  [/canonical points to a different address/, 'other_canonical', 'Pages whose canonical tag points to a different address.'],
+  [/without running JavaScript/, 'script_only', 'Pages that show very little text without JavaScript, so AI crawlers may see almost nothing.']
+];
+const deepMatch = text => DEEP_CHECKS.find(c => c[0].test(String(text || '')));
+const DEEP_PAUSE_MS = process.env.SE_DEEP_PAUSE_MS != null ? Number(process.env.SE_DEEP_PAUSE_MS) : 400;
+let deepRunning = false;
+async function seDeepSweep(){
+  if (deepRunning) return; deepRunning = true;
+  try {
+    const since = new Date(Date.now() - 30 * 86400000).toISOString(), done = new Set();
+    for (const c of db.prepare("SELECT * FROM site_crawls WHERE status = 'ok' AND finishedat > ? ORDER BY postedat DESC").all(since)){
+      if (done.has(c.accountid)) continue; done.add(c.accountid); // only the newest crawl of each account
+      await seDeepRun(c);
+    }
+  } catch (e){ console.warn('[page-checks]', e && e.message); } finally { deepRunning = false; }
+}
+async function seDeepRun(crawl){
+  const accountId = crawl.accountid, now = () => new Date().toISOString();
+  let row = db.prepare('SELECT * FROM site_page_checks WHERE crawlid = ?').get(crawl.id);
+  if (row && (row.status !== 'running' || row.claimedat > new Date(Date.now() - 20 * 60000).toISOString())) return;
+  const a = siteAudit(accountId); if (!a || a.createdBy !== 'full-crawl') return;
+  const audit = JSON.parse(a.auditJson);
+  const urls = (audit.pages || []).filter(x => x.status >= 200 && x.status < 300).map(x => x.url);
+  if (!urls.length) return;
+  if (!row){
+    try { db.prepare('INSERT INTO site_page_checks (crawlid, accountid, status, claimedat, done, total) VALUES (?,?,?,?,?,?)').run(crawl.id, accountId, 'running', now(), 0, urls.length); } catch (e){ return; } // another process took it
+    row = { done: 0, resultjson: null };
+  } else if (db.prepare("UPDATE site_page_checks SET claimedat = ? WHERE crawlid = ? AND claimedat = ?").run(now(), crawl.id, row.claimedat).changes !== 1) return;
+  let state = { found: {}, read: 0, failed: 0 }; try { if (row.resultjson) state = JSON.parse(row.resultjson); } catch (e){}
+  const originHost = new URL(audit.origin).hostname;
+  for (let at = Number(row.done) || 0; at < urls.length; at += 50){
+    const batch = urls.slice(at, at + 50); let i = 0;
+    const one = async () => { while (i < batch.length){ const u = batch[i++];
+      try {
+        const f = await srchFetch(u, originHost, {});
+        if (f.error || f.offSite || f.loop || !(f.status >= 200 && f.status < 300)) state.failed++;
+        else { state.read++; const seen = new Set();
+          srchAnalyzePage(u, f, originHost).issues.forEach(x => { const c = deepMatch(x.finding); if (!c || seen.has(c[1])) return; seen.add(c[1]);
+            const o = state.found[c[1]] = state.found[c[1]] || { type: c[1], area: x.area, severity: x.severity, finding: c[2], recommendation: x.recommendation, count: 0, examples: [] };
+            o.count++; if (o.examples.length < 20) o.examples.push(u); }); }
+      } catch (e){ state.failed++; }
+      if (DEEP_PAUSE_MS) await new Promise(r => setTimeout(r, DEEP_PAUSE_MS));
+    } };
+    await Promise.all([one(), one()]); // two at a time, so the website is not strained
+    const done = at + batch.length;
+    if (state.read + state.failed >= 50 && state.failed > state.read){
+      db.prepare("UPDATE site_page_checks SET status = 'error', errortext = ?, done = ?, claimedat = ? WHERE crawlid = ?").run('The website refused or failed most requests.', done, now(), crawl.id); return;
+    }
+    db.prepare('UPDATE site_page_checks SET done = ?, total = ?, claimedat = ?, resultjson = ? WHERE crawlid = ?').run(done, urls.length, now(), JSON.stringify(state), crawl.id);
+  }
+  seDeepSave(crawl.id, accountId, state);
+}
+// Puts the every-page results in place of the sample's findings, in both the saved audit (which feeds the technical projects) and the report.
+function seDeepSave(crawlId, accountId, state){
+  const a = siteAudit(accountId), c = db.prepare('SELECT summaryjson FROM site_crawls WHERE id = ?').get(crawlId);
+  if (!a || a.createdBy !== 'full-crawl' || !c) return;
+  const audit = JSON.parse(a.auditJson), sum = JSON.parse(c.summaryjson);
+  const found = Object.values(state.found), sampled = x => x.pageUrl && !x.type && deepMatch(x.finding);
+  const rank = { high: 0, medium: 1, low: 2 };
+  audit.issues = (audit.issues || []).filter(x => !sampled(x) && !DEEP_CHECKS.some(d => d[1] === x.type))
+    .concat(found.map(x => ({ pageUrl: x.examples[0], area: x.area, severity: x.severity, type: x.type, count: x.count, finding: x.finding, recommendation: x.recommendation })));
+  audit.issues.sort((x, y) => rank[x.severity] - rank[y.severity]);
+  audit.counts = { high: 0, medium: 0, low: 0 }; audit.issues.forEach(i => audit.counts[i.severity]++);
+  sum.problems = (sum.problems || []).filter(x => !DEEP_CHECKS.some(d => d[1] === x.type)).concat(found).sort((x, y) => rank[x.severity] - rank[y.severity] || y.count - x.count);
+  sum.other = (sum.other || []).filter(x => !sampled(x));
+  sum.deep = { read: state.read, failed: state.failed };
+  sum.sitemap = sitemapCount(audit);
+  db.prepare('INSERT INTO website_audits (id, accountId, ranAt, pageCount, auditJson, createdBy) VALUES (?,?,?,?,?,?)').run(generateId('WAU'), accountId, new Date().toISOString(), a.pageCount, JSON.stringify(audit), 'full-crawl');
+  db.prepare('DELETE FROM website_audits WHERE id = ?').run(a.id);
+  db.prepare('UPDATE site_crawls SET summaryjson = ? WHERE id = ?').run(JSON.stringify(sum), crawlId);
+  db.prepare("UPDATE site_page_checks SET status = 'ok' WHERE crawlid = ?").run(crawlId);
+  try { sotInvalidate(accountId); } catch (e){}
+}
 function seCrawlState(accountId, account){
   const last = crawlLast(accountId), ok = db.prepare("SELECT * FROM site_crawls WHERE accountid = ? AND status = 'ok' ORDER BY postedat DESC LIMIT 1").get(accountId);
   let sum = null; try { sum = ok ? JSON.parse(ok.summaryjson) : null; } catch (e){}
   return { configured: serpConfigured(), site: aicSiteHost(account) || null, max: SE_CRAWL_MAX_PAGES, running: !!last && (last.status === 'crawling' || last.status === 'collecting'), crawled: last && last.crawled != null ? Number(last.crawled) : null, canStart: serpConfigured() && crawlDue(accountId, true),
-    finishedAt: ok ? ok.finishedat : null, pages: sum ? sum.pages : null, atLimit: !!(sum && sum.limit), problems: sum ? sum.problems : [], other: sum ? sum.other : [], error: last && last.status === 'error' ? last.errortext : null };
+    sitemap: sum && sum.sitemap || null, deep: deepState(ok), allPages: !!(sum && sum.deep), unread: sum && sum.deep ? sum.deep.failed : 0, finishedAt: ok ? ok.finishedat : null, pages: sum ? sum.pages : null, atLimit: !!(sum && sum.limit), problems: sum ? sum.problems : [], other: sum ? sum.other : [], error: last && last.status === 'error' ? last.errortext : null };
 }
 function serpGscKeywords(accountId){
   try { return db.prepare("SELECT dimKey, SUM(impressions) AS imp FROM gsc_rows WHERE accountId = ? AND kind = 'queries' AND isBrand = 0 GROUP BY dimKey ORDER BY imp DESC LIMIT 150").all(accountId).map(r => String(aliasVal(r, 'dimKey') || '').trim()).filter(k => k.length >= 4); } catch (e){ return []; }
@@ -68198,7 +68298,7 @@ if (require.main === module) {
   if (VL_ROLE !== 'worker') try { startCredentialReminders(); } catch (e){ console.error('[credentials] could not start:', e && e.message); }
   if (VL_ROLE !== 'worker') try { backfillClientStatus(); } catch (e){ console.error('[client-status] could not start:', e && e.message); }
   if (VL_ROLE !== 'api') try { startGoogleAdsDailySchedule(); } catch (e){ console.error('[gads-daily] could not start:', e && e.message); }
-  if (VL_ROLE === 'worker') setInterval(() => { seCrawlSweep().catch(() => {}); }, 5 * 60 * 1000).unref();
+  if (VL_ROLE !== 'api') try { startSiteCrawlCollector(); } catch (e){ console.error('[site-crawl] could not start:', e && e.message); }
   if (VL_ROLE !== 'api') try { startGscDailySchedule(); } catch (e){ console.error('[gsc-daily] could not start:', e && e.message); }
 }
 
@@ -68428,6 +68528,11 @@ function startSiteReadinessWeekly(){
 let vlBgStarted = false;
 const vlBgKey = () => 'bg-' + (VL_ROLE === 'worker' ? 'worker' : 'api');
 function vlBgLeaderLive(){ try { const r = db.prepare('SELECT holder, untilms FROM vl_leader WHERE id = ?').get(vlBgKey()); return !!(r && Number(r.untilms) > Date.now()); } catch (e){ return false; } }
+// Collects finished whole-site crawls, then runs the AEO and GEO checks on every page. Never on the web service.
+function startSiteCrawlCollector(){
+  const tick = () => seCrawlSweep().catch(() => {}).then(() => seDeepSweep());
+  setTimeout(tick, 30 * 1000).unref(); setInterval(tick, 5 * 60 * 1000).unref();
+}
 function vlStartBackground(){
   const run = (name, fn) => { try { fn(); } catch (e){ console.error('[background] ' + name + ' could not start:', e && e.message); } };
   run('project-sync', startProjectSync);
@@ -68438,6 +68543,7 @@ function vlStartBackground(){
     run('weekly-jobs', startWeeklyJobs); run('saved-dashboard', startSeDashRefresh); run('credential-reminders', startCredentialReminders);
   }
   if (VL_ROLE !== 'api'){
+    run('site-crawl', startSiteCrawlCollector);
     run('ga4', () => { startGa4Worker(); startGa4DailySchedule(); }); run('meta-daily', startMetaDailySchedule); run('gads-daily', startGoogleAdsDailySchedule); run('gsc-daily', startGscDailySchedule);
   }
   console.log('[background] this worker (' + VL_WORKER_ID + ') runs the scheduled jobs for role ' + VL_ROLE);
