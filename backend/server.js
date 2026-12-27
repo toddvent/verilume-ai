@@ -21541,7 +21541,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-sepack-72';
+const BUILD_STAMP = '2026-12-31-sepack-74';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -37179,7 +37179,7 @@ createTableIfNeeded(`
     cost REAL
   );
 `);
-const SERP_MAX_PER_RUN = 25, SERP_RECHECK_DAYS = 7;
+const SERP_MAX_PER_RUN = 100, SERP_RECHECK_DAYS = 7; // broad on purpose (2026-12-27): see the data before narrowing
 const serpConfigured = () => !!(process.env.DATAFORSEO_LOGIN && process.env.DATAFORSEO_PASSWORD);
 createTableIfNeeded(`
   CREATE TABLE IF NOT EXISTS search_volumes (
@@ -37208,7 +37208,7 @@ function serpVolumes(accountId){
 function serpVolumeTodo(accountId){
   if (!serpConfigured()) return [];
   const have = serpVolumes(accountId), old = new Date(Date.now() - 30 * 86400000).toISOString();
-  return serpAdSetKeywords(accountId).map(x => gscNorm(x.keyword)).filter(k => k && k.length <= 80 && k.split(' ').length <= 10 && (!have[k] || have[k].at < old)).slice(0, 700);
+  return serpKeywords(accountId).map(k => gscNorm(k)).filter(k => k && k.length <= 80 && k.split(' ').length <= 10 && (!have[k] || have[k].at < old)).slice(0, 700);
 }
 async function serpVolumeRun(accountId){
   const todo = serpVolumeTodo(accountId); if (!todo.length) return;
@@ -37256,7 +37256,7 @@ async function serpAsk(keyword){
   return { items, cost: typeof task.cost === 'number' ? task.cost : null };
 }
 function serpQuestionKeywords(accountId){
-  try { const seen = new Set(); const out = []; db.prepare("SELECT question FROM ai_citation_checks WHERE accountId = ? AND queryKey NOT LIKE 'cmp-%' ORDER BY ranAt DESC").all(accountId).forEach(r => { const q = String(aliasVal(r, 'question') || '').trim().replace(/\?+$/, ''); const k = q.toLowerCase(); if (q.length >= 8 && !seen.has(k)){ seen.add(k); out.push(q); } }); return out.slice(0, 60); } catch (e){ return []; }
+  try { const seen = new Set(); const out = []; db.prepare("SELECT question FROM ai_citation_checks WHERE accountId = ? AND queryKey NOT LIKE 'cmp-%' ORDER BY ranAt DESC").all(accountId).forEach(r => { const q = String(aliasVal(r, 'question') || '').trim().replace(/\?+$/, ''); const k = q.toLowerCase(); if (q.length >= 8 && !seen.has(k)){ seen.add(k); out.push(q); } }); return out.slice(0, 100); } catch (e){ return []; }
 }
 // Ad set keywords go first, one per ad set in turn, so every ad set is covered before any gets a second search.
 function serpAdSetKeywords(accountId){
@@ -37297,7 +37297,8 @@ function serpRankRows(accountId, account, saved){
   const hist = {}; saved.forEach(r => { const k = gscNorm(aliasVal(r, 'keyword')); (hist[k] = hist[k] || []).push(r); });
   const items = r => { try { return JSON.parse(aliasVal(r, 'itemsJson') || '[]'); } catch (e){ return []; } };
   const vols = serpVolumes(accountId);
-  const rows = serpAdSetKeywords(accountId).filter(x => hist[gscNorm(x.keyword)]).map(x => {
+  const sets = {}; serpAdSetKeywords(accountId).forEach(x => { sets[gscNorm(x.keyword)] = x.adset; });
+  const rows = serpKeywords(accountId).map(k => ({ keyword: k, adset: sets[gscNorm(k)] || 'Not in an ad set' })).filter(x => hist[gscNorm(x.keyword)]).map(x => {
     const h = hist[gscNorm(x.keyword)], last = h[h.length - 1], list = items(last);
     const you = posOf(list, own), before = h.length > 1 ? posOf(items(h[h.length - 2]), own) : undefined;
     const rivals = comps.map(c => ({ name: c.name, pos: posOf(list, c.host) })).filter(c => c.pos).sort((a, b) => a.pos - b.pos);
@@ -37359,7 +37360,9 @@ async function seEngineRun(accountId, engine, st){
   const todo = serpEngineTodo(accountId, engine); st.total = todo.length;
   const ins = db.prepare('INSERT INTO serp_engine_checks (id, accountid, engine, keyword, ranat, ok, errortext, itemsjson, cost) VALUES (?,?,?,?,?,?,?,?,?)');
   let fails = 0;
+  const done = db.prepare('SELECT 1 AS x FROM serp_engine_checks WHERE accountid = ? AND engine = ? AND keyword = ? AND ok = 1 AND ranat > ?');
   for (const k of todo){
+    if (done.get(accountId, engine, k, new Date(Date.now() - 6 * 86400000).toISOString())){ st.done++; continue; }
     try { const r = await serpAskEngine(engine, k); ins.run(generateId('SRP'), accountId, engine, k, new Date().toISOString(), 1, null, JSON.stringify(r.items), r.cost); fails = 0; }
     catch (e){ ins.run(generateId('SRP'), accountId, engine, k, new Date().toISOString(), 0, String(e && e.message || e).slice(0, 200), null, null); if (++fails >= 3) break; }
     st.done++;
@@ -37396,7 +37399,7 @@ function seEngines(accountId, account){
   return out;
 }
 function serpGscKeywords(accountId){
-  try { return db.prepare("SELECT dimKey, SUM(impressions) AS imp FROM gsc_rows WHERE accountId = ? AND kind = 'queries' AND isBrand = 0 GROUP BY dimKey ORDER BY imp DESC LIMIT 60").all(accountId).map(r => String(aliasVal(r, 'dimKey') || '').trim()).filter(k => k.length >= 4); } catch (e){ return []; }
+  try { return db.prepare("SELECT dimKey, SUM(impressions) AS imp FROM gsc_rows WHERE accountId = ? AND kind = 'queries' AND isBrand = 0 GROUP BY dimKey ORDER BY imp DESC LIMIT 150").all(accountId).map(r => String(aliasVal(r, 'dimKey') || '').trim()).filter(k => k.length >= 4); } catch (e){ return []; }
 }
 async function seSerpRun(accountId, st){
   if (!serpConfigured()) return;
@@ -37404,7 +37407,9 @@ async function seSerpRun(accountId, st){
   const todo = serpTodo(accountId); st.total = todo.length;
   const ins = db.prepare('INSERT INTO serp_checks (id, accountId, keyword, locationCode, ranAt, ok, errorText, itemsJson, cost) VALUES (?,?,?,?,?,?,?,?,?)');
   const loc = Number(process.env.DATAFORSEO_LOCATION_CODE || 2840); let fails = 0;
+  const done = db.prepare('SELECT 1 AS x FROM serp_checks WHERE accountId = ? AND keyword = ? AND ok = 1 AND ranAt > ?');
   for (const k of todo){
+    if (done.get(accountId, k, new Date(Date.now() - 6 * 86400000).toISOString())){ st.done++; continue; }
     try { const r = await serpAsk(k); ins.run(generateId('SRP'), accountId, k, loc, new Date().toISOString(), 1, null, JSON.stringify(r.items), r.cost); fails = 0; }
     catch (e){ ins.run(generateId('SRP'), accountId, k, loc, new Date().toISOString(), 0, String(e && e.message || e).slice(0, 200), null, null); if (++fails >= 3) break; }
     st.done++;
