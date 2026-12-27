@@ -7982,7 +7982,7 @@ const MARKETING_TASK_STATUSES = ['To do', 'In progress', 'Blocked', 'Done'];
 // 2026-10-11, later the same day, per Todd: the sheet is for marketing projects, not campaigns. Three areas. Older rows saved as
 // 'campaigns' or 'braindump' read as Marketing Project.
 const MARKETING_PROJECT_AREAS = [
-  { key: 'project', label: 'Marketing Project' }, { key: 'search', label: 'Search Everywhere' }, { key: 'train', label: 'Train the Brain' }
+  { key: 'project', label: 'Marketing Project' }, { key: 'search', label: 'Search Projects' }, { key: 'train', label: 'Train the Brain' }
 ];
 const MARKETING_WORK_TYPES = ['content', 'partnerships', 'technical'];
 // Search work type: the team's choice if set, otherwise read from where the project came from.
@@ -21567,7 +21567,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-sepack-94';
+const BUILD_STAMP = '2026-12-31-sepack-95';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -36576,7 +36576,7 @@ function seProjectOutlook(accountId, lr){
 }
 function seProjectOutlookText(o){
   if (!o) return null; const money = v => '$' + Math.round(v).toLocaleString('en-US');
-  return `SEARCH PROJECT OUTLOOK (planning estimate, 3 years; the ${money(o.opportunity36)} opportunity is shared across ${o.projects} content and technical projects by priority score, not measured per project): the top ${o.rows.length} carry ${money(o.total)}, ${o.pct}% of the ${money(o.revenue36)} search revenue estimate. By board status: ${o.groups.map(g => `${g.name} ${g.count} project${g.count === 1 ? '' : 's'}, ${money(g.value)} (${g.pct}%)`).join('; ')}. When asked about progress or future value, quote value by status, and say that only completed and active work is under way.`;
+  return `SEARCH PROJECT OUTLOOK (planning estimate, 3 years; the ${money(o.opportunity36)} opportunity is shared across ${o.projects} content and technical projects by priority score, not measured per project): the top ${o.rows.length} carry ${money(o.total)}, ${o.pct}% of the ${money(o.revenue36)} search revenue estimate. By status in Search Projects: ${o.groups.map(g => `${g.name} ${g.count} project${g.count === 1 ? '' : 's'}, ${money(g.value)} (${g.pct}%)`).join('; ')}. When asked about progress or future value, quote value by status, and say that only completed and active work is under way.`;
 }
 function seWeek(accountId, account, latestDay, ai, opp){
   const bullets = []; const add = (tone, text) => { if (text) bullets.push({ tone, text }); };
@@ -36622,7 +36622,7 @@ function seWeek(accountId, account, latestDay, ai, opp){
   try { const sr = getSiteReadiness(accountId); if (sr && sr.ranAt){ const hi = (sr.findings || []).filter(f => f.level === 'high').length; add(hi ? 'watch' : 'good', `Site check ran ${String(sr.ranAt).slice(0, 10)}: ${hi ? hi + ' high priority gap' + (hi === 1 ? '' : 's') + ' for AI readability' : 'no high priority gaps for AI readability'}.`); } } catch (e){}
   return bullets.slice(0, 7);
 }
-// The Top 5 lists on the dashboard are the head of what is on the Search board. Work closed on the board drops out of the list.
+// The Top 5 lists on the dashboard are the head of what is in Search Projects. Work closed there drops out of the list.
 function seSearchConnected(accountId){ try { return !!gscStatus(accountId).hasData; } catch (e){ return false; } }
 function seTopItems(accountId, items, all){
   const on = {}; try { db.prepare("SELECT sourcekey, status FROM marketing_projects WHERE accountId = ? AND sourcekey IS NOT NULL").all(accountId).forEach(r => { on[r.sourcekey] = r.status; }); } catch (e){}
@@ -36747,7 +36747,7 @@ function seDashboard(req, accountId, account){
 }
 
 // ---- 2026-12-31: Search Everywhere insight pack. (1) citation trend, (2) AI answers checked against approved facts, (3) Grok as an answer engine (in AIC_PROVIDERS),
-// (4) briefs for questions where a competitor appears and the client does not, sent to the Search project board, (5) AI readability scan of monitored competitor sites,
+// (4) briefs for questions where a competitor appears and the client does not, sent to Search Projects, (5) AI readability scan of monitored competitor sites,
 // (6) Perplexity check of third-party mentions and listings. Everything reads saved checks or runs on request; nothing here runs on a schedule. ----
 createTableIfNeeded(`
   CREATE TABLE IF NOT EXISTS ai_accuracy_checks (
@@ -36961,7 +36961,7 @@ function aiMentionsSummary(accountId, account){
   const failed = [m, l].filter(r => r && Number(aliasVal(r, 'ok')) !== 1).map(r => aliasVal(r, 'errorText'))[0] || null;
   return { configured: !!process.env.PERPLEXITY_API_KEY, ranAt, sources: third.slice(0, 12), total: third.length, byType, listings, error: failed, running: seJobState(accountId, 'mentions') };
 }
-// (4) Briefs: for each question where a competitor appears and the client is not cited, a short answer drafted from approved facts only, sent to the Search project board.
+// (4) Briefs: for each question where a competitor appears and the client is not cited, a short answer drafted from approved facts only, sent to Search Projects.
 async function seBriefsRun(accountId, account, actor, st){
   const opp = aicOpportunity(accountId, account); const lost = (opp.lostQuestions || []).slice(0, 5);
   const facts = db.prepare("SELECT factText FROM brain_facts WHERE accountId = ? AND status = 'active'").all(accountId).map(f => String(aliasVal(f, 'factText') || '').trim()).filter(Boolean);
@@ -37102,7 +37102,7 @@ function seCopyDrafts(accountId){
   const out = {}; try { db.prepare('SELECT plankey, steptitle, draftjson, createdat FROM search_copy_drafts WHERE accountid = ? ORDER BY createdat').all(accountId).forEach(r => { try { (out[r.plankey] = out[r.plankey] || {})[r.steptitle] = Object.assign(JSON.parse(r.draftjson), { on: String(r.createdat).slice(0, 10) }); } catch (e){} }); } catch (e){}
   return out;
 }
-// The plan behind a Prioritize Execution panel, with the key and name its Search board project uses.
+// The plan behind a Prioritize Execution panel, with the key and name its Search Projects entry uses.
 function sePlanFor(req, accountId, account, kind){
   if (kind === 'redditplan') return { key: 'redditplan', name: 'Reddit reputation response', plan: seReddit(accountId, account).plan };
   if (kind === 'answersplan'){ let opp = null; try { opp = aicOpportunity(accountId, account); } catch (e){} return { key: 'answersplan', name: 'Get cited in AI answers', plan: seAnswerPlan(account, opp) }; }
