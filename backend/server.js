@@ -20418,7 +20418,7 @@ function buildGpCards(accountId, spec){
 }
 function gpExportFromPayload(accountId, b){
   const clean = v => String(v == null ? '' : v).slice(0, 400);
-  const tables = (Array.isArray(b.tables) ? b.tables : []).slice(0, 8).map(t => ({ name: clean(t.name), columns: (Array.isArray(t.columns) ? t.columns : []).slice(0, 20).map(c => ({ h: clean(c) })), rows: (Array.isArray(t.rows) ? t.rows : []).slice(0, 500).map(r => (Array.isArray(r) ? r : []).slice(0, 20).map(clean)) }));
+  const tables = (Array.isArray(b.tables) ? b.tables : []).slice(0, 30).map(t => ({ name: clean(t.name), columns: (Array.isArray(t.columns) ? t.columns : []).slice(0, 20).map(c => ({ h: clean(c) })), rows: (Array.isArray(t.rows) ? t.rows : []).slice(0, 500).map(r => (Array.isArray(r) ? r : []).slice(0, 20).map(clean)) }));
   if (!tables.length) return null;
   const title = clean(b.title) || 'Growth and Performance'; const slug = String(b.fileSlug || 'growth').replace(/[^a-z0-9-]+/gi, '-').slice(0, 40) || 'growth';
   return { title, fileSlug: slug, context: (Array.isArray(b.context) ? b.context : []).slice(0, 12).map(r => [clean(r[0]), clean(r[1])]), tables, notes: (Array.isArray(b.notes) ? b.notes : []).slice(0, 20).map(clean) };
@@ -21576,7 +21576,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-sepack-118';
+const BUILD_STAMP = '2026-12-31-sepack-119';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -36303,6 +36303,62 @@ function gscHealthNow(accountId){
   return { indexed: idx ? idx.indexed : null, notIndexed: idx ? idx.notIndexed : null, asOf: idx ? idx.day : null, issues: iss.sort((a, b) => (b.pages || 0) - (a.pages || 0)) };
 }
 const seRuleDone = new Set();
+// The figures that follow the date window, shared by the full page build and the quick date-window view.
+function gscWindow(out, accountId, status, range, brandReady, open){
+    const spanDays = (a, b) => Math.round((dmParse(b) - dmParse(a)) / 864e5) + 1;
+    const covered = (sm, a, b) => sm.days >= Math.ceil(spanDays(a, b) * 0.9); // a prior period with missing days is not compared
+    const cur = gscWebSum(accountId, range.from, range.through), prev0 = gscWebSum(accountId, range.compFrom, range.compThrough);
+    const prev = covered(prev0, range.compFrom, range.compThrough) ? prev0 : Object.assign({}, prev0, { days: 0 });
+    const pct = (a, b) => (b ? Math.round(((a - b) / b) * 1000) / 10 : null);
+    const q = db.prepare("SELECT dimKey, clicks, impressions, ctr, avgPosition, isBrand FROM gsc_rows WHERE accountId = ? AND kind = 'queries'").all(accountId);
+    const totC = q.reduce((s, r) => s + (r.clicks || 0), 0), nbC = q.filter(r => r.isBrand === 0).reduce((s, r) => s + (r.clicks || 0), 0);
+    const calc = open.filter(p => p.impactBasis === 'calculated' && p.impactClicks); const rated = open.filter(p => p.impactBasis === 'rated');
+    out.range = { label: range.label, compLabel: range.compLabel, from: range.from, through: range.through, compFrom: range.compFrom, compThrough: range.compThrough, preset: range.preset, dataThrough: status.latestDay };
+    out.cards = { clicks: { value: cur.clicks, prior: prev.days ? prev.clicks : null, changePct: prev.days ? pct(cur.clicks, prev.clicks) : null },
+      ctr: { value: cur.ctr, prior: prev.days ? prev.ctr : null, changePts: prev.days && cur.ctr != null && prev.ctr != null ? Math.round((cur.ctr - prev.ctr) * 10000) / 100 : null },
+      impressions: { value: cur.impressions, prior: prev.days ? prev.impressions : null, changePct: prev.days ? pct(cur.impressions, prev.impressions) : null },
+      nonBrandShare: brandReady && totC ? { value: Math.round((nbC / totC) * 1000) / 10, brandValue: Math.round(((totC - nbC) / totC) * 1000) / 10, queries: q.length } : null,
+      forecast: { clicks: calc.reduce((s, p) => s + p.impactClicks, 0), calculated: calc.length, rated: rated.length } };
+    // Months overlapping the range, this year against the same dates last year.
+    const months = []; let cursor = Date.UTC(Number(range.from.slice(0, 4)), Number(range.from.slice(5, 7)) - 1, 1); const endT = dmParse(range.through);
+    while (cursor <= endT && months.length < 24){
+      const d = new Date(cursor); const ms = dmIso(cursor), me = dmIso(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 0)); const a = ms < range.from ? range.from : ms; const b = me > range.through ? range.through : me;
+      const c = gscWebSum(accountId, a, b), p = gscWebSum(accountId, dmShiftYear(a, -1), dmShiftYear(b, -1));
+      months.push({ month: ms.slice(0, 7), clicks: c.clicks, priorClicks: covered(p, dmShiftYear(a, -1), dmShiftYear(b, -1)) ? p.clicks : null, partial: b < me });
+      cursor = Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 1);
+    }
+    out.charts = { months };
+    const daily = db.prepare("SELECT substr(day, 1, 7) AS m, SUM(clicks) AS c, SUM(impressions) AS i, COUNT(*) AS n FROM gsc_daily WHERE accountId = ? AND series = 'web' GROUP BY substr(day, 1, 7) ORDER BY m").all(accountId);
+    out.charts.monthlyCtr = daily.filter(r => r.i).map(r => ({ month: r.m, ctr: r.c / r.i, days: r.n }));
+}
+function gscWindowAi(out, accountId, range){
+  // Google AI features (impressions only: Google reports no clicks for these). Shown for the part of the chosen range the AI report covers.
+  try {
+    const aiDays = db.prepare("SELECT MIN(day) AS a, MAX(day) AS b FROM gsc_daily WHERE accountId = ? AND series = 'ai' AND impressions IS NOT NULL").get(accountId);
+    if (aiDays && aiDays.a && range){
+      const from = aiDays.a > range.from ? aiDays.a : range.from; const through = aiDays.b < range.through ? aiDays.b : range.through;
+      if (from <= through){
+        const tot = db.prepare("SELECT SUM(impressions) AS i, SUM(clicks) AS c, COUNT(*) AS n FROM gsc_daily WHERE accountId = ? AND series = 'ai' AND day >= ? AND day <= ?").get(accountId, from, through);
+        const web = gscWebSum(accountId, from, through);
+        const months = db.prepare("SELECT substr(day, 1, 7) AS m, SUM(impressions) AS i, SUM(clicks) AS c, COUNT(*) AS n FROM gsc_daily WHERE accountId = ? AND series = 'ai' AND day >= ? AND day <= ? GROUP BY substr(day, 1, 7) ORDER BY m").all(accountId, from, through).map(r => ({ month: r.m, impressions: r.i, clicks: r.c == null ? null : Number(r.c), days: r.n }));
+        const pageOf = u => { try { const x = new URL(u); return x.pathname + x.search; } catch (e){ return u; } };
+        const pages = db.prepare("SELECT dimKey, impressions FROM gsc_rows WHERE accountId = ? AND kind = 'ai_pages' ORDER BY impressions DESC LIMIT 5").all(accountId).map(r => ({ page: pageOf(r.dimKey), impressions: r.impressions }));
+        const countries = db.prepare("SELECT dimKey, impressions FROM gsc_rows WHERE accountId = ? AND kind = 'ai_countries' ORDER BY impressions DESC LIMIT 5").all(accountId).map(r => ({ country: r.dimKey, impressions: r.impressions }));
+        out.ai = { from, through, startedOn: aiDays.a, clicks: tot.c == null ? null : Number(tot.c), impressions: tot.i || 0, webImpressions: web.impressions || 0, share: web.impressions ? (tot.i || 0) / web.impressions : null, months, pages, countries };
+      }
+    }
+  } catch (e){ console.warn('[search-everywhere] ai block failed:', e.message); }
+}
+// A date window not saved yet: take the latest saved dashboard and recompute only what the dates change, so the page never waits on a full rebuild.
+function seWindowPage(req, accountId, account, v, spec){
+  const status = gscStatus(accountId); if (!v.page || !status.latestDay) return false;
+  const range = gscRangeFor({ url: '/', headers: {}, vlSpec: spec }, accountId, status.latestDay);
+  const brandReady = gscBrandTermsPayload(accountId).confirmed.length > 0;
+  const open = gscPrioritiesList(accountId).filter(p => p.status !== 'done' && p.status !== 'dismissed');
+  const out = {}; gscWindow(out, accountId, status, range, brandReady, open); gscWindowAi(out, accountId, range);
+  v.page = Object.assign({}, v.page, { range: out.range, cards: out.cards, charts: out.charts, ai: out.ai });
+  return true;
+}
 function gscPayload(req, accountId, account, lite){
   const status = gscStatus(accountId);
   let connection = null; try { const v = googleConnectionView(accountId, 'gsc'); connection = { connected: v.connected, lastError: v.lastError, resourceName: v.resourceName };
@@ -36338,33 +36394,7 @@ function gscPayload(req, accountId, account, lite){
   out.contentUpdates = gscContentUpdates(accountId);
   out.priorities = { top: shown, totalOpen: open.length, total: priorities.length, limit: lim, active: active.length, waiting: waitingList.length, done: priorities.filter(p => p.status === 'done').length, oldestActiveDays: oldest,
     all: priorities.filter(p => p.status !== 'dismissed').map(p => Object.assign({}, p, { waiting: waitingList.some(w => w.id === p.id) })) };
-  if (range){
-    const spanDays = (a, b) => Math.round((dmParse(b) - dmParse(a)) / 864e5) + 1;
-    const covered = (sm, a, b) => sm.days >= Math.ceil(spanDays(a, b) * 0.9); // a prior period with missing days is not compared
-    const cur = gscWebSum(accountId, range.from, range.through), prev0 = gscWebSum(accountId, range.compFrom, range.compThrough);
-    const prev = covered(prev0, range.compFrom, range.compThrough) ? prev0 : Object.assign({}, prev0, { days: 0 });
-    const pct = (a, b) => (b ? Math.round(((a - b) / b) * 1000) / 10 : null);
-    const q = db.prepare("SELECT dimKey, clicks, impressions, ctr, avgPosition, isBrand FROM gsc_rows WHERE accountId = ? AND kind = 'queries'").all(accountId);
-    const totC = q.reduce((s, r) => s + (r.clicks || 0), 0), nbC = q.filter(r => r.isBrand === 0).reduce((s, r) => s + (r.clicks || 0), 0);
-    const calc = open.filter(p => p.impactBasis === 'calculated' && p.impactClicks); const rated = open.filter(p => p.impactBasis === 'rated');
-    out.range = { label: range.label, compLabel: range.compLabel, from: range.from, through: range.through, compFrom: range.compFrom, compThrough: range.compThrough, preset: range.preset, dataThrough: status.latestDay };
-    out.cards = { clicks: { value: cur.clicks, prior: prev.days ? prev.clicks : null, changePct: prev.days ? pct(cur.clicks, prev.clicks) : null },
-      ctr: { value: cur.ctr, prior: prev.days ? prev.ctr : null, changePts: prev.days && cur.ctr != null && prev.ctr != null ? Math.round((cur.ctr - prev.ctr) * 10000) / 100 : null },
-      impressions: { value: cur.impressions, prior: prev.days ? prev.impressions : null, changePct: prev.days ? pct(cur.impressions, prev.impressions) : null },
-      nonBrandShare: brandReady && totC ? { value: Math.round((nbC / totC) * 1000) / 10, brandValue: Math.round(((totC - nbC) / totC) * 1000) / 10, queries: q.length } : null,
-      forecast: { clicks: calc.reduce((s, p) => s + p.impactClicks, 0), calculated: calc.length, rated: rated.length } };
-    // Months overlapping the range, this year against the same dates last year.
-    const months = []; let cursor = Date.UTC(Number(range.from.slice(0, 4)), Number(range.from.slice(5, 7)) - 1, 1); const endT = dmParse(range.through);
-    while (cursor <= endT && months.length < 24){
-      const d = new Date(cursor); const ms = dmIso(cursor), me = dmIso(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 0)); const a = ms < range.from ? range.from : ms; const b = me > range.through ? range.through : me;
-      const c = gscWebSum(accountId, a, b), p = gscWebSum(accountId, dmShiftYear(a, -1), dmShiftYear(b, -1));
-      months.push({ month: ms.slice(0, 7), clicks: c.clicks, priorClicks: covered(p, dmShiftYear(a, -1), dmShiftYear(b, -1)) ? p.clicks : null, partial: b < me });
-      cursor = Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 1);
-    }
-    out.charts = { months };
-    const daily = db.prepare("SELECT substr(day, 1, 7) AS m, SUM(clicks) AS c, SUM(impressions) AS i, COUNT(*) AS n FROM gsc_daily WHERE accountId = ? AND series = 'web' GROUP BY substr(day, 1, 7) ORDER BY m").all(accountId);
-    out.charts.monthlyCtr = daily.filter(r => r.i).map(r => ({ month: r.m, ctr: r.c / r.i, days: r.n }));
-  }
+  if (range) gscWindow(out, accountId, status, range, brandReady, open);
   out.topNonBrand = brandReady ? db.prepare("SELECT dimKey AS query, clicks, impressions, ctr, avgPosition FROM gsc_rows WHERE accountId = ? AND kind = 'queries' AND isBrand = 0 ORDER BY clicks DESC LIMIT 60").all(accountId).filter((m => r => m[gscNorm(r.query)] !== 'exclude')(seTermPlaces(accountId))).slice(0, 5) : [];
   out.brandSplit = (() => { if (!brandReady) return null; const g = db.prepare("SELECT isBrand AS b, SUM(clicks) AS c, SUM(impressions) AS i FROM gsc_rows WHERE accountId = ? AND kind = 'queries' GROUP BY isBrand").all(accountId); const bR = g.find(x => x.b === 1) || { c: 0, i: 0 }, nR = g.find(x => x.b === 0) || { c: 0, i: 0 }; return { brandClicks: Number(bR.c) || 0, nonBrandClicks: Number(nR.c) || 0, brandImpressions: Number(bR.i) || 0, nonBrandImpressions: Number(nR.i) || 0 }; })();
   out.health = gscHealthNow(accountId);
@@ -36373,22 +36403,7 @@ function gscPayload(req, accountId, account, lite){
   const inProg = priorities.filter(p => p.status === 'in_progress').length, planned = priorities.filter(p => p.status === 'planned').length;
   parts.push(`${P.done} done`, `${inProg} in progress`); if (planned) parts.push(`${planned} planned`); parts.push(`${P.waiting} waiting`);
   const progRead = { key: 'progress', line1: parts.join(', ') + '.', line2: P.active ? (P.active >= P.limit ? `The team is at its limit of ${P.limit} active items, so new findings are waiting. ` : '') + (P.oldestActiveDays != null ? `Oldest active item: ${P.oldestActiveDays} day${P.oldestActiveDays === 1 ? '' : 's'}.` : '') : 'Nothing has been started yet.', more: [status.latestDay ? `Search data runs through ${status.latestDay}.` : ''].filter(Boolean) };
-  // Google AI features (impressions only: Google reports no clicks for these). Shown for the part of the chosen range the AI report covers.
-  try {
-    const aiDays = db.prepare("SELECT MIN(day) AS a, MAX(day) AS b FROM gsc_daily WHERE accountId = ? AND series = 'ai' AND impressions IS NOT NULL").get(accountId);
-    if (aiDays && aiDays.a && range){
-      const from = aiDays.a > range.from ? aiDays.a : range.from; const through = aiDays.b < range.through ? aiDays.b : range.through;
-      if (from <= through){
-        const tot = db.prepare("SELECT SUM(impressions) AS i, SUM(clicks) AS c, COUNT(*) AS n FROM gsc_daily WHERE accountId = ? AND series = 'ai' AND day >= ? AND day <= ?").get(accountId, from, through);
-        const web = gscWebSum(accountId, from, through);
-        const months = db.prepare("SELECT substr(day, 1, 7) AS m, SUM(impressions) AS i, SUM(clicks) AS c, COUNT(*) AS n FROM gsc_daily WHERE accountId = ? AND series = 'ai' AND day >= ? AND day <= ? GROUP BY substr(day, 1, 7) ORDER BY m").all(accountId, from, through).map(r => ({ month: r.m, impressions: r.i, clicks: r.c == null ? null : Number(r.c), days: r.n }));
-        const pageOf = u => { try { const x = new URL(u); return x.pathname + x.search; } catch (e){ return u; } };
-        const pages = db.prepare("SELECT dimKey, impressions FROM gsc_rows WHERE accountId = ? AND kind = 'ai_pages' ORDER BY impressions DESC LIMIT 5").all(accountId).map(r => ({ page: pageOf(r.dimKey), impressions: r.impressions }));
-        const countries = db.prepare("SELECT dimKey, impressions FROM gsc_rows WHERE accountId = ? AND kind = 'ai_countries' ORDER BY impressions DESC LIMIT 5").all(accountId).map(r => ({ country: r.dimKey, impressions: r.impressions }));
-        out.ai = { from, through, startedOn: aiDays.a, clicks: tot.c == null ? null : Number(tot.c), impressions: tot.i || 0, webImpressions: web.impressions || 0, share: web.impressions ? (tot.i || 0) / web.impressions : null, months, pages, countries };
-      }
-    }
-  } catch (e){ console.warn('[search-everywhere] ai block failed:', e.message); }
+  gscWindowAi(out, accountId, range);
   out.groups = brandReady ? gscGroupMatch(accountId) : { hasGroups: false }; if (out.groups._all) delete out.groups._all;
   out.reads = [progRead].concat(brandReady ? gscReadRows(accountId) : []).slice(0, 5);
   return out;
@@ -43813,9 +43828,12 @@ function seDashServe(req, accountId, account){
     const wantFresh = new URL(req.url, 'http://x').searchParams.get('fresh') === '1' && !seBusy(accountId);
     if (!wantFresh){
       try {
-        const row = db.prepare('SELECT url, valuejson, builtat FROM report_cache WHERE accountid = ? AND cachekey = ?').get(accountId, SE_DASH_KEY + JSON.stringify(spec));
-        if (row){
-          const v = JSON.parse(aliasVal(row, 'valuejson'));
+        let row = db.prepare('SELECT url, valuejson, builtat FROM report_cache WHERE accountid = ? AND cachekey = ?').get(accountId, SE_DASH_KEY + JSON.stringify(spec));
+        let windowed = false;
+        if (!row && spec){ row = db.prepare('SELECT url, valuejson, builtat FROM report_cache WHERE accountid = ? AND cachekey LIKE ? ORDER BY builtat DESC LIMIT 1').get(accountId, SE_DASH_KEY + '%'); windowed = !!row; }
+        let v = row ? JSON.parse(aliasVal(row, 'valuejson')) : null;
+        if (windowed && !seWindowPage(req, accountId, account, v, spec)) v = null;
+        if (v){
           // Project statuses change without the report changing, so they are always read now.
           if (v.fixPlans){ v.fixProjects = {}; Object.keys(v.fixPlans).forEach(k => { v.fixProjects[k] = sePlanProject(accountId, 'fix:' + k); }); }
           if (v.aiPlan !== undefined) v.aiPlanProject = sePlanProject(accountId, 'answersplan');
