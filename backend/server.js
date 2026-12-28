@@ -19225,6 +19225,29 @@ function effectivePartnerCode(accountId){
 createTableIfNeeded(`CREATE TABLE IF NOT EXISTS campaign_code_changes (
   id TEXT PRIMARY KEY, accountId TEXT NOT NULL, campaignId TEXT, oldCode TEXT, newCode TEXT, changedAt TEXT, changedBy TEXT
 )`);
+createTableIfNeeded(`
+  CREATE TABLE IF NOT EXISTS deleted_campaigns (
+    id TEXT PRIMARY KEY, accountid TEXT NOT NULL, campaigncode TEXT, name TEXT, reason TEXT NOT NULL, deletedby TEXT, deletedat TEXT NOT NULL, datajson TEXT NOT NULL
+  );
+`);
+// Records that belong to one campaign. They leave with it and are kept in the deleted copy. Platform data, audit logs, approved copy and short links stay.
+const CAMPAIGN_OWNED_TABLES = [['channel_planning_details', 'campaignId'], ['creative_job_notes', 'campaignid'], ['creative_handoffs', 'campaignid'], ['creative_guest_campaigns', 'campaignid'], ['creative_jobs', 'campaignId'],
+  ['creative_collections', 'campaignId'], ['creative_brief_requests', 'campaignId'], ['projects', 'campaignId'], ['campaign_stage_mix', 'campaignId'], ['campaign_allocation_draws', 'campaignId'], ['campaign_mbu_draws', 'campaignId'],
+  ['campaign_recommendation_comments', 'campaignId'], ['campaign_copy_interviews', 'campaignId'], ['content_score_history', 'campaignId'], ['budget_approval_requests', 'campaignid'], ['campaign_results', 'campaign_id']];
+function campaignHasActuals(c){
+  if (Number(aliasVal(c, 'actualSpend')) > 0) return true;
+  return ['campaign_channel_actuals', 'campaign_mmm_line_items'].some(t => { try { return !!db.prepare(`SELECT 1 FROM ${t} WHERE campaignId = ? LIMIT 1`).get(c.id); } catch (e){ return false; } });
+}
+function deleteCampaignWithReason(c, reason, who){
+  const data = { campaign: c, records: {} };
+  for (const [t, col] of CAMPAIGN_OWNED_TABLES){ try { const rows = db.prepare(`SELECT * FROM ${t} WHERE ${col} = ?`).all(c.id); if (rows.length) data.records[t] = rows; } catch (e){ /* table not present */ } }
+  // The copy is written first. If anything after it fails, a second try keeps the first, complete copy.
+  db.prepare('INSERT INTO deleted_campaigns (id, accountid, campaigncode, name, reason, deletedby, deletedat, datajson) VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING')
+    .run(c.id, aliasVal(c, 'accountId'), aliasVal(c, 'campaignCode') || null, c.name || c.objective || null, reason, who, new Date().toISOString(), JSON.stringify(data));
+  for (const [t, col] of CAMPAIGN_OWNED_TABLES){ if (data.records[t]) db.prepare(`DELETE FROM ${t} WHERE ${col} = ?`).run(c.id); }
+  db.prepare('DELETE FROM campaigns WHERE id = ?').run(c.id);
+}
+
 function generateCampaignCode(accountId, partnerCode, productCode, startDate){
   const cleanPartner = threeLetterCode(partnerCode) || effectivePartnerCode(accountId);
   const cleanProduct = threeLetterCode(productCode);
@@ -19240,7 +19263,9 @@ function generateCampaignCode(accountId, partnerCode, productCode, startDate){
   // rather than silently colliding.
   let code = base;
   let n = 2;
-  while (db.prepare('SELECT id FROM campaigns WHERE campaignCode = ?').get(code)){
+  // A deleted campaign's ID is never reused.
+  const used = c => db.prepare('SELECT id FROM campaigns WHERE campaignCode = ?').get(c) || db.prepare('SELECT id FROM deleted_campaigns WHERE campaigncode = ?').get(c);
+  while (used(code)){
     code = `${base}-${n}`;
     n += 1;
   }
@@ -21576,7 +21601,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-sepack-132';
+const BUILD_STAMP = '2026-12-31-sepack-133';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -53897,6 +53922,24 @@ Submit your response via the campaign_intake_turn tool.`;
     // any field left out of the request body keeps its existing stored
     // value, so advancing status alone never wipes out previously-saved
     // analysis data (and vice versa).
+    // POST /api/campaigns/:id/delete { reason } - the reason is required. A copy is kept with who and when.
+    if (req.method === 'POST' && parts.length === 4 && parts[0] === 'api' && parts[1] === 'campaigns' && parts[3] === 'delete'){
+      const campaignId = decodeURIComponent(parts[2]);
+      const campaign = db.prepare('SELECT * FROM campaigns WHERE id = ?').get(campaignId);
+      if (!campaign) return sendJson(res, 404, { error: 'campaign not found' });
+      const accountId = aliasVal(campaign, 'accountId');
+      if (!requireAccount(req, res, accountId)) return;
+      const body = await readBody(req);
+      const reason = String(body.reason || '').trim().slice(0, 500);
+      if (reason.length < 3) return sendJson(res, 400, { error: 'A reason is required to delete a campaign.' });
+      if (campaignHasActuals(campaign)) return sendJson(res, 409, { error: 'This campaign has recorded actual results, so it cannot be deleted. Use Cancel campaign instead.' });
+      let who = 'account user'; try { const sess = authenticate(req); if (sess) who = String(sess.email || sess.name || sess.memberId || who).slice(0, 120); else if (adminTokenOk(req)) who = 'Verilume admin'; } catch (e){}
+      try { deleteCampaignWithReason(campaign, reason, who); }
+      catch (e){ console.warn('[campaign delete] failed:', campaignId, e.message); return sendJson(res, 500, { error: "We're checking a process. Please check again in a few minutes." }); }
+      rcPurgeAccount(accountId); try { sotInvalidate(accountId); } catch (e){}
+      return sendJson(res, 200, { deleted: true, campaignId });
+    }
+
     if (req.method === 'POST' && parts.length === 3 && parts[0] === 'api' && parts[1] === 'campaigns'){
       const campaignId = decodeURIComponent(parts[2]);
       const existing = db.prepare('SELECT * FROM campaigns WHERE id = ?').get(campaignId);
