@@ -21576,7 +21576,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-sepack-120';
+const BUILD_STAMP = '2026-12-31-sepack-121';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -22861,7 +22861,7 @@ const DQ_SETS = {
       placementCpm: { label: 'Planned cost per thousand impressions', syn: ['planned cpm', 'placement cpm', 'partner cpm', 'planned cost per thousand'], aggs: ['ratio'], kind: 'money2', ratio: ['placementBudget', 'placementImpressions'], mult: 1000 }
     },
     dims: { partner: { label: 'Partner', syn: ['partner', 'partners', 'by partner', 'vendor', 'vendors', 'publication', 'publications'], filter: true }, channel: { label: 'Channel', syn: ['channel', 'channels', 'by channel'], filter: true }, mediaType: { label: 'Ad unit type', syn: ['ad unit', 'ad units', 'ad unit type', 'format', 'formats', 'media type'], filter: true } }, dimsOk: ['year', 'quarter', 'month'],
-    load(id){ return dqSelect('SELECT d.partner AS partner, d.channel AS channel, d.mediaType AS mediaType, d.budget AS budget, d.impressions AS impressions, d.dropDate AS dropDate, d.hitDate AS hitDate, c.startDate AS cStart FROM channel_planning_details d JOIN campaigns c ON c.id = d.campaignId WHERE c.accountId = ? AND COALESCE(c.isAdHoc, 0) = 0 AND COALESCE(c.cancelled, 0) = 0', id).map(r => { const d = String(r.dropDate || r.hitDate || r.cStart || '').slice(0, 10); return { year: Number(d.slice(0, 4)), month: Number(d.slice(5, 7)) || 0, partner: dqStr(r.partner) || '(no partner)', channel: dqStr(r.channel) || '(blank)', mediaType: dqStr(r.mediaType) || '(blank)', budget: dqNum(r.budget), impressions: dqNum(r.impressions) }; }); },
+    load(id){ return dqSelect('SELECT d.partner AS partner, d.channel AS channel, d.mediaType AS mediaType, d.budget AS budget, d.impressions AS impressions, d.dropDate AS dropDate, d.hitDate AS hitDate, c.startDate AS cStart FROM channel_planning_details d JOIN campaigns c ON c.id = d.campaignId WHERE c.accountId = ? AND COALESCE(c.isAdHoc, 0) = 0 AND COALESCE(c.cancelled, 0) = 0', id).map(r => { const d = String(r.hitDate || r.dropDate || r.cStart || '').slice(0, 10); return { year: Number(d.slice(0, 4)), month: Number(d.slice(5, 7)) || 0, partner: dqStr(r.partner) || '(no partner)', channel: dqStr(r.channel) || '(blank)', mediaType: dqStr(r.mediaType) || '(blank)', budget: dqNum(r.budget), impressions: dqNum(r.impressions) }; }); },
     note: 'Placements are counted in the month of their drop date; lines with no drop date use the hit date, then the campaign start.'
   },
   partnerUnits: {
@@ -29238,6 +29238,21 @@ function pdDay(v){ const s = String(v || '').slice(0, 10); return /^\d{4}-\d{2}-
 
 // Allocation of one planned line's impressions (or spend) to days. Returns { 'YYYY-MM-DD': amount }.
 // channel text decides the rule; anything not Direct Mail / Magazine / TV is steady (flat by day).
+function opsDates(channel, startDay){
+  const out = {}; const s = String(startDay || '').slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) return out;
+  const back = n => { const d = new Date(s + 'T00:00:00Z'); if (isNaN(d)) return undefined; d.setUTCDate(d.getUTCDate() - n); return d.toISOString().slice(0, 10); };
+  const c = String(channel || '').toLowerCase();
+  const mail = /direct\s*mail/.test(c);
+  const digital = /social|display|search|remarketing|retail media|otv|ctv|video|email|digital|programmatic/.test(c);
+  if (mail){ out.creativeDueDate = back(21); out.listDueDate = back(21); out.partnerDueDate = back(17); }
+  else if (/magazine/.test(c)) out.partnerDueDate = back(45);
+  else if (digital){ out.creativeDueDate = back(7); out.partnerDueDate = back(7); }
+  else if (/\btv\b|television/.test(c)) out.creativeDueDate = back(7);
+  out.dropDate = back(10);
+  return out;
+}
+
 function pdAllocationRule(channel){
   const c = String(channel || '').toLowerCase();
   if (/direct\s*mail/.test(c) || /magazine/.test(c)) return 'hit_week_60';
@@ -29263,7 +29278,7 @@ function pdAllocate(channel, total, startDay, hitDay, endDay){
     const n = Math.max(1, pdDaysBetween(hit, end) + 1);
     for (let i = 0; i < n; i++) add(pdAddDays(hit, i), total / n);
   } else {
-    const from = pdDay(startDay) || hit; const n = Math.max(1, pdDaysBetween(from, end) + 1);
+    const from = hit; const n = Math.max(1, pdDaysBetween(from, end) + 1);
     for (let i = 0; i < n; i++) add(pdAddDays(from, i), total / n);
   }
   return out;
@@ -54332,8 +54347,21 @@ Submit your response via the campaign_intake_turn tool.`;
       ];
       return { entryId, campaignId, sql, params, region };
     }
+    // Production dates (Todd, 2026-12-28): optional, calculated back from the start date on every new
+    // channel line. A caller that sends the key (even as null) keeps its own value.
+    function withOpsDates(body){
+      const c = db.prepare('SELECT startDate, historicalComplete FROM campaigns WHERE id = ?').get(body.campaignId);
+      if (!c || Number(c.historicalComplete)) return body;
+      const calc = opsDates(body.channel, body.hitDate || c.startDate);
+      const details = Object.assign({}, (body.detailsJson && typeof body.detailsJson === 'object') ? body.detailsJson : {});
+      ['creativeDueDate', 'listDueDate', 'partnerDueDate'].forEach(k => { if (details[k] === undefined && calc[k]) details[k] = calc[k]; });
+      const out = Object.assign({}, body, { detailsJson: details });
+      if (out.dropDate === undefined && calc.dropDate) out.dropDate = calc.dropDate;
+      return out;
+    }
+
     function insertChannelPlanningRow(body){
-      const b = buildChannelPlanningInsert(body);
+      const b = buildChannelPlanningInsert(withOpsDates(body));
       db.prepare(b.sql).run(...b.params);
       return { entryId: b.entryId, campaignId: b.campaignId };
     }
@@ -56750,7 +56778,7 @@ Write 2-4 sentences telling the Copywriter team the shape of this campaign — w
     }
 
     const BULK_ROW_DETAIL_TEXT_KEYS = ['creativeSize', 'creativeSpecs', 'proofDueDate', 'creativeDueDate', 'promotedItems', 'qrCodeLink', 'phone', 'notes',
-      'productionProject', 'listRequestDate', 'listDueDate', 'releaseFilesDate', 'dropDateBudget', 'inHomeDate', 'vendor', 'materialsOrdered'];
+      'productionProject', 'listRequestDate', 'listDueDate', 'partnerDueDate', 'releaseFilesDate', 'dropDateBudget', 'inHomeDate', 'vendor', 'materialsOrdered'];
     const BULK_ROW_DETAIL_NUMERIC_KEYS = ['totalQuantity', 'distributedQuantity', 'fulfillmentQuantity', 'paperMfgCost', 'postageCost', 'insertionCost', 'productionCost', 'unitCost'];
     const BULK_ROW_DETAIL_KEYS = [...BULK_ROW_DETAIL_TEXT_KEYS, ...BULK_ROW_DETAIL_NUMERIC_KEYS];
     function bulkRowDetails(row){
