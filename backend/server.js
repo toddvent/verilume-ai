@@ -21601,7 +21601,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-sepack-134';
+const BUILD_STAMP = '2026-12-31-sepack-135';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -50104,6 +50104,27 @@ async function handleRequestInner(req, res) {
           out.push({ id: rid, section, authorName: 'AI Brain', authorType: 'brain', text: reply.slice(0, 2000), createdAt: rnow });
         }
         return sendJson(res, 200, { weekStart, comments: out });
+      }
+    }
+
+    // GET|PUT /api/accounts/:id/preferences/create-start: the signed-in person's default choices
+    // on the Create a Campaign start page (what they are creating, and how they add it).
+    if ((req.method === 'GET' || req.method === 'PUT') && parts.length === 5 && parts[0] === 'api' && parts[1] === 'accounts' && parts[3] === 'preferences' && parts[4] === 'create-start'){
+      {
+        const accountId = decodeURIComponent(parts[2]);
+        if (!requireAccount(req, res, accountId)) return;
+        const sess = authenticate(req); const memberId = (sess && sess.memberId) || 'account';
+        try {
+          if (req.method === 'PUT'){
+            const b = await readBody(req);
+            if (!b || !['campaign', 'placement', 'project'].includes(b.kind) || !['voice', 'story', 'form'].includes(b.how)) return sendJson(res, 400, { error: 'That choice is not valid.' });
+            setUserPref(accountId, memberId, 'createStart', { kind: b.kind, how: b.how });
+          }
+          return sendJson(res, 200, { createStart: getUserPref(accountId, memberId, 'createStart') });
+        } catch (e){
+          console.error('[preferences/create-start]', e.message);
+          return sendJson(res, 502, { error: 'Your default could not be saved right now.' });
+        }
       }
     }
 
