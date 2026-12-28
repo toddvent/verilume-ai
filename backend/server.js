@@ -21576,7 +21576,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-sepack-129';
+const BUILD_STAMP = '2026-12-31-sepack-130';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -35410,15 +35410,48 @@ function gscLev(a, b){
   for (let i = 1; i <= m; i++){ const cur = [i]; for (let j = 1; j <= n; j++) cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1)); prev = cur; }
   return prev[n];
 }
-function gscIsBrandQuery(q, terms){
+// Matching every search against every brand name, misspellings included, was most of a dashboard build and froze the server (2026-12-28).
+// The answer for a search is now remembered for as long as the brand names stay the same, and the misspelling check stops as soon as it cannot match.
+const gscBrandMemo = new Map(), gscBrandMemoByList = new WeakMap();
+const gscRowA = new Int32Array(512), gscRowB = new Int32Array(512);
+function gscNear(a, b, max){ // same answer as gscLev(a, b) <= max
+  const m = a.length, n = b.length; if (m - n > max || n - m > max) return false; if (a === b) return true;
+  if (!m || !n || m > 500 || n > 500) return gscLev(a, b) <= max;
+  let prev = gscRowA, cur = gscRowB; for (let j = 0; j <= n; j++) prev[j] = j;
+  for (let i = 1; i <= m; i++){
+    const lo = Math.max(1, i - max), hi = Math.min(n, i + max), ch = a.charCodeAt(i - 1);
+    cur[lo - 1] = lo === 1 ? i : max + 1; let best = cur[lo - 1];
+    for (let j = lo; j <= hi; j++){
+      let x = prev[j - 1] + (ch === b.charCodeAt(j - 1) ? 0 : 1);
+      if (prev[j] + 1 < x) x = prev[j] + 1; if (cur[j - 1] + 1 < x) x = cur[j - 1] + 1;
+      cur[j] = x; if (x < best) best = x;
+    }
+    if (best > max) return false;
+    if (hi < n) cur[hi + 1] = max + 1;
+    const t = prev; prev = cur; cur = t;
+  }
+  return prev[n] <= max;
+}
+function gscBrandMatch(q, terms){
   const nq = gscNorm(q); if (!nq) return false; const padded = ' ' + nq + ' ';
   for (const t of terms){ if (padded.includes(' ' + t + ' ')) return true; if (/[^\x00-\x7F]/.test(t) && nq.includes(t)) return true; }
-  const qt = nq.split(' ');
+  const qt = nq.split(' '), windows = [];
   for (const t of terms){
     if (t.length < 6) continue; const tw = t.split(' ').length; const maxD = t.length >= 10 ? 2 : 1;
-    for (let i = 0; i + tw <= qt.length; i++){ const w = qt.slice(i, i + tw).join(' '); if (Math.abs(w.length - t.length) <= maxD && gscLev(w, t) <= maxD) return true; }
+    const list = windows[tw] || (windows[tw] = Array.from({ length: Math.max(0, qt.length - tw + 1) }, (_, i) => qt.slice(i, i + tw).join(' ')));
+    for (const w of list){ if (gscNear(w, t, maxD)) return true; }
   }
   return false;
+}
+function gscIsBrandQuery(q, terms){
+  let memo = gscBrandMemoByList.get(terms);
+  if (!memo){
+    const sig = terms.join('\n'); memo = gscBrandMemo.get(sig);
+    if (!memo){ if (gscBrandMemo.size >= 12) gscBrandMemo.delete(gscBrandMemo.keys().next().value); memo = new Map(); gscBrandMemo.set(sig, memo); }
+    gscBrandMemoByList.set(terms, memo);
+  }
+  let v = memo.get(q); if (v === undefined){ v = gscBrandMatch(q, terms); if (memo.size < 60000) memo.set(q, v); }
+  return v;
 }
 // Do not use (2026-12-26): a keyword the team rejects, with the reason. It is not suggested again, in either spelling, and the reason is given to the AI name build.
 createTableIfNeeded(`
@@ -38695,6 +38728,7 @@ function seCampaign(accountId){
   const tiers = { core: blank(), ext: blank() }; const rest = [];
   const places = seTermPlaces(accountId), lead2 = brandRows.length ? seBrandLead(accountId) : null, placed = [];
   const ordered = brandRows.slice().sort((a, b) => b.norm.length - a.norm.length); // the most specific name takes the search
+  const allNorms = brandRows.map(b => b.norm);
   queries.forEach(q => {
     const at = places[gscNorm(q.k)];
     if (at === 'core' || at === 'ext'){ add(tiers[at], q); q.place = at === 'ext' ? 'Brand Extended' : 'Brand Core'; return; }
@@ -38702,7 +38736,7 @@ function seCampaign(accountId){
     if (at && at.startsWith('adset:')){ q.place = at.slice(6); placed.push(q); return; }
     const hit = ordered.find(b => q.n.includes(' ' + b.norm + ' '));
     if (hit){ add(hit.s, q); add(tiers[hit.ext ? 'ext' : 'core'], q); q.place = hit.ext ? 'Brand Extended' : 'Brand Core'; }
-    else if (gscIsBrandQuery(q.k, brandRows.map(b => b.norm)) || (lead2 && q.n.includes(' ' + lead2 + ' '))){ add(tiers.core, q); q.place = 'Brand Core'; }
+    else if (gscIsBrandQuery(q.k, allNorms) || (lead2 && q.n.includes(' ' + lead2 + ' '))){ add(tiers.core, q); q.place = 'Brand Core'; }
     else rest.push(q);
   });
   const rank = (p, top, low, none) => p == null ? none : p <= 3 ? top : low.replace('{p}', p);
