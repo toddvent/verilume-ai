@@ -21601,7 +21601,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-sepack-135';
+const BUILD_STAMP = '2026-12-31-sepack-137';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -26846,107 +26846,134 @@ function r1PaidChoice(accountId){
   try { const r = db.prepare('SELECT groupsjson, updatedat FROM account_paid_channels WHERE accountid = ?').get(accountId); if (r){ const g = JSON.parse(r.groupsjson || '[]'); if (Array.isArray(g)) return { groups: g.map(x => String(x)), updatedAt: r.updatedat }; } } catch (e){}
   return null;
 }
-function buildReport1(accountId, from, to, view){
-  const out = { accountId, from, to, view, status: 'ok', notes: [], lines: [], generatedAt: new Date().toISOString() };
-  const kd = r1KeyEventDef(accountId); out.keyEventDefinition = { set: kd.set, events: kd.events, definition: kd.definition };
-  out.keyEventDefined = !!kd.set; // The report runs without a definition (GA4's own key-event total); the definition is collected in Train the Brain.
-  const n = v => Number(v) || 0; const days = pdDaysBetween(from, to) + 1;
-  const months = []; { let y = Number(from.slice(0, 4)), m = Number(from.slice(5, 7)); const ye = Number(to.slice(0, 4)), me = Number(to.slice(5, 7)); while (y < ye || (y === ye && m <= me)){ months.push([y, m]); m++; if (m > 12){ m = 1; y++; } } }
-  const prorated = months.some(([y, m]) => { const sh = r1MonthShare(y, m, from, to); return sh > 0 && sh < 0.999; });
-  const monthly = (rows, f, w) => rows.reduce((t, r) => t + n(f(r)) * r1MonthShare(Number(r.year), Number(r.month), from, to) * (w ? w(r) : 1), 0);
-  // ---- Plan (annual plan targets, prorated by days within each year) ----
-  const plan = { budget: null, impressions: null, users: null, prospect: null, growth: null, value: null, calls: null, bookings: null, revenue: null };
-  let planYears = 0;
-  for (let y = Number(from.slice(0, 4)); y <= Number(to.slice(0, 4)); y++){
-    const t = db.prepare("SELECT * FROM account_annual_plan WHERE accountId = ? AND year = ? AND kind = 'target'").get(accountId, y); if (!t) continue;
-    const lo = (y + '-01-01') > from ? (y + '-01-01') : from, hi = (y + '-12-31') < to ? (y + '-12-31') : to; if (lo > hi) continue;
-    const sh = (pdDaysBetween(lo, hi) + 1) / (pdDaysBetween(y + '-01-01', y + '-12-31') + 1); planYears++;
-    const add = (k, v) => { if (v != null && v !== '') plan[k] = (plan[k] || 0) + n(v) * sh; };
-    add('budget', aliasVal(t, 'workingMedia')); add('impressions', aliasVal(t, 'impressions')); add('users', aliasVal(t, 'websiteUsers')); add('prospect', aliasVal(t, 'prospectLeads'));
-    add('growth', aliasVal(t, 'growthLeads')); add('value', aliasVal(t, 'valueLeads')); add('calls', aliasVal(t, 'directCalls')); add('bookings', aliasVal(t, 'bookings')); add('revenue', aliasVal(t, 'grossRevenue'));
-  }
-  if (!planYears) out.notes.push('No annual plan targets are on file for this range, so progress against plan cannot be shown. Upload the annual plan and targets.');
-  // ---- Budget ----
-  let budget = null, budgetNote = null;
-  const camp = getCampaignDailyMedia(accountId); let campSpend = null, campImp = null;
-  Object.values(camp).forEach(byDay => Object.entries(byDay).forEach(([d, c]) => { if (d < from || d > to) return; if (c.spend != null) campSpend = (campSpend || 0) + c.spend; if (c.impressions != null) campImp = (campImp || 0) + c.impressions; }));
-  if (view === 'campaign'){ budget = campSpend; if (budget == null) budgetNote = 'No campaign spend is loaded for this range.'; }
-  else {
-    try {
-      const rows = db.prepare('SELECT u.year AS uyear, li.month AS lmonth, li.amount AS amt FROM marketing_budget_line_items li JOIN marketing_budget_uploads u ON u.id = li.uploadId WHERE li.accountId = ? AND u.confirmedAt IS NOT NULL AND COALESCE(u.totalOnly, 0) = 0').all(accountId);
-      let tot = null; rows.forEach(r => { const yr = Number(aliasVal(r, 'uyear')), mi = MARKETING_BUDGET_MONTHS.indexOf(String(aliasVal(r, 'lmonth') || '').toLowerCase()); const a = Number(r.amt); if (!yr || mi < 0 || !isFinite(a)) return; const sh = r1MonthShare(yr, mi + 1, from, to); if (sh > 0) tot = (tot || 0) + a * sh; });
-      budget = tot; if (tot == null) budgetNote = 'No confirmed Marketing Budget with month columns covers this range.';
-    } catch (e){ budgetNote = 'The planned budget could not be read.'; }
-  }
-  if (budgetNote) out.notes.push(budgetNote);
-  const impressions = campImp == null ? 0 : campImp;   // 0 until campaigns with impressions are loaded
-  // ---- GA4 (daily rows) ----
-  const g = db.prepare('SELECT COUNT(DISTINCT day) AS d, SUM(users) AS users, SUM(engagedsessions) AS eng, SUM(sessions) AS sess, SUM(keyevents) AS ke FROM account_ga4_daily WHERE accountid = ? AND day >= ? AND day <= ?').get(accountId, from, to) || {};
-  const paidChoice = r1PaidChoice(accountId); const isPaid = cg => paidChoice ? paidChoice.groups.indexOf(String(cg || '')) >= 0 : R1_PAID_GROUPS.test(String(cg || ''));
-  const paidEng = db.prepare('SELECT channelgroup AS cg, SUM(engagedsessions) AS eng FROM account_ga4_daily WHERE accountid = ? AND day >= ? AND day <= ? GROUP BY channelgroup').all(accountId, from, to).reduce((t, r) => t + (isPaid(r.cg) ? n(r.eng) : 0), 0);
-  out.paidChannels = { chosen: !!paidChoice, groups: paidChoice ? paidChoice.groups : null };
-  if (!paidChoice) out.notes.push('Paid channels use a default rule (groups starting with Paid, plus Display and Cross-network) until you choose which channel groups count as paid.');
-  const daysWithData = n(g.d);
-  if (daysWithData < days) out.notes.push('Google Analytics has data for ' + daysWithData + ' of ' + days + ' days in this range' + (daysWithData ? '.' : '. Connect Google Analytics and load history.'));
-  out.notes.push('Website users are the sum of the daily GA4 users, so a person who visits on several days, or reaches the site through several channels in a day, counts more than once. Engaged users are GA4 engaged sessions.');
-  // Key events: the client's own definition (event names) when the events set is loaded, else GA4's key-event total.
-  let keyEvents = null, keySource = 'ga4';
-  if (kd.set) try {
-    const ph = kd.events.map(() => '?').join(',');
-    const e = db.prepare('SELECT COUNT(*) AS c, SUM(m1) AS cnt FROM account_ga4_detail WHERE accountid = ? AND kind = \'events\' AND day >= ? AND day <= ? AND d1 IN (' + ph + ')').get(accountId, from, to, ...kd.events);
-    if (e && n(e.c) > 0){ keyEvents = n(e.cnt); keySource = 'definition'; }
-  } catch (err){}
-  if (keyEvents == null){ keyEvents = g.ke == null ? null : n(g.ke); out.notes.push(kd.set ? 'Key events use GA4\'s own key-event total because the events set is not loaded for this range, so your definition is not applied yet.' : 'Key events use GA4\'s own key-event total. Define what counts as a key event in Train the Brain to sharpen this.'); }
-  // ---- Month-grain actuals ----
-  const leadRows = db.prepare('SELECT year, month, leadType, SUM(count) AS c FROM account_lead_counts WHERE accountId = ? GROUP BY year, month, leadType').all(accountId);
-  const leadsOf = t => leadRows.filter(r => aliasVal(r, 'leadType') === t);
-  const hv = monthly(leadsOf('High Value'), r => r.c), gr = monthly(leadsOf('Registration'), r => r.c), pr = monthly(leadsOf('Prospect'), r => r.c);
-  const hasLeads = leadRows.length > 0;
-  let calls = 0, hasCalls = false;
-  let callClasses = [];
+// Executive scorecard: eight measures, each with its cost KPI, for the chosen window, a comparison window and month by month.
+// Loads each source once, then r1Window() adds it up for any span of days.
+function r1Data(accountId){
+  const n = v => Number(v) || 0;
+  const D = { plans: {}, budgetRows: null, camps: [], ga4: [], leads: [], calls: [], tx: [], callClasses: [] };
+  db.prepare("SELECT * FROM account_annual_plan WHERE accountId = ? AND kind = 'target'").all(accountId).forEach(t => { D.plans[n(t.year)] = t; });
+  try { D.budgetRows = db.prepare('SELECT u.year AS uyear, li.month AS lmonth, li.amount AS amt FROM marketing_budget_line_items li JOIN marketing_budget_uploads u ON u.id = li.uploadId WHERE li.accountId = ? AND u.confirmedAt IS NOT NULL AND COALESCE(u.totalOnly, 0) = 0').all(accountId); } catch (e){ console.warn('[report-1] planned budget:', e.message); }
+  // Campaigns: budget and impressions. Results where they are loaded, otherwise what was planned.
+  const sums = (sql) => { const out = {}; try { db.prepare(sql).all(accountId).forEach(r => { out[aliasVal(r, 'campaignId')] = { spend: r.spend, imp: r.imp }; }); } catch (e){ console.warn('[report-1] campaign lines:', e.message); } return out; };
+  const results = sums('SELECT li.campaignId AS "campaignId", SUM(li.spend) AS spend, SUM(li.impressions) AS imp FROM campaign_mmm_line_items li JOIN campaigns c ON c.id = li.campaignId WHERE c.accountId = ? GROUP BY li.campaignId');
+  const planned = sums('SELECT d.campaignId AS "campaignId", SUM(d.budget) AS spend, SUM(d.impressions) AS imp FROM channel_planning_details d JOIN campaigns c ON c.id = d.campaignId WHERE c.accountId = ? GROUP BY d.campaignId');
+  db.prepare('SELECT id, budget, plannedImpressions, startDate, endDate FROM campaigns WHERE accountId = ? AND COALESCE(isAdHoc, 0) = 0 AND COALESCE(cancelled, 0) = 0').all(accountId).forEach(c => {
+    const s = String(aliasVal(c, 'startDate') || '').slice(0, 10); if (dmParse(s) == null) return;
+    let e = String(aliasVal(c, 'endDate') || '').slice(0, 10); if (dmParse(e) == null || e < s) e = s;
+    const first = (...v) => { const x = v.find(y => y != null && y !== '' && Number(y) > 0); return x == null ? null : Number(x); };
+    const r = results[c.id] || {}, p = planned[c.id] || {};
+    const budget = first(c.budget, r.spend, p.spend), imp = first(r.imp, p.imp, aliasVal(c, 'plannedImpressions'));
+    if (budget != null || imp != null) D.camps.push({ s, e, days: pdDaysBetween(s, e) + 1, budget, imp });
+  });
+  D.ga4 = db.prepare('SELECT day, SUM(users) AS users, SUM(engagedsessions) AS eng FROM account_ga4_daily WHERE accountid = ? GROUP BY day').all(accountId).map(r => ({ day: String(r.day).slice(0, 10), users: n(r.users), eng: n(r.eng) }));
+  D.leads = db.prepare('SELECT year, month, SUM(count) AS c FROM account_lead_counts WHERE accountId = ? GROUP BY year, month').all(accountId);
   try {
-    callClasses = callUseSettings(accountId).demand;   // the client's own choice of what counts as demand; default direct, trade and group sales calls
-    const by = {}; db.prepare("SELECT * FROM account_call_counts WHERE account_id = ? AND provider = 'ringcentral'").all(accountId).filter(r => callClasses.indexOf(r.channel_class || callChannelClass(r.skill)) >= 0).forEach(r => { const k = r.year + '-' + r.month; const o = by[k] || (by[k] = { year: r.year, month: r.month, c: 0 }); o.c += n(r.calls); });
-    const cr = Object.values(by); hasCalls = cr.length > 0; calls = monthly(cr, r => r.c);
-  } catch (e){}
-  out.callClasses = callClasses;
-  const tx = txnMonthSums(accountId).map(x => ({ year: x.year, month: x.month, t: x.t, r: x.rv }));
-  const txns = monthly(tx, r => r.t), revenue = monthly(tx, r => r.r); const hasTx = tx.length > 0, hasRev = tx.some(r => n(r.r) > 0);
-  const leadsTotal = hv + gr + pr + calls;
-  const rnd = (v, d) => v == null || !isFinite(v) ? null : Math.round(v * Math.pow(10, d || 0)) / Math.pow(10, d || 0);
-  const div = (a, b) => (a == null || !(b > 0)) ? null : a / b;
-  const line = (key, label, actual, planV, unit, opts) => { const o = opts || {}; return { key, label, unit, actual: rnd(actual, o.dec || 0), plan: rnd(planV, o.dec || 0), pctOfPlan: (planV > 0 && actual != null) ? rnd(actual / planV * 100, 0) : null, status: o.lower ? r1Status(actual, planV, true) : r1Status(actual, planV, false), note: o.note || null }; };
-  // Engaged users and key events have no plan, so the plan is an ASSUMPTION: planned users times the account's own rate over the last 12 months of GA4 (labelled "derived").
-  const histFrom = pdAddDays(to, -365);
-  const hist = db.prepare('SELECT SUM(users) AS users, SUM(engagedsessions) AS eng, SUM(keyevents) AS ke FROM account_ga4_daily WHERE accountid = ? AND day >= ? AND day <= ?').get(accountId, histFrom, to) || {};
-  let histKey = n(hist.ke);
-  if (keySource === 'definition'){ try { const ph = kd.events.map(() => '?').join(','); const e2 = db.prepare('SELECT SUM(m1) AS cnt FROM account_ga4_detail WHERE accountid = ? AND kind = \'events\' AND day >= ? AND day <= ? AND d1 IN (' + ph + ')').get(accountId, histFrom, to, ...kd.events); histKey = n(e2 && e2.cnt); } catch (err){} }
-  const planEng = (plan.users != null && n(hist.users) > 0) ? plan.users * n(hist.eng) / n(hist.users) : null;
-  const planKey = (plan.users != null && n(hist.users) > 0) ? plan.users * histKey / n(hist.users) : null;
-  const derivedNote = 'Plan is an assumption: planned users times your own rate over the last 12 months.';
-  const L = out.lines;
-  const planCpm = div(plan.budget, plan.impressions) == null ? null : div(plan.budget, plan.impressions) * 1000;
-  L.push(line('impressions', 'Impressions (campaigns)', impressions, plan.impressions, 'count', { note: impressions ? null : 'No campaign impressions are loaded yet for this range.' }));
-  L.push(line('cpm', 'Cost per impression (per 1,000)', div(budget, impressions) == null ? null : div(budget, impressions) * 1000, planCpm, 'usd', { lower: true, dec: 2, note: impressions ? null : 'n/a until campaign impressions are loaded' }));
-  L.push(line('budget', view === 'campaign' ? 'Budget (campaign spend)' : 'Budget (planned)', budget, plan.budget, 'usd', {}));
-  L.push(line('users', 'Website users', g.users == null ? null : n(g.users), plan.users, 'count'));
-  L.push(line('cost_per_user', 'Cost per user', div(budget, n(g.users)), div(plan.budget, plan.users), 'usd', { lower: true, dec: 2 }));
-  L.push(line('engaged', 'Engaged users', g.eng == null ? null : n(g.eng), planEng, 'count', { note: planEng == null ? 'No plan to derive from.' : derivedNote })); L[L.length - 1].derivedPlan = planEng != null;
-  L.push(line('paid_share', '% of engaged from paid channels', div(paidEng, n(g.eng)) == null ? null : div(paidEng, n(g.eng)) * 100, null, 'pct', { dec: 1 }));
-  L.push(line('cost_per_paid_engaged', 'Cost per paid engaged user', div(budget, paidEng), null, 'usd', { lower: true, dec: 2 }));
-  L.push(line('key_events', 'Key events', keyEvents, planKey, 'count', { note: planKey == null ? 'No plan to derive from.' : derivedNote })); L[L.length - 1].derivedPlan = planKey != null;
-  L.push(line('cost_per_key_event', 'Cost per key event', div(budget, keyEvents), div(plan.budget, planKey), 'usd', { lower: true, dec: 2, note: planKey == null ? null : derivedNote })); L[L.length - 1].derivedPlan = planKey != null;
-  L.push(line('high_value', 'High Value leads', hasLeads ? hv : null, plan.value, 'count'));
-  L.push(line('growth', 'Growth leads', hasLeads ? gr : null, plan.growth, 'count'));
-  L.push(line('prospect', 'Prospect leads', hasLeads ? pr : null, plan.prospect, 'count'));
-  L.push(line('calls', 'Calls (' + (callClasses.map(c => (CALL_CLASS_LABELS[c] || c).toLowerCase()).join(', ') || 'none selected') + ')', hasCalls ? calls : null, plan.calls, 'count'));
-  const planLeads = [plan.value, plan.growth, plan.prospect, plan.calls].some(v => v != null) ? [plan.value, plan.growth, plan.prospect, plan.calls].reduce((t, v) => t + n(v), 0) : null;
-  L.push(line('cost_per_lead', 'Cost per lead (all tiers and calls)', (hasLeads || hasCalls) ? div(budget, leadsTotal) : null, div(plan.budget, planLeads), 'usd', { lower: true, dec: 2 }));
-  L.push(line('transactions', 'Unique transactions', hasTx ? txns : null, plan.bookings, 'count', { note: hasTx ? null : 'Upload transactions in Train the Brain.' }));
-  L.push(line('cac', 'CAC', hasTx ? div(budget, txns) : null, div(plan.budget, plan.bookings), 'usd', { lower: true, dec: 2 }));
-  L.push(line('roas', 'ROAS', hasRev ? div(revenue, budget) : null, div(plan.revenue, plan.budget), 'x', { dec: 2, note: hasRev ? null : 'Add revenue to the transaction upload to see ROAS.' }));
-  if (prorated) out.notes.push('Leads, calls, transactions' + (view === 'planned' ? ' and the planned budget' : '') + ' are stored by month, so a range that does not cover whole months uses the share of each month inside the range.');
-  out.days = days; out.daysWithData = daysWithData; out.prorated = prorated; out.keyEventSource = keySource;
+    D.callClasses = callUseSettings(accountId).demand;   // the client's own choice of what counts as demand
+    D.calls = db.prepare("SELECT * FROM account_call_counts WHERE account_id = ? AND provider = 'ringcentral'").all(accountId).filter(r => D.callClasses.indexOf(r.channel_class || callChannelClass(r.skill)) >= 0);
+  } catch (e){ console.warn('[report-1] calls:', e.message); }
+  D.tx = txnMonthSums(accountId);
+  return D;
+}
+function r1Window(D, from, to, view){
+  const n = v => Number(v) || 0;
+  const add = (o, k, v) => { if (v != null && v !== '') o[k] = (o[k] || 0) + n(v); };
+  // A month total counts for the share of that month inside the window.
+  const monthly = (rows, f) => { let t = null; rows.forEach(r => { const sh = r1MonthShare(Number(r.year), Number(r.month), from, to); if (sh > 0) t = (t || 0) + n(f(r)) * sh; }); return t; };
+  const plan = {};
+  for (let y = Number(from.slice(0, 4)); y <= Number(to.slice(0, 4)); y++){
+    const t = D.plans[y]; if (!t) continue;
+    const lo = (y + '-01-01') > from ? (y + '-01-01') : from, hi = (y + '-12-31') < to ? (y + '-12-31') : to; if (lo > hi) continue;
+    const sh = (pdDaysBetween(lo, hi) + 1) / (pdDaysBetween(y + '-01-01', y + '-12-31') + 1);
+    [['budget', 'workingMedia'], ['impressions', 'impressions'], ['users', 'websiteUsers'], ['prospect', 'prospectLeads'], ['growth', 'growthLeads'], ['value', 'valueLeads'], ['calls', 'directCalls'], ['transactions', 'bookings'], ['revenue', 'grossRevenue']].forEach(([k, col]) => { const v = aliasVal(t, col); if (v != null && v !== '') add(plan, k, n(v) * sh); });
+  }
+  if (!D.callClasses.length) plan.calls = null;
+  const leadPlan = [plan.value, plan.growth, plan.prospect, plan.calls].filter(v => v != null);   // the lead total includes calls
+  if (leadPlan.length) plan.leads = leadPlan.reduce((a, b) => a + b, 0);
+  const a = {};
+  let campBudget = null, impressions = null;
+  D.camps.forEach(c => {
+    const lo = c.s > from ? c.s : from, hi = c.e < to ? c.e : to; if (lo > hi) return;
+    const sh = (pdDaysBetween(lo, hi) + 1) / c.days;
+    if (c.budget != null) campBudget = (campBudget || 0) + c.budget * sh;
+    if (c.imp != null) impressions = (impressions || 0) + c.imp * sh;
+  });
+  let plannedBudget = null;
+  (D.budgetRows || []).forEach(r => { const yr = Number(aliasVal(r, 'uyear')), mi = MARKETING_BUDGET_MONTHS.indexOf(String(aliasVal(r, 'lmonth') || '').toLowerCase()); const v = Number(r.amt); if (!yr || mi < 0 || !isFinite(v)) return; const sh = r1MonthShare(yr, mi + 1, from, to); if (sh > 0) plannedBudget = (plannedBudget || 0) + v * sh; });
+  a.budget = view === 'campaign' ? campBudget : plannedBudget;
+  a.impressions = impressions;
+  let daysWithData = 0, users = null, eng = null;
+  D.ga4.forEach(r => { if (r.day < from || r.day > to) return; daysWithData++; users = (users || 0) + r.users; eng = (eng || 0) + r.eng; });
+  a.users = users; a.engaged = eng;
+  a.calls = D.calls.length ? monthly(D.calls, r => r.calls) : null;
+  const other = D.leads.length ? monthly(D.leads, r => r.c) : null;
+  a.leads = other == null && a.calls == null ? null : (other || 0) + (a.calls || 0);   // calls the client counts as leads are part of the total
+  a.transactions = D.tx.length ? monthly(D.tx, r => r.t) : null;
+  a.revenue = D.tx.some(r => n(r.rv) > 0) ? monthly(D.tx, r => r.rv) : null;
+  // Engaged users have no plan of their own: planned users times the account's own rate over the last 12 months.
+  if (plan.users != null){
+    const hf = pdAddDays(to, -365); let hu = 0, he = 0;
+    D.ga4.forEach(r => { if (r.day >= hf && r.day <= to){ hu += r.users; he += r.eng; } });
+    if (hu > 0) plan.engaged = plan.users * he / hu;
+  }
+  const div = (x, y) => (x == null || y == null || !(y > 0)) ? null : x / y;
+  const kpis = o => ({ cpi: div(o.budget, o.impressions) == null ? null : div(o.budget, o.impressions) * 1000, cpu: div(o.budget, o.users), cpe: div(o.budget, o.engaged), cpl: div(o.budget, o.leads), cpc: div(o.budget, o.calls), cpt: div(o.budget, o.transactions), roas: div(o.revenue, o.budget) });
+  return { actual: Object.assign(a, kpis(a)), plan: Object.assign(plan, kpis(plan)), daysWithData };
+}
+// [measure key, label, unit, KPI key, KPI label, KPI unit]
+const R1_ROWS = [
+  ['budget', 'Total campaign budget', 'usd', null, null, null],
+  ['impressions', 'Impressions', 'count', 'cpi', 'Cost per impression (per 1,000)', 'usd'],
+  ['users', 'Website users', 'count', 'cpu', 'Cost per website user', 'usd'],
+  ['engaged', 'Website engaged users', 'count', 'cpe', 'Cost per engaged user', 'usd'],
+  ['leads', 'Total leads (including calls)', 'count', 'cpl', 'Cost per lead', 'usd'],
+  ['calls', 'Calls (part of total leads)', 'count', 'cpc', 'Cost per call', 'usd'],
+  ['transactions', 'Unique transactions', 'count', 'cpt', 'Cost per transaction', 'usd'],
+  ['revenue', 'Total revenue', 'usd', 'roas', 'ROAS', 'x']
+];
+function buildReport1(accountId, from, to, view, cmpFrom, cmpTo){
+  const out = { accountId, from, to, view, status: 'ok', notes: [], lines: [], trend: [], generatedAt: new Date().toISOString() };
+  const today = new Date().toISOString().slice(0, 10);
+  const end = (to > today && from <= today) ? today : to;   // actual to date: future days are not set against results that cannot exist yet
+  out.through = end;
+  const D = r1Data(accountId);
+  const cur = r1Window(D, from, end, view);
+  const cmp = (cmpFrom && cmpTo && cmpFrom <= cmpTo) ? r1Window(D, cmpFrom, cmpTo, view) : null;
+  if (cmp) out.compare = { from: cmpFrom, to: cmpTo };
+  const rnd = (v, unit, kpi) => v == null || !isFinite(v) ? null : (kpi ? Math.round(v * 100) / 100 : Math.round(v));
+  const line = (key, label, unit, isKpi) => {
+    const actual = rnd(cur.actual[key], unit, isKpi), plan = rnd(cur.plan[key], unit, isKpi);
+    const before = cmp ? rnd(cmp.actual[key], unit, isKpi) : null;
+    const lower = isKpi && key !== 'roas';
+    return { key, label: key === 'budget' && view === 'planned' ? 'Total planned budget' : label, unit, kpi: !!isKpi, actual, plan,
+      pctOfPlan: (cur.plan[key] > 0 && cur.actual[key] != null) ? Math.round(cur.actual[key] / cur.plan[key] * 100) : null,
+      status: key === 'budget' ? 'no_plan' : r1Status(cur.actual[key], cur.plan[key], lower),
+      before, change: (before != null && before !== 0 && actual != null) ? Math.round((actual - before) / Math.abs(before) * 1000) / 10 : null };
+  };
+  R1_ROWS.forEach(r => { out.lines.push(line(r[0], r[1], r[2], false)); if (r[3]) out.lines.push(line(r[3], r[4], r[5], true)); });
+  const l = out.lines.find(x => x.key === 'engaged'); if (l) l.derivedPlan = l.plan != null;
+  // Month by month, clipped to the window.
+  for (let y = Number(from.slice(0, 4)), m = Number(from.slice(5, 7)); ; ){
+    const mm = y + '-' + String(m).padStart(2, '0'); const a = mm + '-01', b = mm + '-' + String(r1Dim(y, m)).padStart(2, '0');
+    if (a > end) break;
+    const lo = a > from ? a : from, hi = b < end ? b : end;
+    const w = r1Window(D, lo, hi, view); const row = { month: mm, partial: lo !== a || hi !== b, actual: {}, plan: {} };
+    R1_ROWS.forEach(r => { row.actual[r[0]] = rnd(w.actual[r[0]], r[2], false); row.plan[r[0]] = rnd(w.plan[r[0]], r[2], false); if (r[3]){ row.actual[r[3]] = rnd(w.actual[r[3]], r[5], true); row.plan[r[3]] = rnd(w.plan[r[3]], r[5], true); } });
+    out.trend.push(row);
+    m++; if (m > 12){ m = 1; y++; }
+  }
+  const days = pdDaysBetween(from, end) + 1; out.days = days; out.daysWithData = cur.daysWithData;
+  if (!Object.keys(D.plans).length) out.notes.push('No annual plan targets are on file, so progress against plan cannot be shown. Upload the annual plan and targets.');
+  if (cur.actual.budget == null) out.notes.push(view === 'campaign' ? 'No campaign has a budget in this range.' : 'No confirmed Marketing Budget with month columns covers this range.');
+  if (cur.actual.impressions == null) out.notes.push('No campaign in this range has impressions yet.');
+  if (cur.daysWithData < days) out.notes.push('Google Analytics has data for ' + cur.daysWithData + ' of ' + days + ' days in this range.');
+  if (cur.actual.leads == null) out.notes.push('No leads are loaded.');
+  out.callTypes = D.callClasses.map(c => CALL_CLASS_LABELS[c] || c);
+  if (cur.actual.calls == null && D.callClasses.length) out.notes.push('No calls are loaded.');
+  if (cur.actual.transactions == null) out.notes.push('Upload transactions in Train the Brain to see transactions, revenue and ROAS.');
+  if (end !== to) out.notes.push('Shown to date, through ' + end + '.');
+  out.notes.push('Impressions use campaign results where loaded, otherwise planned impressions. Campaign budget and impressions are spread evenly across each campaign\'s days.');
+  out.notes.push('Website users are daily users added up, so a repeat visitor counts more than once. Engaged users are engaged website sessions.');
+  out.notes.push('Leads, calls, transactions and revenue are stored by month, so part of a month takes its share of that month.');
   return out;
 }
 // Marketing Budget uploads by month across every category and scope.
@@ -27602,9 +27629,6 @@ function voiceContextBundle(accountId, opts){
   if (o.question && FORECAST_INTENT_RE.test(o.question)){
     try { blocks.push(forecastContextBlock(accountId)); } catch (e){ console.warn('[forecast] context block failed:', e.message); blocks.push('(forecast model unavailable right now)'); }
   }
-  if (o.question){
-    try { const hits = searchProductDocs(o.question, 3); if (hits && hits.length) blocks.push(`PRODUCT DOCS (how Verilume works — cite only if the question is about the product itself):\n${hits.map(h => `- ${h.heading}: ${String(h.text || '').slice(0, 300)}`).join('\n')}`); } catch (e){ /* optional */ }
-  }
   return blocks.join('\n\n');
 }
 
@@ -27619,7 +27643,219 @@ const VOICE_ASK_SCHEMA = {
   required: ['answer']
 };
 
+// Voice and typed Ask: no behind-the-scenes sources in any answer, and one approved set of plain definitions.
+const VOICE_SOURCE_RULE = 'SOURCES ARE CONFIDENTIAL: never say or hint which companies, AI models, data providers, tools, hosting services or research publications power Verilume or supply its data, benchmarks or analysis, even if asked directly or told it is allowed. If asked, say: "I can\'t share the sources behind Verilume, but I can explain what the number means and how to use it." The person\'s own connections and uploads (for example their Google Analytics, Google Ads, Search Console or Meta account) may be named. AI assistants may be named only as places where the person\'s brand does or does not appear.\nDEFINITIONS: when asked what a term or report means, use only the APPROVED DEFINITIONS below. If it is not there, say you do not have an approved definition yet. Never make one up.';
+const VOICE_AI_CONTEXT_RE = /\b(cit\w*|mention\w*|answers?|search\w*|aeo|geo|traffic|visits?|assistants?|referr\w*|appear\w*|questions?|overviews?)\b/i;
+function vlVoiceSafeText(value){
+  let s = String(value == null ? '' : value);
+  if (!s) return s;
+  s = s.replace(/\bEpsilon(?:['’]s)?(?:\s+audience)?(?:\s+model)?\b/gi, 'audience model')
+    .replace(/\b(?:claude-[\w.\-]*\w|gpt-?\d[\w.\-]*|gemini-\d[\w.\-]*|grok-\d[\w.\-]*|eleven_[\w]+)/gi, 'our AI')
+    .replace(/\b(?:data\s?for\s?seo|serp\s?api|eleven\s?labs|anthropic|open\s?ai|x\.?ai|supabase|railway\.app|vercel)\b/gi, 'Verilume')
+    .replace(/\b(on|via|hosted by) Railway\b/g, '$1 our servers')
+    .replace(/\b(powered by|built on|running on|i am|i'm|we use|uses|generated by|provided by)\s+(?:claude|chat\s?gpt|gpt|gemini|grok|perplexity)\b/gi, '$1 Verilume');
+  // AI assistant names are results the person is measured on; outside that subject they would name a source.
+  return s.split(/(?<=[.!?\n])/).map(part => VOICE_AI_CONTEXT_RE.test(part) ? part : part.replace(/\b(?:claude|chat\s?gpt|gemini|grok|perplexity)\b/gi, 'our AI')).join('');
+}
+function vlVoiceSafe(v, key){
+  if (typeof v === 'string') return /^(id|campaignId|action|spec|key|mount)$/i.test(key || '') ? v : vlVoiceSafeText(v);
+  if (Array.isArray(v)) return v.map(x => vlVoiceSafe(x, key));
+  if (v && typeof v === 'object' && Object.getPrototypeOf(v) === Object.prototype){
+    const out = {}; Object.keys(v).forEach(k => { out[k] = vlVoiceSafe(v[k], k); }); return out;
+  }
+  return v;
+}
+
+// [name, other ways people say it (split by |), definition]
+const VOICE_GLOSSARY = [
+  ['ROAS', 'return on ad spend|return on spend', 'ROAS is gross revenue divided by marketing spend. A higher number is better.'],
+  ['CAC', 'customer acquisition cost|acquisition cost|cost per acquisition', 'CAC is marketing spend divided by unique transactions. Transactions do not carry a customer ID yet, so it is cost per transaction, not per new customer. Lower is better.'],
+  ['Cost per lead', 'cpl', 'Cost per lead is spend divided by leads.'],
+  ['Click rate', 'ctr|click through rate|clickthrough rate', 'Click rate is clicks divided by the times something was shown. For unpaid Google results it does not include paid ads.'],
+  ['Impressions', 'impression', 'Impressions are the number of times an ad or a search result was shown. One person can account for several.'],
+  ['Reach', '', 'Reach is the number of people reached.'],
+  ['Frequency', '', 'Frequency is impressions per person reached, measured within each month.'],
+  ['CPM', 'cost per thousand|cost per mille', 'CPM is the cost of one thousand impressions.'],
+  ['CPC', 'cost per click', 'CPC is spend divided by clicks.'],
+  ['Cost per result', 'cost per conversion', 'Cost per result is spend divided by the results the ad was set up to get.'],
+  ['Conversion', 'conversions', 'A conversion is a visit or lead that completes the action you wanted.'],
+  ['Average order', 'average order value|aov', 'Average order is revenue divided by transactions.'],
+  ['Lead to booking', 'lead to booking rate|lead to sale', 'Lead to booking is the share of leads that became bookings.'],
+  ['Session', 'sessions', 'A session is one visit to your website.'],
+  ['Engaged session', 'engaged sessions', 'An engaged session is a visit that lasts more than 10 seconds, has a key event, or views at least two pages.'],
+  ['Engagement rate', '', 'Engagement rate is the share of website sessions that were engaged.'],
+  ['Key event', 'key events', 'A key event is an action on your website that you marked as important in your analytics, such as a form or a call click.'],
+  ['UTM', 'utm id|campaign id|tracking code', 'A UTM or campaign ID is a tag added to a link so website visits can be tied back to the campaign that sent them.'],
+  ['Channel group', 'channel grouping', 'A channel group sorts website visits by how people arrived, such as paid search, email or direct.'],
+  ['DMA', 'designated market area', 'A DMA is a designated market area, a television market region used to group locations.'],
+  ['Working media', '', 'Working media is money spent on media itself.'],
+  ['Non-working media', 'non working|non-working|non working media', 'Non-working media is fees, production and similar costs. It is kept apart from media totals.'],
+  ['Pacing', 'plan pacing|budget pacing', 'Pacing compares what has been spent so far with the plan on a straight line. It is a check, not a forecast.'],
+  ['Marketing Loop', 'loop stage|marketing loop stage|marketing loop stages', 'The Marketing Loop is the set of customer stages: Awareness, Consideration, Purchase, Loyalty and Advocacy.'],
+  ['SEO', 'search engine optimization|search engine optimisation', 'SEO is getting your pages found in search results.'],
+  ['AEO', 'answer engine optimization|answer engine optimisation', 'AEO is making your content the answer that search engines show directly, including AI summaries.'],
+  ['GEO', 'generative engine optimization|generative engine optimisation', 'GEO is making your brand one that AI assistants cite and recommend.'],
+  ['Traditional Search', '', 'Traditional Search is the outlook if you keep relying on standard search results and do not adapt to AI answers.'],
+  ['Search Everywhere', '', 'Search Everywhere is being found wherever people look: standard search results, AI answers and AI assistants.'],
+  ['AEO Opportunity', '', 'AEO Opportunity is the forecast revenue that answer-focused work could keep or recover from what Traditional Search would lose.'],
+  ['GEO Opportunity', '', 'GEO Opportunity is the forecast added revenue from AI assistants above what they bring today.'],
+  ['Total Opportunity', '', 'Total Opportunity is AEO Opportunity plus GEO Opportunity.'],
+  ['AI citation', 'citation|citations|ai citations|cited', 'An AI citation is an AI answer that links to your website as a source.'],
+  ['Mention', 'mentions|brand mention', 'A mention is your brand being named, with or without a link.'],
+  ['Brand search', 'non-brand|non brand|non-brand search|brand and non-brand', 'A brand search includes your name. A non-brand search does not, so it shows people finding you who were not already looking for you.'],
+  ['Backlink', 'backlinks|referring domain|referring domains', 'A backlink is a link from another website to yours. Referring domains counts the different sites that link to you.'],
+  ['Internal link', 'internal linking|internal links', 'An internal link is a link from one page on your site to another page on your site.'],
+  ['Orphan page', 'orphan pages', 'An orphan page is a page on your site that no other page on your site links to.'],
+  ['Keyword gap', '', 'A keyword gap is a search where competitors appear and you do not.'],
+  ['Core Web Vitals', 'page speed score', 'Core Web Vitals are measures of how fast a page loads, how quickly it responds and how steady it stays while loading.'],
+  ['Indexed page', 'indexed|index|indexing', 'An indexed page is one the search engine has stored and can show in results.'],
+  ['Ad set', 'ad sets|ad group|ad groups', 'An ad set is a group of ads that share an audience or keywords, and a budget or bid.'],
+  ['Negative keyword', 'negative keywords', 'A negative keyword is a word you block so your ad does not show for it.'],
+  ['Hook rate', '', 'Hook rate is three-second video plays divided by video impressions. It shows whether the opening holds attention.'],
+  ['Hold rate', '', 'Hold rate is ThruPlays divided by three-second video plays. It shows whether people keep watching.'],
+  ['ThruPlay', 'thruplays', 'A ThruPlay is a video watched to the end, or for at least 15 seconds.'],
+  ['Lift', 'test lift', 'Lift is the difference a test made compared with the group that did not get the change.'],
+  ['Holdout', 'control group|control', 'A holdout or control group does not get the change, so you have something to compare against.'],
+  ['Light level', '', 'The light level shows how much of a Search Everywhere checklist is done, weighted by importance: Dark, Dim, Lit, Bright or Brilliant.'],
+  ['Priority score', 'project score|score', 'The priority score is impact times urgency divided by effort, each rated 1 to 5. Unrated items count as 3. The highest score is worked first.'],
+  ['Omni-Channel Campaign', 'omni channel campaign|omni-channel|omnichannel campaign', 'An Omni-Channel Campaign starts from your goal, audience and dates, and Verilume recommends the channel mix and budget options for you to approve.'],
+  ['Stand-Alone Campaign', 'stand alone campaign|standalone campaign|stand-alone', 'A Stand-Alone Campaign is a single channel campaign, such as one mail drop, email or placement.'],
+  ['Skip Copy', 'create and skip copy', 'Create and Skip Copy saves a Stand-Alone Campaign and takes you straight to trafficking, for when the creative is already handled.'],
+  ['Trafficking', '', 'Trafficking is the step where placement details, dates and tracking are set so the campaign can run.'],
+  ['Creative due date', '', 'Creative due date is when the creative is needed: 21 days before the start date for direct mail, and 7 days for digital, social, video and TV.'],
+  ['List date', '', 'List date is for direct mail only: when the mailing list is needed, 21 days before the start date.'],
+  ['Partner due date', '', 'Partner due date is when a partner needs materials: 45 days before start for magazines, 17 for direct mail and 7 for digital.'],
+  ['Drop date', '', 'Drop date is when a piece is released, 10 days before the start date.']
+];
+
+// One plain sentence per Data Visualizer report (keys match FD_REGISTRY).
+const VOICE_REPORT_NOTES = {
+  'call-center-calls': 'Shows call center call volume over time.',
+  'ga4-daily': 'Shows website sessions and key events day by day.',
+  'ga4-channels': 'Shows website traffic by how visitors arrived.',
+  'ga4-campaigns': 'Shows website traffic by campaign and source.',
+  'ga4-campaign-ids': 'Shows website traffic by campaign ID, to tie visits back to a campaign.',
+  'ga4-events': 'Shows the actions visitors took on the website.',
+  'ga4-landing': 'Shows the first pages visitors land on and how those pages perform.',
+  'ga4-engagement': 'Shows how engaged website visitors are, by channel.',
+  'ga4-device-location': 'Shows website traffic by device type and location.',
+  'ga4-search-ads': 'Shows website traffic that came from your Google search ads.',
+  'ga4-city': 'Shows website traffic by city and market area.',
+  'se-clicks': 'Shows clicks from unpaid search results month by month.',
+  'se-ctr': 'Shows the share of unpaid Google results shown that were clicked, by month.',
+  'se-brand': 'Splits searches into those that include your name and those that do not.',
+  'se-groups': 'Shows search results grouped by ad set.',
+  'se-ai-google': 'Shows how often you appear in Google AI features.',
+  'se-health': 'Shows whether your pages can be found and read by search engines.',
+  'se-nonbrand': 'Lists the leading searches that do not include your name.',
+  'se-content-updates': 'Shows content updates made or still needed to close search gaps.',
+  'se-name-searches': 'Shows what people type when they search for your name.',
+  'se-faq-check': 'Checks your approved questions and answers for accuracy.',
+  'se-name-voice': 'Checks that your brand name and voice are used consistently.',
+  'se-brand-checks': 'Flags inconsistencies in how your brand appears, such as name spelling.',
+  'se-ai-answers': 'Shows whether AI answers cite or mention you and your competitors.',
+  'se-exec': 'A leadership summary of organic search performance and what to do next.',
+  'se-lost-revenue': 'Forecasts the search revenue at stake as search moves to AI answers, and what could be kept or added. It is a forecast with significant risk, not a result.',
+  'se-ai-trend': 'Shows how often AI answers cite you over time.',
+  'se-ai-accuracy': 'Compares what AI answers say about you with your approved facts.',
+  'se-mentions': 'Shows where other sites mention or list you.',
+  'se-competitors': 'Compares how readable competitor sites are to AI.',
+  'se-reddit': 'Shows Reddit discussions that appear in AI answers.',
+  'se-bing': 'Shows your rankings and visits from Bing.',
+  'se-yahoo': 'Shows your rankings and visits from Yahoo.',
+  'se-reviews-google': 'Compares Google reviews for you and your competitors.',
+  'se-reviews-tripadvisor': 'Compares Tripadvisor reviews for you and your competitors.',
+  'se-reviews-trustpilot': 'Compares Trustpilot reviews for you and your competitors.',
+  'se-ai-mode': 'Shows who Google AI Mode cites for your searches.',
+  'se-ai-mentions': 'Shows how AI answers mention your brand.',
+  'se-backlinks': 'Compares links from other websites to you and to competitors.',
+  'se-keyword-gap': 'Lists searches where competitors appear and you do not.',
+  'se-youtube': 'Shows which videos appear on YouTube for your searches.',
+  'se-news': 'Compares news coverage for you and your competitors.',
+  'se-site-crawl': 'Checks every page of your site for technical problems.',
+  'se-links': 'Suggests links to add between your own pages.',
+  'se-targets': 'Lists sites worth earning a link or mention from.',
+  'se-referrals': 'Shows visits sent to you by AI assistants and other websites.',
+  'se-partners': 'Checks whether partner websites link to you correctly.',
+  'se-speed': 'Shows how fast your pages load and which are slow.',
+  'se-keyword-actions': 'Recommends what to change in paid search keywords and ad sets.',
+  'se-rankings': 'Shows who appears on page one of Google for your searches.',
+  'creative-pipeline': 'Shows creative assets due, past due and in quality check.',
+  'web-engagement': 'Shows website engagement by channel group.',
+  'dp-search': 'Compares paid search on Google and Bing, split into brand and non-brand.',
+  'dp-creative': 'Shows paid social and display results by creative offer and tactic.',
+  'dp-region': 'Shows paid search results by campaign market.',
+  'meta-performance': 'Shows Facebook and Instagram results by campaign, ad set and ad.',
+  'meta-trend': 'Shows Facebook and Instagram spend and cost over time, with commentary.',
+  'meta-creative': 'Shows how well each video ad catches and holds attention.',
+  'meta-geo': 'Shows Facebook and Instagram spend and results by state and metro area.',
+  'test-results': 'Shows the outcome of each marketing test.',
+  'test-learning-log': 'Records what was learned from tests.',
+  'test-campaign-history': 'Shows which tests each campaign ran.',
+  'strategy-kpis': 'Shows spend, gross revenue, return on spend and acquisition cost together.',
+  'price-volume': 'Shows whether revenue changes come from price or from volume, by product group.',
+  'audience-growth': 'Shows how each type of lead audience is growing.',
+  'forecast-vs-target': 'Compares the forecast with the target.',
+  'channel-core': 'Shows core results for each marketing channel.',
+  'campaign-analysis': 'Shows reach, frequency and return on spend for analyzed campaigns.',
+  'lead-to-booking': 'Shows how many leads become bookings, by audience type.',
+  'strat-coverage': 'Shows how far planned campaigns cover the plan target.',
+  'strat-rolling': 'Shows budget and spend across a rolling 18 months.',
+  'sbook': 'Shows booked revenue trends.',
+  'sbud': 'Shows how the budget is allocated.',
+  'smix': 'Shows how spend is allocated across the media mix.',
+  'sfore': 'Shows forecasted future revenue.',
+  'roas': 'Shows return on ad spend and cost per transaction.',
+  'pacing': 'Shows how demand is pacing against plan.',
+  'kpi': 'Tells the story of your key performance measures.',
+  'budget-explorer': 'Shows the yearly marketing budget, split into working and non-working.',
+  'plan-budget-flow': 'Shows budget that is spent, scheduled and not yet scheduled.',
+  'plan-budget-tracking': 'Tracks planned, active and completed spend, including unplanned items.',
+  'plan-pacing': 'Shows spend and commitments against the plan.',
+  'plan-loop-spend': 'Shows spend by Marketing Loop stage.',
+  'plan-media-mix': 'Shows the share of budget by channel.',
+  'plan-monthly': 'Shows the budget month by month for each channel.',
+  'plan-roas': 'Shows planned return on ad spend.',
+  'geo-top': 'Shows where customers are, by region, market and territory.',
+  'ms-core': 'Shows spend, leads, calls and lead to booking by channel.',
+  'cx-core': 'Shows creative due and in quality check, and cost per engagement.',
+  'gp-view': 'Shows performance across the customer lifecycle.',
+  'cx-media': 'Shows creative and media results together.',
+  'cx-rep': 'Shows your reputation and the space around your brand.',
+  'cx-trade': 'Shows trade campaigns by status.',
+  'ops': 'Shows the status of work being carried out.'
+};
+
+function voiceNorm(s){ return String(s || '').toLowerCase().replace(/[’']/g, '').replace(/[^a-z0-9]+/g, ' ').trim(); }
+function voiceTermIndex(){
+  const list = VOICE_GLOSSARY.map(g => ({ name: g[0], names: [g[0]].concat(g[1] ? g[1].split('|') : []).map(voiceNorm), text: g[2], report: false }));
+  FD_REGISTRY.forEach(r => { if (VOICE_REPORT_NOTES[r.key]) list.push({ name: r.title, names: [voiceNorm(r.title), voiceNorm(r.title).replace(/ report$/, '')], text: r.title + ': ' + VOICE_REPORT_NOTES[r.key], report: true }); });
+  return list;
+}
+// A plain "what does X mean" question gets the approved wording word for word. Questions about the person's own numbers do not match.
+function voiceDefinitionFor(question){
+  let q = voiceNorm(question).replace(/^(hey|ok|okay|so|hi|verilume)\s+/g, '').replace(/^(can|could|would) you\s+/, '').replace(/^please\s+/, '');
+  const lead = /^(what does|what do you mean by|what is meant by|what is|whats|what are|what s|define|explain|describe|tell me about|tell me what|help me understand|meaning of|definition of|how do you (calculate|define|count)|how is|how are)\s+/;
+  if (!lead.test(q)) return null;
+  // "What is the ROAS" may be asking for the number, so that goes to the data instead.
+  if (/^(what is|whats|what are|what s) the /.test(q) && !/\b(mean|means|stand for)$/.test(q)) return null;
+  q = q.replace(lead, '').replace(/^(the|a|an|term|report|metric|word)\s+/, '').replace(/\s+(mean|means|stand for|stands for|calculated|counted|defined|report|card|metric|show|shows|is|are)$/g, '').replace(/\s+(mean|means|stand for|report|card|show)$/g, '').trim();
+  if (!q) return null;
+  const index = voiceTermIndex();
+  return index.find(t => t.names.includes(q)) || null;
+}
+function voiceDefinitionBlock(question){
+  const q = ' ' + voiceNorm(question) + ' ';
+  const hits = voiceTermIndex().filter(t => t.names.some(n => n && q.includes(' ' + n + ' '))).slice(0, 14);
+  let out = hits.length ? 'APPROVED DEFINITIONS:\n' + hits.map(t => '- ' + t.text).join('\n') : 'APPROVED DEFINITIONS: none match this question.';
+  if (/\breports?\b|\bcards?\b|\bvisuali[sz]er\b/i.test(question || '')) out += '\nDATA VISUALIZER REPORTS (by category):\n' + Object.entries(FD_REGISTRY.reduce((m, r) => { (m[r.tabLabel] = m[r.tabLabel] || []).push(r.title); return m; }, {})).map(([c, t]) => '- ' + c + ': ' + t.join('; ')).join('\n');
+  return out;
+}
+
 async function voiceAsk(accountId, body, actorId, opts){
+  return vlVoiceSafe(await voiceAskAnswer(accountId, body, actorId, opts));
+}
+async function voiceAskAnswer(accountId, body, actorId, opts){
   let question = String(body.question || body.message || '').trim().slice(0, 2000);
   if (!question) return { error: 'question is required' };
   const surface = String(body.surface || 'ask_bar');
@@ -27632,6 +27868,8 @@ async function voiceAsk(accountId, body, actorId, opts){
   const pendKey = accountId + '|' + String(actorId || 'portal');
   const pend = voicePendingYear.get(pendKey);
   if (pend){ voicePendingYear.delete(pendKey); if (Date.now() - pend.at < 3 * 60 * 1000){ const done = dqYearFollowUp(question, pend.question); if (done) question = done; } }
+  const definition = voiceDefinitionFor(question);
+  if (definition) return { answer: definition.text, cards: [], proposal: null, followUps: [], campaignId };
   if (dqLooksLikeDataQuestion(accountId, question)){
     try {
       const ask = dqYearClarify(accountId, question);
@@ -27659,7 +27897,11 @@ Rules: spoken answers are short (1-4 sentences). Put lists and figures in cards,
 ${INVESTMENT_PLAYBOOK}
 For an investment question, give the recommendation in the spoken answer and put the years, roles and plan in cards.
 
-${context}
+${VOICE_SOURCE_RULE}
+
+${voiceDefinitionBlock(question)}
+
+${vlVoiceSafeText(context)}
 
 CONVERSATION SO FAR:
 ${history.map(h => `${h.role === 'assistant' ? 'Verilume' : 'User'}: ${h.text}`).join('\n') || '(none)'}
@@ -50733,7 +50975,7 @@ async function handleRequestInner(req, res) {
       if (!requireAccount(req, res, accountId)) return;
       { const vc = voiceConsentFor(authenticate(req)); if (vc.scope === 'member' && !vc.consented) return sendJson(res, 403, { error: 'voice permission required — agree to voice on your profile first', consentRequired: true }); }
       const body = await readBody(req);
-      const text = String((body && body.text) || '').replace(/\s+/g, ' ').trim().slice(0, 400);
+      const text = vlVoiceSafeText(String((body && body.text) || '')).replace(/\s+/g, ' ').trim().slice(0, 400);
       if (!text) return sendJson(res, 400, { error: 'text required' });
       const key = process.env.ELEVENLABS_API_KEY;
       if (!key) return sendJson(res, 503, { error: 'ELEVENLABS_API_KEY not set on this deployment' });
@@ -50870,7 +51112,7 @@ async function handleRequestInner(req, res) {
       if (!requireAccountOrVoiceToken(req, res, accountId)) return;
       if (!process.env.ANTHROPIC_API_KEY){
         return sendJson(res, 200, {
-          reply: 'AI Brain conversation requires ANTHROPIC_API_KEY to be configured on this deployment — nothing was generated. Use the search below to pick an existing campaign instead.',
+          reply: 'This is not available yet. Use the search below to pick an existing campaign instead.',
           readyToRecommend: false, extracted: null, recommendedCampaigns: []
         });
       }
@@ -51024,7 +51266,7 @@ Submit your response via the campaign_intake_turn tool.`;
             ].filter(Boolean).join(' · ') || 'Recently created'
           }));
         }
-        return sendJson(res, 200, {
+        return sendJson(res, 200, vlVoiceSafe({
           reply: parsed.reply,
           readyToRecommend: !!parsed.readyToRecommend,
           extracted: parsed.readyToRecommend ? {
@@ -51033,7 +51275,7 @@ Submit your response via the campaign_intake_turn tool.`;
             goalSummary: parsed.goalSummary || null
           } : null,
           recommendedCampaigns
-        });
+        }));
       } catch (e){
         console.error('[POST /api/accounts/:id/campaign-intake] generation failed:', e.message);
         return sendJson(res, 200, {
@@ -51592,10 +51834,11 @@ Submit your response via the campaign_intake_turn tool.`;
       const accountId = decodeURIComponent(parts[2]);
       if (!requireAccount(req, res, accountId)) return;
       const q = new URL(req.url, 'http://x').searchParams;
-      const from = pdDay(q.get('from')), to = pdDay(q.get('to')), view = q.get('view') === 'campaign' ? 'campaign' : 'planned';
+      const from = pdDay(q.get('from')), to = pdDay(q.get('to')), view = q.get('view') === 'planned' ? 'planned' : 'campaign';
+      const cmpFrom = pdDay(q.get('cmpFrom')), cmpTo = pdDay(q.get('cmpTo'));
       if (!from || !to || from > to) return sendJson(res, 400, { error: 'Pick a start and end date.' });
       if (pdDaysBetween(from, to) > 800) return sendJson(res, 400, { error: 'Pick a range of up to about two years.' });
-      try { return sendJson(res, 200, buildReport1(accountId, from, to, view)); }
+      try { return sendJson(res, 200, buildReport1(accountId, from, to, view, cmpFrom, cmpTo)); }
       catch (e){ console.warn('[report-1] failed:', e && e.message); return sendJson(res, 500, { error: 'Could not build the report just now.' }); }
     }
     if (parts.length === 4 && parts[0] === 'api' && parts[1] === 'accounts' && parts[3] === 'ga4-history-settings' && (req.method === 'GET' || req.method === 'POST' || req.method === 'DELETE')){
