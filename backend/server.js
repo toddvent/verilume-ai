@@ -1141,8 +1141,8 @@ const CHANNEL_PRODUCT_FAMILIES = [
       { key: 'mag_insert', label: 'Insert / bound-in card', resultType: 'Print' },
       { key: 'mag_digital', label: 'Digital edition / newsletter sponsor', resultType: 'Digital' }
     ] },
-  { key: 'directMail', label: 'Direct Mail', kind: 'media', splittable: true, channels: ['Direct Mail — Prospects', 'Direct Mail — Past Guests', 'Direct Mail — Inquiries'],
-    defaults: { 'Direct Mail — Prospects': 'dm_postcard', 'Direct Mail — Past Guests': 'dm_letter_pack', 'Direct Mail — Inquiries': 'dm_triggered' },
+  { key: 'directMail', label: 'Direct Mail', kind: 'media', splittable: true, channels: ['Direct Mail'],
+    defaults: { 'Direct Mail': 'dm_postcard' },
     note: 'Formats mailed to prospects, past guests and inquiries.',
     products: [
       { key: 'dm_postcard', label: 'Postcard', resultType: 'Print' },
@@ -1834,7 +1834,7 @@ const DRAFT_ROUTES = [
 // Drafts allowed: Spark = prorated trial share counted since activation; other levels = per calendar month. No tier or Beacon = unlimited.
 // 2026-10-17 — best-practice stage x channel weights (the same tables the portal's Media Plan uses; keep them in step). Used as the base
 // case for a campaign's stage mix whenever the account has no stage-level plan of its own. Rows are renormalized within each stage.
-const BEST_PRACTICE_STAGE_CHANNEL_WEIGHTS = {"generic":{"Awareness":{"Linear TV":0.18,"OTV":0.14,"CTV":0.1,"Paid Social":0.16,"Out-of-Home":0.08,"Radio":0.06,"Magazines":0.05,"PR":0.07,"Direct Mail — Prospects":0.16},"Consideration":{"Non-Brand Search":0.24,"Brand Search":0.14,"Paid Social":0.14,"CTV":0.07,"OTV":0.05,"Podcasts":0.05,"Programmatic Display":0.13,"Newspapers":0.06,"Direct Mail — Inquiries":0.07,"Direct Mail — Past Guests":0.03,"Email — Remarketing":0.05,"Retail Media":0.09,"Field / ABM":0.04},"Purchase":{"Non-Brand Search":0.28,"Brand Search":0.19,"Programmatic Display":0.14,"Paid Social":0.1,"CTV":0.06,"OTV":0.04,"Direct Mail — Inquiries":0.16,"Direct Mail — Past Guests":0.04,"Email — Remarketing":0.05,"Retail Media":0.14,"Field / ABM":0.05},"Loyalty":{"Internal Email":0.4,"Direct Mail — Past Guests":0.28,"Partner Media":0.14,"Paid Social":0.18},"Advocacy":{"PR":0.36,"Paid Social":0.24,"Internal Email":0.22,"Partner Media":0.18}},"Automotive Sales & Service":{"Awareness":{"Linear TV":0.35,"OTV":0.1406,"CTV":0.1004,"Paid Social":0.1635,"Radio":0.23,"Direct Mail — Prospects":0.0626},"Consideration":{"OTV":0.0502,"CTV":0.0703,"Paid Social":0.143,"Non-Brand Search":0.4456,"Brand Search":0.1406,"Podcasts":0.0502,"Programmatic Display":0.1306,"Newspapers":0.0974,"Direct Mail — Inquiries":0.0274,"Direct Mail — Past Guests":0.0117,"Email — Remarketing":0.0502,"Retail Media":0.0904,"Field / ABM":0.0402},"Purchase":{"OTV":0.0402,"CTV":0.0603,"Paid Social":0.1022,"Non-Brand Search":0.5198,"Brand Search":0.1908,"Programmatic Display":0.1406,"Direct Mail — Inquiries":0.0626,"Direct Mail — Past Guests":0.0156,"Email — Remarketing":0.0502,"Retail Media":0.1406,"Field / ABM":0.0502},"Loyalty":{"Paid Social":0.1839,"Direct Mail — Past Guests":0.1095,"Internal Email":0.4018},"Advocacy":{"Paid Social":0.2452,"Internal Email":0.221}},"Financial Services / Banking":{"Awareness":{"Linear TV":0.1965,"OTV":0.1331,"CTV":0.0951,"Paid Social":0.1522,"Out-of-Home":0.0873,"Radio":0.0655,"Magazines":0.0546,"PR":0.0764,"Direct Mail — Prospects":0.1747},"Consideration":{"OTV":0.0476,"CTV":0.0666,"Paid Social":0.1331,"Non-Brand Search":0.2282,"Brand Search":0.1331,"Podcasts":0.0476,"Programmatic Display":0.1236,"Newspapers":0.0655,"Direct Mail — Inquiries":0.0764,"Direct Mail — Past Guests":0.0328,"Email — Remarketing":0.0476,"Retail Media":0.0856,"Field / ABM":0.038},"Purchase":{"OTV":0.038,"CTV":0.0571,"Paid Social":0.0951,"Non-Brand Search":0.2663,"Brand Search":0.1807,"Programmatic Display":0.1331,"Direct Mail — Inquiries":0.1747,"Direct Mail — Past Guests":0.0437,"Email — Remarketing":0.0476,"Retail Media":0.1331,"Field / ABM":0.0476},"Loyalty":{"Paid Social":0.1712,"Direct Mail — Past Guests":0.3057,"Internal Email":0.3804,"Partner Media":0.1528},"Advocacy":{"Paid Social":0.2282,"PR":0.393,"Internal Email":0.2092,"Partner Media":0.1965}},"Cruise Lines — Luxury":{"Awareness":{"Direct Mail — Prospects":0.22,"Magazines":0.16,"Linear TV":0.14,"PR":0.12,"OTV":0.08,"CTV":0.08,"Paid Social":0.08,"Newspapers":0.06,"Out-of-Home":0.03,"Radio":0.03},"Consideration":{"Direct Mail — Prospects":0.16,"Direct Mail — Inquiries":0.16,"Magazines":0.1,"Brand Search":0.1,"Non-Brand Search":0.1,"Programmatic Display":0.08,"Partner Media":0.08,"Paid Social":0.07,"Newspapers":0.05,"OTV":0.05,"CTV":0.05},"Purchase":{"Direct Mail — Inquiries":0.24,"Direct Mail — Past Guests":0.14,"Brand Search":0.14,"Field / ABM":0.12,"Internal Email":0.1,"Non-Brand Search":0.08,"Programmatic Display":0.06,"Email — Remarketing":0.05,"Paid Social":0.04,"Partner Media":0.03},"Loyalty":{"Direct Mail — Past Guests":0.4,"Internal Email":0.3,"Partner Media":0.1,"Magazines":0.08,"Paid Social":0.06,"PR":0.06},"Advocacy":{"PR":0.34,"Internal Email":0.2,"Direct Mail — Past Guests":0.16,"Partner Media":0.16,"Paid Social":0.14}}};
+const BEST_PRACTICE_STAGE_CHANNEL_WEIGHTS = {"generic":{"Awareness":{"Linear TV":0.18,"OTV":0.14,"CTV":0.1,"Paid Social":0.16,"Out-of-Home":0.08,"Radio":0.06,"Magazines":0.05,"PR":0.07,"Direct Mail":0.16},"Consideration":{"Non-Brand Search":0.24,"Brand Search":0.14,"Paid Social":0.14,"CTV":0.07,"OTV":0.05,"Podcasts":0.05,"Programmatic Display":0.13,"Newspapers":0.06,"Email — Remarketing":0.05,"Retail Media":0.09,"Field / ABM":0.04,"Direct Mail":0.1},"Purchase":{"Non-Brand Search":0.28,"Brand Search":0.19,"Programmatic Display":0.14,"Paid Social":0.1,"CTV":0.06,"OTV":0.04,"Email — Remarketing":0.05,"Retail Media":0.14,"Field / ABM":0.05,"Direct Mail":0.2},"Loyalty":{"Internal Email":0.4,"Partner Media":0.14,"Paid Social":0.18,"Direct Mail":0.28},"Advocacy":{"PR":0.36,"Paid Social":0.24,"Internal Email":0.22,"Partner Media":0.18}},"Automotive Sales & Service":{"Awareness":{"Linear TV":0.35,"OTV":0.1406,"CTV":0.1004,"Paid Social":0.1635,"Radio":0.23,"Direct Mail":0.0626},"Consideration":{"OTV":0.0502,"CTV":0.0703,"Paid Social":0.143,"Non-Brand Search":0.4456,"Brand Search":0.1406,"Podcasts":0.0502,"Programmatic Display":0.1306,"Newspapers":0.0974,"Email — Remarketing":0.0502,"Retail Media":0.0904,"Field / ABM":0.0402,"Direct Mail":0.0391},"Purchase":{"OTV":0.0402,"CTV":0.0603,"Paid Social":0.1022,"Non-Brand Search":0.5198,"Brand Search":0.1908,"Programmatic Display":0.1406,"Email — Remarketing":0.0502,"Retail Media":0.1406,"Field / ABM":0.0502,"Direct Mail":0.0782},"Loyalty":{"Paid Social":0.1839,"Internal Email":0.4018,"Direct Mail":0.1095},"Advocacy":{"Paid Social":0.2452,"Internal Email":0.221}},"Financial Services / Banking":{"Awareness":{"Linear TV":0.1965,"OTV":0.1331,"CTV":0.0951,"Paid Social":0.1522,"Out-of-Home":0.0873,"Radio":0.0655,"Magazines":0.0546,"PR":0.0764,"Direct Mail":0.1747},"Consideration":{"OTV":0.0476,"CTV":0.0666,"Paid Social":0.1331,"Non-Brand Search":0.2282,"Brand Search":0.1331,"Podcasts":0.0476,"Programmatic Display":0.1236,"Newspapers":0.0655,"Email — Remarketing":0.0476,"Retail Media":0.0856,"Field / ABM":0.038,"Direct Mail":0.1092},"Purchase":{"OTV":0.038,"CTV":0.0571,"Paid Social":0.0951,"Non-Brand Search":0.2663,"Brand Search":0.1807,"Programmatic Display":0.1331,"Email — Remarketing":0.0476,"Retail Media":0.1331,"Field / ABM":0.0476,"Direct Mail":0.2184},"Loyalty":{"Paid Social":0.1712,"Internal Email":0.3804,"Partner Media":0.1528,"Direct Mail":0.3057},"Advocacy":{"Paid Social":0.2282,"PR":0.393,"Internal Email":0.2092,"Partner Media":0.1965}},"Cruise Lines — Luxury":{"Awareness":{"Magazines":0.16,"Linear TV":0.14,"PR":0.12,"OTV":0.08,"CTV":0.08,"Paid Social":0.08,"Newspapers":0.06,"Out-of-Home":0.03,"Radio":0.03,"Direct Mail":0.22},"Consideration":{"Magazines":0.1,"Brand Search":0.1,"Non-Brand Search":0.1,"Programmatic Display":0.08,"Partner Media":0.08,"Paid Social":0.07,"Newspapers":0.05,"OTV":0.05,"CTV":0.05,"Direct Mail":0.32},"Purchase":{"Brand Search":0.14,"Field / ABM":0.12,"Internal Email":0.1,"Non-Brand Search":0.08,"Programmatic Display":0.06,"Email — Remarketing":0.05,"Paid Social":0.04,"Partner Media":0.03,"Direct Mail":0.38},"Loyalty":{"Internal Email":0.3,"Partner Media":0.1,"Magazines":0.08,"Paid Social":0.06,"PR":0.06,"Direct Mail":0.4},"Advocacy":{"PR":0.34,"Internal Email":0.2,"Partner Media":0.16,"Paid Social":0.14,"Direct Mail":0.16}}};
 const BEST_PRACTICE_STAGE_BUDGET_WEIGHTS = { Awareness: 0.30, Consideration: 0.25, Purchase: 0.25, Loyalty: 0.12, Advocacy: 0.08 };
 function bestPracticeStageMixLines(industry, allowedChannels){
   const table = BEST_PRACTICE_STAGE_CHANNEL_WEIGHTS[industry] || BEST_PRACTICE_STAGE_CHANNEL_WEIGHTS.generic;
@@ -2320,7 +2320,10 @@ createTableIfNeeded(`
     FOREIGN KEY (accountId) REFERENCES accounts(accountId)
   );
 `);
-const ACCOUNT_DM_CHANNELS = ['Direct Mail — Past Guests', 'Direct Mail — Prospects', 'Direct Mail — Inquiries'];
+const ACCOUNT_DM_CHANNELS = ['Direct Mail'];
+// 2026-12-28 — Direct Mail is one channel. Who it mails comes from the campaign's audience selection.
+const DM_OLD_CHANNEL = /^\s*Direct Mail\s*[\u2014\u2013-]\s*(Prospects?|Past Guests?|Inquiries|Inquiry)\s*$/i;
+function vlDm(x){ return DM_OLD_CHANNEL.test(String(x || '')) ? 'Direct Mail' : x; }
 // 2026-12-20 — one Direct Mail cost form for every audience: a data licence cost per
 // prospect name, one blended cost per piece, and one cost per size. POST fans the values out
 // into the two tables the budget calculations already read, so nothing downstream changes.
@@ -5641,7 +5644,7 @@ async function withSingleRetryOnTimeout(attemptFn, retryFn){
 // ===== 2026-10-11 — Excluded audiences (per campaign) =====
 // A campaign can name audiences it must NOT reach (campaigns.excludeSegments, comma-separated; empty = none). Every helper
 // below reads ONLY the campaign object it is handed, so the rule applies to that campaign id and nothing else.
-const EXCLUDED_AUDIENCE_CHANNELS = { 'Past Customers': ['Direct Mail \u2014 Past Guests'], 'Prospects': ['Direct Mail \u2014 Prospects'], 'Hand-Raisers': ['Direct Mail \u2014 Inquiries'] };
+const EXCLUDED_AUDIENCE_CHANNELS = {};
 function campaignExcludedAudiences(c){ return String((c && c.excludeSegments) || '').split(',').map(x => x.trim()).filter(Boolean); }
 function audienceIsExcluded(c, label){
   const t = String(label || '').toLowerCase().trim(); if (!t) return false;
@@ -8174,9 +8177,7 @@ ensureColumn('mmm_inputs', 'impressions', 'REAL');
 // Brand vs. Non-Brand Search, Linear TV vs. OTV vs. CTV) that the rest of
 // the app's channel taxonomy was never meant to carry.
 const MMM_CATEGORIES = [
-  'Direct Mail — Prospects',
-  'Direct Mail — Past Guests',
-  'Direct Mail — Inquiries',
+  'Direct Mail',
   'Linear TV',
   'OTV',
   'CTV',
@@ -8832,6 +8833,14 @@ const CHANNEL_BEST_PRACTICES = {
     vsIllustrativeCpm: { inApp: 10, note: 'Reasonably in range of the directional $5 display-adjacent figure.' }
   }
 };
+// One Direct Mail entry: the rates for each kind of list sit side by side.
+(function(){
+  const B = CHANNEL_BEST_PRACTICES, parts = [['Direct Mail — Prospects', 'prospect list'], ['Direct Mail — Past Guests', 'past customer list'], ['Direct Mail — Inquiries', 'inquiry list']];
+  const first = B['Direct Mail — Prospects']; if (!first) return;
+  B['Direct Mail'] = Object.assign({}, first, { benchmarks: [].concat(...parts.map(([k, l]) => B[k].benchmarks.map(x => Object.assign({}, x, { metric: x.metric + ' [' + l + ']' })))),
+    testingNote: 'Response-code or unique-URL/QR tracking is the only honest way to measure. Track engagement (scan, call, claim) and transaction (verified sale) as two separate rates, by audience.', vsIllustrativeCpm: { inApp: 710, note: 'Cost is real, not benchmark-derived. Prospect lists add the data licence cost.' } });
+  parts.forEach(([k]) => delete B[k]);
+})();
 
 // SERVER_CHANNEL_CPM / SERVER_NON_IMPRESSION_CHANNELS — 2026-09-22, per
 // Todd's direct report on CMP-mubtrp8y-872-1: "We estimated almost 37
@@ -8853,7 +8862,7 @@ const CHANNEL_BEST_PRACTICES = {
 // discipline as every other frontend/backend-mirrored constant in this
 // codebase (see schema-identifiers.json's own standing rule).
 const SERVER_CHANNEL_CPM = {
-  'Direct Mail — Prospects': 800, 'Direct Mail — Past Guests': 710, 'Direct Mail — Inquiries': 710,
+  'Direct Mail': 710,
   'Linear TV': 22, 'OTV': 26, 'CTV': 28,
   'Paid Social': 9, 'Brand Search': 4, 'Non-Brand Search': 6,
   'Internal Email': 1, 'Email — Remarketing': 200, 'PR': 15, 'Programmatic Display': 7, 'Partner Media': 12,
@@ -8862,7 +8871,7 @@ const SERVER_CHANNEL_CPM = {
   'Remarketing': 10
 };
 const SERVER_DEFAULT_BLENDED_CPM = 18;
-const SERVER_NON_IMPRESSION_CHANNELS = new Set(['Direct Mail — Prospects', 'Direct Mail — Past Guests', 'Direct Mail — Inquiries', 'Field / ABM']);
+const SERVER_NON_IMPRESSION_CHANNELS = new Set(['Direct Mail', 'Field / ABM']);
 // Real per-line CPM to estimate impressions from budget dollars, when the
 // model didn't already give a real inferred number: this channel's own
 // illustrative default, unless it's priced per-piece/per-contact rather
@@ -9176,11 +9185,11 @@ function logRecoGeneration(campaign, o){
 // Inputs: marketing loop stage, audiences selected, primary KPI, budget and dates, and the account's AVAILABLE DATABASE COUNTS
 // (Train the Brain marketable sizes). Nothing a human selected or saved before the review is used. Direct mail is a physical
 // list: it can only run to the audiences selected, and only up to list size x drops x cost per piece.
-const RECO_DM_AUDIENCE_KEYS = {
-  'Direct Mail — Prospects': { label: 'Prospects', keys: ['prospects'], segs: ['Prospects'] },
-  'Direct Mail — Inquiries': { label: 'Hand-Raisers / inquiries', keys: ['handRaisers'], segs: ['Hand-Raisers'] },
-  'Direct Mail — Past Guests': { label: 'Past and Future Customers', keys: ['pastCustomers', 'futureCustomers'], segs: ['Past Customers', 'Future Customers'] }
-};
+const RECO_DM_AUDIENCES = [
+  { label: 'Prospects', keys: ['prospects'], segs: ['Prospects'], prospect: true },
+  { label: 'Hand-Raisers / inquiries', keys: ['handRaisers'], segs: ['Hand-Raisers'] },
+  { label: 'Past and Future Customers', keys: ['pastCustomers', 'futureCustomers'], segs: ['Past Customers', 'Future Customers'] }
+];
 function recoSelectedSegments(campaign){
   return String(campaign.segment || '').split(',').map(x => x.trim()).filter(Boolean);
 }
@@ -9195,17 +9204,20 @@ function recoDmCapacity(campaign){
   try { db.prepare('SELECT generationKey, dmMarketable FROM account_marketable_sizes WHERE accountId = ?').all(campaign.accountId).forEach(r => { const k = aliasVal(r, 'generationKey'); const v = Number(aliasVal(r, 'dmMarketable')); if (k && isFinite(v) && v > 0){ sizes[k] = v; anySize = true; } }); } catch (e){}
   let cpp = {};
   try { db.prepare('SELECT channel, costPerPiece FROM account_dm_cost_per_piece WHERE accountId = ?').all(campaign.accountId).forEach(r => { const v = Number(aliasVal(r, 'costPerPiece')); if (v > 0) cpp[r.channel] = v; }); } catch (e){}
-  Object.keys(RECO_DM_AUDIENCE_KEYS).forEach(ch => {
-    const m = RECO_DM_AUDIENCE_KEYS[ch];
-    const selected = !segs.length || m.segs.some(sg => segs.includes(sg));
-    const list = m.keys.reduce((t, k) => t + (sizes[k] || 0), 0);
-    const cost = cpp[ch] || (resolveChannelCpm(campaign.accountId, ch).cpm / 1000);
-    const known = anySize; // when no list counts exist at all, quantity cannot be checked (flagged, not blocked)
-    const eligible = selected && (!known || list > 0);
-    out[ch] = { channel: ch, audience: m.label, selected, list, known, drops, costPerPiece: cost, costSource: cpp[ch] ? 'account cost per piece' : 'platform default cost per piece',
-      maxSpend: (known && list > 0) ? Math.round(list * drops * cost) : null, eligible,
-      reason: !selected ? 'the ' + m.label + ' audience is not selected for this campaign' : (known && list <= 0 ? 'no marketable ' + m.label + ' direct mail count is on file in Train the Brain' : '') };
-  });
+  const ch = 'Direct Mail';
+  const picked = RECO_DM_AUDIENCES.filter(m => (!segs.length || m.segs.some(sg => segs.includes(sg))) && !m.segs.every(sg => audienceIsExcluded(campaign, sg)));
+  const listOf = m => m.keys.reduce((t, k) => t + (sizes[k] || 0), 0);
+  const list = picked.reduce((t, m) => t + listOf(m), 0), prospects = picked.filter(m => m.prospect).reduce((t, m) => t + listOf(m), 0);
+  // the data licence is paid on prospect names only
+  let licence = 0; try { licence = Number(aliasVal(db.prepare('SELECT dataLicenseCostPerName FROM account_dm_settings WHERE accountId = ?').get(campaign.accountId) || {}, 'dataLicenseCostPerName')) || 0; } catch (e){}
+  const share = list > 0 ? prospects / list : (picked.length === 1 && picked[0].prospect ? 1 : 0);
+  const cost = (cpp[ch] || (resolveChannelCpm(campaign.accountId, ch).cpm / 1000)) + licence * share;
+  const known = anySize; // when no list counts exist at all, quantity cannot be checked (flagged, not blocked)
+  const eligible = picked.length > 0 && (!known || list > 0);
+  const label = picked.map(m => m.label).join(' and ') || 'mailable';
+  out[ch] = { channel: ch, audience: label, selected: picked.length > 0, list, known, drops, costPerPiece: cost, costSource: cpp[ch] ? 'account cost per piece' : 'platform default cost per piece',
+    maxSpend: (known && list > 0) ? Math.round(list * drops * cost) : null, eligible,
+    reason: !picked.length ? 'no audience that can be mailed is selected for this campaign' : (known && list <= 0 ? 'no marketable ' + label + ' direct mail count is on file in Train the Brain' : '') };
   return out;
 }
 function recoCapacityPromptBlock(campaign){
@@ -9270,10 +9282,10 @@ function deterministicRecoChannels(campaign, allowed){
   const w = {}; const names = new Set([...Object.keys(hist), ...Object.keys(bp)]);
   names.forEach(ch => { w[ch] = (hTotal ? 0.6 * ((hist[ch] || 0) / hTotal) : 0) + (bTotal ? (hTotal ? 0.4 : 1) * ((bp[ch] || 0) / bTotal) : 0); });
   // KPI fit: a digital KPI (website visits, clicks) is bought mainly by measurable digital channels, so offline and mail lines carry half weight unless the account's own history says otherwise.
-  if (/visit|click|traffic/i.test(String(campaign.primaryKpi || ''))){ const OFFLINE = new Set(['Linear TV', 'Magazines', 'Newspapers', 'Radio', 'Out-of-Home', 'Direct Mail \u2014 Prospects', 'Direct Mail \u2014 Inquiries', 'Direct Mail \u2014 Past Guests']); names.forEach(ch => { if (OFFLINE.has(ch) && !(hist[ch] > 0)) w[ch] *= 0.5; }); }
+  if (/visit|click|traffic/i.test(String(campaign.primaryKpi || ''))){ const OFFLINE = new Set(['Linear TV', 'Magazines', 'Newspapers', 'Radio', 'Out-of-Home', 'Direct Mail']); names.forEach(ch => { if (OFFLINE.has(ch) && !(hist[ch] > 0)) w[ch] *= 0.5; }); }
   let list = Object.keys(w).sort((a, b) => w[b] - w[a]).slice(0, 5);
   // smallest line each channel can sensibly run at (same spirit as the rate-card minimums); the weakest line is dropped until all fit
-  const MIN_LINE = { 'Linear TV': 25000, 'OTV': 10000, 'CTV': 10000, 'Magazines': 5000, 'Newspapers': 5000, 'Radio': 5000, 'Out-of-Home': 5000, 'Direct Mail — Prospects': 5000, 'Direct Mail — Past Guests': 3000, 'Direct Mail — Inquiries': 3000, 'Field / ABM': 5000 };
+  const MIN_LINE = { 'Linear TV': 25000, 'OTV': 10000, 'CTV': 10000, 'Magazines': 5000, 'Newspapers': 5000, 'Radio': 5000, 'Out-of-Home': 5000, 'Direct Mail': 3000, 'Field / ABM': 5000 };
   let kept = list.slice();
   if (budget > 0){
     for (let guard = 0; guard < 10 && kept.length > 1; guard++){
@@ -9741,9 +9753,7 @@ const CHANNEL_TIMING_REFERENCE = {
   'Radio':                  { lagWeeks: 2, carryoverHalfLifeWeeks: 2, monthsToFullEffect: 3, cadence: 'Weekly flights; 3–4 frequency', basis: 'Audio: short lag, short tail; strongest with an offer or call-to-action.' },
   'Podcasts':               { lagWeeks: 3, carryoverHalfLifeWeeks: 4, monthsToFullEffect: 6, cadence: 'Host-read, recurring across episodes', basis: 'Host-read audio builds slowly and carries longer than spot radio (on-demand listening).' },
   'Email — Remarketing':    { lagWeeks: 1, carryoverHalfLifeWeeks: 1, monthsToFullEffect: 2, cadence: 'Triggered; demand fulfillment — scales with the remarketing pool', basis: 'Retargets known visitors; near-immediate; pool size is the lever, not budget.' },
-  'Direct Mail — Prospects':  { lagWeeks: 5, carryoverHalfLifeWeeks: 4, monthsToFullEffect: 2, cadence: '4–6 drops/yr; timed 8–10 wks ahead of booking windows', basis: 'In-home + call/visit lag; prospect lists convert slower than house files.' },
-  'Direct Mail — Past Guests': { lagWeeks: 4, carryoverHalfLifeWeeks: 6, monthsToFullEffect: 3, cadence: 'Quarterly + rebooking-window drops; capacity-bound by the house file', basis: 'Pairs with lifecycle email; past guests convert faster and the effect carries.' },
-  'Direct Mail — Inquiries':  { lagWeeks: 3, carryoverHalfLifeWeeks: 4, monthsToFullEffect: 2, cadence: 'Triggered off inquiry; 1–2 follow-ups within the decision window', basis: 'Warm inquirers respond faster than cold prospects; treat like a lead follow-up, not a prospecting drop.' }
+  'Direct Mail':              { lagWeeks: 5, carryoverHalfLifeWeeks: 4, monthsToFullEffect: 2, cadence: '4–6 drops/yr; timed 8–10 wks ahead of booking windows', basis: 'In-home + call/visit lag; prospect lists convert slower than house files.' },
 };
 // Mirror of portal.html's INDUSTRY_CYCLE_MULTIPLIER (hand-synced).
 const INDUSTRY_CYCLE_MULTIPLIER = {
@@ -10884,9 +10894,7 @@ function getEffectiveMmmTotals(accountId){
 // model; sufficiency thresholds are labeled as commonly-cited industry rules
 // of thumb, not something this build asserts as fact for every account.
 const TEST_DESIGNS_BY_CATEGORY = {
-  'Direct Mail — Prospects': ['Matched-list holdout — randomly withhold a matched sample of the prospect mail list from a wave and compare response/booking rate against the mailed group.'],
-  'Direct Mail — Past Guests': ['Matched-list holdout — randomly withhold a matched sample of the past-guest list from a wave and compare response/booking rate against the mailed group.'],
-  'Direct Mail — Inquiries': ['Matched-list holdout — randomly withhold a matched sample of the inquiry list from a wave and compare response/booking rate against the mailed group.'],
+  'Direct Mail': ['Matched-list holdout — randomly withhold a matched sample of the mail list from a wave and compare response/booking rate against the mailed group.'],
   'Linear TV': ['Geo holdout / blackout test — pause Linear TV in a set of comparable DMAs while holding spend in others, then compare outcome lift between the two groups.'],
   'OTV': ['Geo holdout test — withhold OTV delivery in selected geos/households vs. a matched control group and compare outcome lift.'],
   'CTV': ['Geo or platform-level holdout test — withhold CTV delivery in selected geos or via platform holdout groups (e.g. a publisher’s built-in incrementality tool) vs. a matched control.'],
@@ -15961,7 +15969,7 @@ const VERILUME_TO_MMM_CHANNEL_MAP = {
   'Email': ['Internal Email', 'Email — Remarketing'],
   'PR/Earned': ['PR'],
   'Linear TV': ['Linear TV'],
-  'Direct Mail': ['Direct Mail — Prospects', 'Direct Mail — Past Guests', 'Direct Mail — Inquiries'],
+  'Direct Mail': ['Direct Mail'],
   'Events': ['Field / ABM'],
   'Podcasts': ['Podcasts'],
   'Radio': ['Radio'],
@@ -15997,16 +16005,16 @@ const VERILUME_TO_MMM_CHANNEL_MAP = {
   'Digital — Total/Unspecified': ['Brand Search', 'Non-Brand Search', 'Paid Social', 'Programmatic Display'],
   'Digital — Addressable': ['Programmatic Display'],
   'Digital — Partnerships': ['Partner Media'],
-  'Direct Mail — Customers': ['Direct Mail — Past Guests'],
-  'Direct Mail — Customers Pending': ['Direct Mail — Past Guests'],
-  'Direct Mail — Inquiries': ['Direct Mail — Inquiries'],
-  'Direct Mail — Prospects': ['Direct Mail — Prospects'],
-  'Direct Mail — ID Resolution': ['Direct Mail — Prospects'],
+  'Direct Mail — Customers': ['Direct Mail'],
+  'Direct Mail — Customers Pending': ['Direct Mail'],
+  'Direct Mail — Inquiries': ['Direct Mail'],
+  'Direct Mail — Prospects': ['Direct Mail'],
+  'Direct Mail — ID Resolution': ['Direct Mail'],
   // Round 2026-09-07, per direct correction ("Direct Mail Inquiry or
   // Identity Resolution = Consideration"): moved off Prospects (Awareness)
   // onto Inquiries, its funnel-stage sibling — see the matching frontend
   // MBD_SEED_CROSSWALK comment.
-  'Direct Mail — Identity Resolution': ['Direct Mail — Inquiries'],
+  'Direct Mail — Identity Resolution': ['Direct Mail'],
   'TV — Total/Unspecified': ['Linear TV', 'OTV', 'CTV'],
   'TV — Addressable': ['CTV'],
   'Print Advertising — Newspapers': ['Newspapers'],
@@ -21568,7 +21576,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-sepack-114';
+const BUILD_STAMP = '2026-12-31-sepack-116';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -40759,7 +40767,7 @@ function parseJsonBlock(text){
 // This must be kept in sync with CMP_ASSET_TYPE_CHANNEL_MAP in portal.html
 // (duplicated, not shared, since the two run in different processes).
 const ASSET_TYPE_CHANNEL_MAP = {
-  'Direct Mail': ['Direct Mail — Prospects', 'Direct Mail — Past Guests', 'Direct Mail — Inquiries'],
+  'Direct Mail': ['Direct Mail'],
   'Email': ['Internal Email', 'Email — Remarketing'],
   'Print Magazines': ['Magazines', 'Newspapers'],
   'Video': ['Linear TV', 'OTV', 'CTV'],
@@ -43852,6 +43860,74 @@ function vlScrubResponse(res){
   ['write', 'end'].forEach(k => { const f = res[k]; if (typeof f === 'function') res[k] = function(c){ const a = Array.prototype.slice.call(arguments); a[0] = scrub(a[0]); return f.apply(this, a); }; });
 }
 // Internal labels are removed from company names for good, so no report, PDF, export or prompt can pick them up.
+// Converts saved records from the three audience channels to Direct Mail. Safe to run more than once.
+function vlDmMerge(v){
+  if (typeof v === 'string') return vlDm(v);
+  if (Array.isArray(v)){
+    const out = [], at = new Map();
+    v.map(vlDmMerge).forEach(x => {
+      if (typeof x === 'string'){ if (!out.includes(x)) out.push(x); return; }
+      const ch = x && typeof x === 'object' && !Array.isArray(x) ? x.channel : null;
+      if (ch !== 'Direct Mail'){ out.push(x); return; }
+      const key = String(x.stage || '') + '|' + String(x.audience || '');
+      if (!at.has(key)){ at.set(key, x); out.push(x); } else vlDmAdd(at.get(key), x);
+    });
+    return out;
+  }
+  if (v && typeof v === 'object'){
+    const out = {};
+    Object.keys(v).forEach(k => { const nk = vlDm(k), x = vlDmMerge(v[k]); if (out[nk] === undefined) out[nk] = x; else if (typeof x === 'number' && typeof out[nk] === 'number') out[nk] = Math.round((out[nk] + x) * 10000) / 10000; else if (Array.isArray(out[nk]) && Array.isArray(x)) out[nk] = vlDmMerge(out[nk].concat(x)); else if (out[nk] && typeof out[nk] === 'object' && x && typeof x === 'object') vlDmAdd(out[nk], x); });
+    return out;
+  }
+  return v;
+}
+function vlDmAdd(a, b){ Object.keys(b).forEach(k => { if (typeof a[k] === 'number' && typeof b[k] === 'number') a[k] = Math.round((a[k] + b[k]) * 10000) / 10000; else if (a[k] === undefined) a[k] = b[k]; else if (a[k] && typeof a[k] === 'object' && b[k] && typeof b[k] === 'object' && !Array.isArray(a[k])) vlDmAdd(a[k], b[k]); }); }
+function vlDmText(text){
+  const t = String(text || ''); if (!/Direct Mail\s*(\\u2014|[\u2014\u2013-])/i.test(t)) return t;
+  const head = t.trim()[0];
+  if (head === '{' || head === '['){ try { return JSON.stringify(vlDmMerge(JSON.parse(t))); } catch (e){ return t; } }
+  const sep = t.includes(';') ? ';' : ',';
+  return vlDmMerge(t.split(sep).map(x => x.trim()).filter(Boolean)).join(sep + ' ');
+}
+function vlOneDirectMail(){
+  const step = (name, fn) => { try { fn(); } catch (e){ console.warn('[direct-mail] ' + name + ':', e && e.message); } };
+  const like = 'Direct Mail %', isOld = x => DM_OLD_CHANNEL.test(String(x || ''));
+  // records that carry a list of channels
+  [['campaigns', 'id', ['channels', 'mediaMixJson', 'audienceMessagingChannelsJson']], ['accounts', 'accountId', ['activeChannels', 'activeChannelProducts', 'partnerChannelsJson']],
+    ['campaign_stage_mix', 'campaignId', ['mixJson']], ['account_plan_scenarios', 'id', ['mixJson']], ['cx_ideas', 'id', ['channels']]].forEach(([table, key, cols]) => cols.forEach(col => step(table + '.' + col, () => {
+    db.prepare('SELECT ' + key + ' AS k, ' + col + ' AS v FROM ' + table + ' WHERE ' + col + " LIKE '%Direct Mail%'").all().forEach(r => { const v = vlDmText(r.v); if (v !== r.v) db.prepare('UPDATE ' + table + ' SET ' + col + ' = ? WHERE ' + key + ' = ?').run(v, r.k); });
+  })));
+  // media plan lines: one Direct Mail line per stage, amounts added together
+  step('media plan lines', () => {
+    const rows = db.prepare('SELECT id, mediaPlanId, stage, channel, recommendedAmount, approvedAmount FROM media_plan_allocations WHERE channel = ? OR channel LIKE ?').all('Direct Mail', like)
+      .map(r => ({ id: r.id, plan: aliasVal(r, 'mediaPlanId'), stage: r.stage, channel: r.channel, rec: aliasVal(r, 'recommendedAmount'), app: aliasVal(r, 'approvedAmount') })).filter(r => r.channel === 'Direct Mail' || isOld(r.channel));
+    const groups = new Map(); rows.forEach(r => { const k = r.plan + '|' + r.stage; if (!groups.has(k)) groups.set(k, []); groups.get(k).push(r); });
+    groups.forEach(g => {
+      if (!g.some(r => isOld(r.channel))) return;
+      g.sort((a, b) => a.id < b.id ? -1 : 1); const keep = g[0];
+      const sum = f => g.every(r => r[f] == null) ? null : g.reduce((t, r) => t + (Number(r[f]) || 0), 0);
+      const stmts = [{ sql: 'UPDATE media_plan_allocations SET channel = ?, recommendedAmount = ?, approvedAmount = ? WHERE id = ?', params: ['Direct Mail', sum('rec'), sum('app'), keep.id] }];
+      g.slice(1).forEach(r => { stmts.push({ sql: 'UPDATE channel_planning_details SET allocationId = ? WHERE allocationId = ?', params: [keep.id, r.id] }); stmts.push({ sql: 'DELETE FROM media_plan_allocations WHERE id = ?', params: [r.id] }); });
+      db.batch(stmts, 60000);
+    });
+  });
+  // single-channel rows are renamed
+  ['channel_planning_details', 'creative_jobs', 'creative_requirements', 'mmm_inputs', 'scenario_plan_lines', 'campaign_channel_actuals', 'account_trade_holding', 'copy_library', 'partner_ad_units'].forEach(table => step(table, () => {
+    db.prepare('SELECT DISTINCT channel FROM ' + table + ' WHERE channel LIKE ?').all(like).filter(r => isOld(r.channel)).forEach(r => db.prepare('UPDATE ' + table + " SET channel = 'Direct Mail' WHERE channel = ?").run(r.channel));
+  }));
+  // saved costs and settings: copy to Direct Mail where it has none (past customer figures first: they carry no data licence)
+  [['account_dm_cost_per_piece', ['accountId']], ['account_dm_format_cost', ['accountId', 'formatName']], ['account_active_channels', ['accountId']], ['account_rate_card_minimums', ['accountId']], ['account_learned_cpm', ['accountId']]].forEach(([table, keys]) => step(table, () => {
+    const rows = db.prepare('SELECT * FROM ' + table + ' WHERE channel LIKE ?').all(like).filter(r => isOld(r.channel)).sort((a, b) => (/Past/.test(b.channel) ? 1 : 0) - (/Past/.test(a.channel) ? 1 : 0));
+    const done = new Set();
+    rows.forEach(r => {
+      const vals = keys.map(k => aliasVal(r, k)), id = vals.join('|'); if (done.has(id)) return; done.add(id);
+      const where = keys.map(k => (k === 'formatName' ? '"formatName"' : k) + ' = ?').join(' AND ');
+      if (db.prepare('SELECT 1 AS x FROM ' + table + ' WHERE ' + where + " AND channel = 'Direct Mail'").get(...vals)) return;
+      const cols = Object.keys(r);
+      db.prepare('INSERT INTO ' + table + ' (' + cols.map(c => '"' + c + '"').join(', ') + ') VALUES (' + cols.map(() => '?').join(',') + ')').run(...cols.map(c => c === 'channel' ? 'Direct Mail' : r[c]));
+    });
+  }));
+}
 function vlCleanCompanyNames(){
   const rows = db.prepare("SELECT accountId, company FROM accounts WHERE company LIKE '%(%'").all(); let n = 0;
   rows.forEach(r => { const was = String(r.company || ''), now = vlPublicName(was); if (now && now !== was){ db.prepare('UPDATE accounts SET company = ? WHERE accountId = ?').run(now, aliasVal(r, 'accountId')); n++; } });
@@ -54475,7 +54551,7 @@ Submit your response via the campaign_intake_turn tool.`;
     // a line for, not all three at once.
     function extractUserStatedChannelBudgets(intake){
       const CHANNEL_FAMILY_PATTERNS = [
-        { test: /direct\s*mail/i, channels: ['Direct Mail — Prospects', 'Direct Mail — Past Guests', 'Direct Mail — Inquiries'] },
+        { test: /direct\s*mail/i, channels: ['Direct Mail'] },
         { test: /paid\s*social/i, channels: ['Paid Social'] },
         { test: /non[- ]brand\s*search/i, channels: ['Non-Brand Search'] },
         { test: /brand\s*search/i, channels: ['Brand Search'] },
@@ -54622,7 +54698,7 @@ Submit your response via the campaign_intake_turn tool.`;
       // its own list here (not imported — this is the backend, portal.html
       // is the frontend) so it's obvious this must be kept in sync with
       // CHANNEL_MIX_GROUPS if that ever changes.
-      const RECO_GENERATION_CHANNELS = ['Linear TV', 'OTV', 'CTV', 'Newspapers', 'Magazines', 'Direct Mail — Prospects', 'Direct Mail — Past Guests', 'Direct Mail — Inquiries', 'Programmatic Display', 'Non-Brand Search', 'Paid Social', 'Partner Media', 'Podcasts', 'Retail Media', 'Radio', 'Out-of-Home', 'Field / ABM']; // 2026-12-09 — Internal Email is owned, $0 media and is not part of the paid mix. // 2026-10-18 — Brand Search and Remarketing are not budgeted; they live in the creative workflow
+      const RECO_GENERATION_CHANNELS = ['Linear TV', 'OTV', 'CTV', 'Newspapers', 'Magazines', 'Direct Mail', 'Programmatic Display', 'Non-Brand Search', 'Paid Social', 'Partner Media', 'Podcasts', 'Retail Media', 'Radio', 'Out-of-Home', 'Field / ABM']; // 2026-12-09 — Internal Email is owned, $0 media and is not part of the paid mix. // 2026-10-18 — Brand Search and Remarketing are not budgeted; they live in the creative workflow
       // Mirrors ACCOUNT_SEGMENTS (portal.html) — same vocabulary the Loop
       // Stage & Audience row's own tile picker uses, so whatever this
       // extracts lines up exactly with what a human would pick by hand.
@@ -54652,7 +54728,7 @@ Submit your response via the campaign_intake_turn tool.`;
             items: {
               type: 'object',
               properties: {
-                channel: { type: 'string', enum: RECO_GENERATION_CHANNELS, description: 'The closest real channel name from the allowed list — e.g. map "first-party email" to Internal Email, "ID resolution DM" to Direct Mail — Prospects, "past guest mailing" to Direct Mail — Past Guests.' },
+                channel: { type: 'string', enum: RECO_GENERATION_CHANNELS, description: 'The closest real channel name from the allowed list — e.g. map "first-party email" to Internal Email, "ID resolution DM" or "past guest mailing" to Direct Mail.' },
                 stage: { type: ['string', 'null'], enum: ['Awareness', 'Consideration', 'Purchase', 'Loyalty', 'Advocacy', null], description: 'The Lifecycle Stage THIS SPECIFIC LINE serves — e.g. a past-guest reactivation mailing is Loyalty, a new-prospect acquisition channel is Consideration or Awareness. Different lines in the same campaign can and often should have different stages — this is a whole-account media mix, not a single-stage campaign. Use null only if genuinely unclear for this line.' },
                 budget: { type: 'number', description: 'Real dollar amount for this line, in USD. 0 for an owned/no-cost channel the user described as free (e.g. their own email list). Estimate a reasonable amount from the total campaign budget and what the conversation described when no exact number was given, and say how in assumptionNote.' },
                 impressions: { type: ['number', 'null'], description: 'Estimated impressions/reach for this line if inferable (e.g. drop count × list size for direct mail), else null.' },
@@ -54666,7 +54742,7 @@ Submit your response via the campaign_intake_turn tool.`;
                 // itself) — the field exists so that enforcement has a real
                 // signal to key off, not because the model's own `stage`
                 // value can be trusted to carry the rule on its own.
-                audiencePastCustomers: { type: 'boolean', description: 'True if this specific line targets past customers/past guests, whatever channel it runs on (e.g. a past-guest mailing, an email to the house list, retargeting past bookers) — whether the underlying purpose is retention/reactivation (Loyalty, the default) or asking them to refer/review/advocate (Advocacy, only when the conversation actually said so). False for anything aimed at a new/prospective or general audience. Independent of channel name — Direct Mail — Past Guests is usually true, but Internal Email or Paid Social can be too.' }
+                audiencePastCustomers: { type: 'boolean', description: 'True if this specific line targets past customers/past guests, whatever channel it runs on (e.g. a past-guest mailing, an email to the house list, retargeting past bookers) — whether the underlying purpose is retention/reactivation (Loyalty, the default) or asking them to refer/review/advocate (Advocacy, only when the conversation actually said so). False for anything aimed at a new/prospective or general audience. Independent of channel name — Direct Mail to past customers is usually true, but Internal Email or Paid Social can be too.' }
               },
               required: ['channel', 'budget']
             }
@@ -56835,7 +56911,7 @@ Write 2-4 sentences telling the Copywriter team the shape of this campaign — w
     }
     function registerDirectMailPlacementFromUpload(accountId, row, now){
       const out = { costSeeded: false, formatName: null };
-      const channel = String(row.channel || '');
+      const channel = String(vlDm(row.channel) || '');
       if (!ACCOUNT_DM_CHANNELS.includes(channel)) return out;
       const details = bulkRowDetails(row);
       const formatName = resolveDirectMailFormatName(details.creativeSize);
@@ -63904,7 +63980,7 @@ Submit the rewritten copy with the submit_copy tool.`;
         stmts.push({ sql: 'DELETE FROM account_dm_settings WHERE accountId = ?', params: [accountId] });
         stmts.push({ sql: 'INSERT INTO account_dm_settings (accountId, dataLicenseCostPerName, blendedCostPerPiece, updatedAt) VALUES (?,?,?,?)', params: [accountId, lic, blend, now] });
         ACCOUNT_DM_CHANNELS.forEach(channel => {
-          const v = blend == null ? null : (/Prospects/.test(channel) ? blend + (lic || 0) : blend);
+          const v = blend;
           stmts.push({ sql: 'DELETE FROM account_dm_cost_per_piece WHERE accountId = ? AND channel = ?', params: [accountId, channel] });
           if (v != null) stmts.push({ sql: 'INSERT INTO account_dm_cost_per_piece (accountId, channel, "costPerPiece", updatedAt) VALUES (?,?,?,?)', params: [accountId, channel, Math.round(v * 10000) / 10000, now] });
         });
@@ -63914,7 +63990,7 @@ Submit the rewritten copy with the submit_copy tool.`;
           if (Number.isNaN(c)) return sendJson(res, 400, { error: 'Costs must be non-negative numbers or blank.' });
           ACCOUNT_DM_CHANNELS.forEach(channel => {
             stmts.push({ sql: 'DELETE FROM account_dm_format_cost WHERE accountId = ? AND channel = ? AND "formatName" = ?', params: [accountId, channel, formatName] });
-            if (c != null) stmts.push({ sql: 'INSERT INTO account_dm_format_cost (accountId, channel, "formatName", "costPerPiece", updatedAt) VALUES (?,?,?,?,?)', params: [accountId, channel, formatName, Math.round((c + (/Prospects/.test(channel) ? (lic || 0) : 0)) * 10000) / 10000, now] });
+            if (c != null) stmts.push({ sql: 'INSERT INTO account_dm_format_cost (accountId, channel, "formatName", "costPerPiece", updatedAt) VALUES (?,?,?,?,?)', params: [accountId, channel, formatName, Math.round(c * 10000) / 10000, now] });
           });
         }
         try { db.batch(stmts, 120000); } catch (e){ console.error('[dm-cost-settings] failed:', e.message); return sendJson(res, 500, { error: 'Not saved: ' + e.message + '. Your existing costs are unchanged.' }); }
@@ -63957,7 +64033,7 @@ Submit the rewritten copy with the submit_copy tool.`;
       const now = new Date().toISOString();
       const dmStmts = [], dmRows = [];
       for (const row of rowsIn){
-        const channel = String(row.channel || '').trim();
+        const channel = String(vlDm(row.channel) || '').trim();
         if (!ACCOUNT_DM_CHANNELS.includes(channel)) return sendJson(res, 400, { error: `unknown channel: ${row.channel}` });
         let cost = null;
         if (row.costPerPiece !== null && row.costPerPiece !== undefined && row.costPerPiece !== ''){
@@ -64016,7 +64092,7 @@ Submit the rewritten copy with the submit_copy tool.`;
       const now = new Date().toISOString();
       const dmStmts = [];
       for (const row of rowsIn){
-        const channel = String(row.channel || '').trim();
+        const channel = String(vlDm(row.channel) || '').trim();
         const formatName = String(row.formatName || '').trim();
         if (!ACCOUNT_DM_CHANNELS.includes(channel)) return sendJson(res, 400, { error: `unknown channel: ${row.channel}` });
         if (!validFormats.has(formatName)) return sendJson(res, 400, { error: `unknown formatName: ${row.formatName}` });
@@ -69026,7 +69102,7 @@ function startSiteCrawlCollector(){
 }
 function vlStartBackground(){
   const run = (name, fn) => { try { fn(); } catch (e){ console.error('[background] ' + name + ' could not start:', e && e.message); } };
-  run('project-sync', startProjectSync); run('company-names', vlCleanCompanyNames);
+  run('project-sync', startProjectSync); run('company-names', vlCleanCompanyNames); if (VL_ROLE !== 'worker') run('direct-mail', vlOneDirectMail);
   if (VL_ROLE !== 'worker'){
     run('model-watch', startModelWatch); run('website-monitor', startWebsiteMonitor); run('warehouse-sync', startWarehouseSync);
     run('price-quarterly', startPriceQuarterly); run('competitor-events', startCompetitorEventsWatch); run('aic-weekly', startAicWeekly); run('site-readiness', startSiteReadinessWeekly);
