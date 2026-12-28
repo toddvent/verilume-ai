@@ -8342,8 +8342,6 @@ const ONBOARDING_CORE_QUESTIONS = [
   { key: 'thirdPartyCloses', label: 'Does a third party (agent, dealer, advisor) close the transaction?', type: 'select',
     options: ['Yes, and we can trace it back to our marketing', 'Yes, but we cannot trace it back', 'No — we close direct'] },
   { key: 'averageOrderValue', label: 'Average order value ($)', type: 'number' },
-  { key: 'netIncomePerBooking', label: 'Net income you keep from one booking ($)', type: 'number' },
-  { key: 'searchWorkCostPerYear', label: 'Added yearly cost of SEO, AEO and GEO work ($)', type: 'number' },
   { key: 'avgTimeToTransaction', label: 'Average time from first exposure to transaction (days)', type: 'number' },
   { key: 'seasonality', label: 'Does demand have strong seasonality?', type: 'select',
     options: ['Yes, strongly seasonal', 'Some seasonality', 'Little to no seasonality'] },
@@ -21569,7 +21567,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-sepack-110';
+const BUILD_STAMP = '2026-12-31-sepack-113';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -36447,17 +36445,15 @@ const SE_CASE_PLAN = [
 function seSearchCase(accountId){
   const status = gscStatus(accountId); if (!status.latestDay) return null;
   const lost = seLostRevenue(accountId, status.latestDay); const rpb = lost.vpc && lost.vpc.revenuePerBooking;
-  let core = {}; try { core = getOnboardingSurvey(accountId).core || {}; } catch (e){}
-  const num = v => { const t = String(v == null ? '' : v).replace(/[,$\s]/g, ''); if (!t) return null; const x = Number(t); return Number.isFinite(x) && x >= 0 ? x : null; };
-  const out = { ready: false, netPerBooking: num(core.netIncomePerBooking) || null, netSource: 'your entry', costPerYear: num(core.searchWorkCostPerYear) };
+  const out = { ready: false, netPerBooking: null, netSource: '', costPerYear: null };
   if (!out.netPerBooking){
     try { const v = seBookingValue(accountId); if (v.unique && v.bookings >= 20 && v.revenue > 0){ out.netPerBooking = v.revenue / v.bookings; out.netSource = 'gross revenue in your transaction file, which is not profit'; out.gross = true; } } catch (e){}
   }
   const money = v => '$' + Math.round(v).toLocaleString('en-US');
   if (!lost.ready || !rpb || !lost.baseClicks){ out.text = 'Whether search work pays back cannot be judged yet. It needs revenue at risk, which needs your conversion and booking data.'; return out; }
-  if (!out.netPerBooking){ out.text = 'Whether search work pays back cannot be judged yet. Enter the net income you keep from one booking in Train the Brain. Your finance team has it.'; return out; }
+  if (!out.netPerBooking){ out.text = 'Whether search work pays back cannot be judged yet. It needs booking revenue from your transaction file.'; return out; }
   const word = out.gross ? 'revenue' : 'net income'; out.measure = out.gross ? 'Revenue' : 'Net income';
-  if (!out.gross && out.netPerBooking >= rpb){ out.text = `The net income per booking (${money(out.netPerBooking)}) is not below the average booking value (${money(rpb)}). Check the entry in Train the Brain.`; return out; }
+  if (!out.gross && out.netPerBooking >= rpb){ out.text = `The net income per booking (${money(out.netPerBooking)}) is not below the average booking value (${money(rpb)}). Check the entry in Company Profile, under How you sell.`; return out; }
   const share = out.gross ? 1 : out.netPerBooking / rpb;
   const base = (lost.forward || []).find(x => x.key === 'base');
   if (!base || !base.years){ out.text = 'Whether search work pays back cannot be judged yet. It needs at least 60 days of organic clicks.'; return out; }
@@ -36470,7 +36466,7 @@ function seSearchCase(accountId){
   out.verdict = t.addedCost == null ? '' : t.addedCost <= t.netOpportunity ? 'approve' : t.addedCost <= t.netAtRisk ? 'stretch' : 'decline';
   const value = `Over 3 years Search Everywhere is planned to bring ${money(t.netOpportunity)} more ${word} than Traditional Search (year by year: ${out.years.map(x => money(x.netOpportunity)).join(', ')}), and ${money(t.netAtRisk)} is at risk from fewer search clicks. These are planning targets, not a forecast.`;
   const basis = `${out.measure} is ${money(out.netPerBooking)} a booking (${out.netSource}).`;
-  if (t.addedCost == null) out.text = `${value} Keep added cost over 3 years at or below ${money(t.netOpportunity)}. Enter your added yearly cost in Train the Brain for a recommendation. ${basis}`;
+  if (t.addedCost == null) out.text = `${value} ${basis}`;
   else {
     const call = out.verdict === 'approve' ? `Fund it as a 3 year capability upgrade: added cost is ${money(t.addedCost)}, and the case holds if the work meets the planning targets.`
       : out.verdict === 'stretch' ? `Do not approve this cost yet: at ${money(t.addedCost)} over 3 years it pays back only if results beat the planning targets. Bring the added cost down to ${money(t.netOpportunity)}.`
