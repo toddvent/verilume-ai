@@ -21576,7 +21576,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-sepack-131';
+const BUILD_STAMP = '2026-12-31-sepack-132';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -21597,9 +21597,9 @@ function rcSet(accountId, key, url, body){
 }
 function rcPurgeAccount(accountId){
   try { Array.from(rcFront.keys()).forEach(k => { if (k.startsWith(accountId + '|')) rcFront.delete(k); }); } catch (e){}
-  try { db.prepare("DELETE FROM report_cache WHERE accountid = ? AND cachekey NOT LIKE 'ga4w|%' AND cachekey NOT LIKE 'last|%'").run(accountId); db.prepare("UPDATE report_cache SET url = 'stale' WHERE accountid = ? AND cachekey LIKE 'last|%'").run(accountId); } catch (e){}
+  try { db.prepare("DELETE FROM report_cache WHERE accountid = ? AND cachekey NOT LIKE 'ga4w|%' AND cachekey NOT LIKE 'last|%' AND cachekey NOT LIKE 'job|%'").run(accountId); db.prepare("UPDATE report_cache SET url = 'stale' WHERE accountid = ? AND cachekey LIKE 'last|%'").run(accountId); } catch (e){}
 }
-function rcPurgeAll(){ rcFront.clear(); try { db.prepare("DELETE FROM report_cache WHERE cachekey NOT LIKE 'last|%'").run(); db.prepare("UPDATE report_cache SET url = 'stale' WHERE cachekey LIKE 'last|%'").run(); } catch (e){} }
+function rcPurgeAll(){ rcFront.clear(); try { db.prepare("DELETE FROM report_cache WHERE cachekey NOT LIKE 'last|%' AND cachekey NOT LIKE 'job|%'").run(); db.prepare("UPDATE report_cache SET url = 'stale' WHERE cachekey LIKE 'last|%'").run(); } catch (e){} }
 function rcEasternParts(d){
   const f = new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', hourCycle: 'h23', minute: '2-digit' }).formatToParts(d || new Date());
   const o = {}; f.forEach(x => { o[x.type] = x.value; }); return o;
@@ -43921,6 +43921,94 @@ function seDashTick(){
   } catch (e){ console.log('[se-saved] ' + e.message); }
 }
 function startSeDashRefresh(){ const t = setInterval(seDashTick, 60 * 1000); if (t.unref) t.unref(); }
+// ---- Search Everywhere pages are built on verilume-ai, not on the service people work in (sepack-132). ----
+// The web service leaves a request in report_cache, waits without blocking anyone, and returns what verilume-ai saved.
+// If verilume-ai is not running, is on another release, or lacks a key the web service has, the page is built here as before and the log says why.
+const SE_PAGE_KEY = 'last|pg|', SE_JOB_KEY = 'job|se|';
+const SE_BUILD_ENV = /^(ANTHROPIC|OPENAI|XAI|GEMINI|PERPLEXITY|DATAFORSEO|PAGESPEED|GOOGLE_OAUTH)_/;
+const seBuildEnv = () => Object.keys(process.env).filter(k => SE_BUILD_ENV.test(k) && process.env[k]).sort();
+const seCacheRow = (accountId, key) => db.prepare('SELECT url, valuejson, builtat FROM report_cache WHERE accountid = ? AND cachekey = ?').get(accountId, key);
+let seBuilderLogged = 0;
+function seBuilderProblem(){
+  let why = null;
+  try {
+    const r = seCacheRow('*', 'job|builder');
+    if (!r || Date.now() - Date.parse(aliasVal(r, 'builtat')) > 150000) why = 'verilume-ai is not answering';
+    else if (r.url !== BUILD_STAMP) why = 'verilume-ai is on a different release';
+    else { const have = JSON.parse(aliasVal(r, 'valuejson')); const missing = seBuildEnv().filter(k => !have.includes(k)); if (missing.length) why = 'verilume-ai is missing these variables: ' + missing.join(', '); }
+  } catch (e){ why = 'could not check verilume-ai: ' + e.message; }
+  if (why && Date.now() - seBuilderLogged > 600000){ seBuilderLogged = Date.now(); console.warn('[se-build] building on this service because ' + why); }
+  return why;
+}
+// true when verilume-ai finished the request, false when it failed or is still working after the wait.
+async function seAskBuilder(accountId, kind, spec, waitMs){
+  const key = SE_JOB_KEY + kind + '|' + JSON.stringify(spec), stuck = new Date(Date.now() - 3 * 60000).toISOString();
+  db.prepare("INSERT INTO report_cache (accountid, cachekey, url, valuejson, builtat) VALUES (?,?,?,?,?) ON CONFLICT(accountid, cachekey) DO UPDATE SET url = excluded.url, builtat = excluded.builtat WHERE report_cache.url = 'failed' OR report_cache.builtat < ?")
+    .run(accountId, key, 'wait', JSON.stringify({ kind, spec }), new Date().toISOString(), stuck);
+  const until = Date.now() + (waitMs || 45000);
+  while (Date.now() < until){
+    await new Promise(r => setTimeout(r, 700));
+    const r = db.prepare('SELECT url FROM report_cache WHERE accountid = ? AND cachekey = ?').get(accountId, key);
+    if (!r) return true;
+    if (r.url === 'failed') return false;
+  }
+  return false;
+}
+function sePageBuild(accountId, account, spec){
+  const body = JSON.stringify(vlReadOnce(() => gscPayload({ url: '/', headers: {}, vlSpec: spec }, accountId, account)));
+  rcSet(accountId, SE_PAGE_KEY + JSON.stringify(spec), seBusy(accountId) ? 'busy' : BUILD_STAMP, body);
+}
+function seBuildTick(){
+  try {
+    const r = db.prepare("SELECT accountid, cachekey, valuejson FROM report_cache WHERE cachekey LIKE 'job|se|%' AND url = 'wait' ORDER BY builtat LIMIT 1").get();
+    if (!r) return;
+    const accountId = aliasVal(r, 'accountid'), key = aliasVal(r, 'cachekey');
+    const got = db.prepare("UPDATE report_cache SET url = 'doing', builtat = ? WHERE accountid = ? AND cachekey = ? AND url = 'wait'").run(new Date().toISOString(), accountId, key);
+    if (!got || !Number(got.changes)) return;
+    try {
+      const j = JSON.parse(aliasVal(r, 'valuejson'));
+      const account = db.prepare('SELECT * FROM accounts WHERE accountId = ?').get(accountId);
+      if (j.kind === 'pg') sePageBuild(accountId, account, j.spec); else vlReadOnce(() => seDashBuild(accountId, account, j.spec));
+      db.prepare('DELETE FROM report_cache WHERE accountid = ? AND cachekey = ?').run(accountId, key);
+    } catch (e){ console.warn('[se-build] failed:', e.message); db.prepare("UPDATE report_cache SET url = 'failed' WHERE accountid = ? AND cachekey = ?").run(accountId, key); }
+  } catch (e){ console.warn('[se-build]', e.message); }
+}
+function startSeBuilder(){
+  const beat = () => rcSet('*', 'job|builder', BUILD_STAMP, JSON.stringify(seBuildEnv()));
+  beat(); setInterval(beat, 20000).unref(); setInterval(seBuildTick, 1000).unref();
+  console.log('[se-build] this process builds Search Everywhere pages');
+}
+if (VL_ROLE === 'worker') setTimeout(startSeBuilder, 8000);
+const SE_WAIT_MSG = "We're checking a process. Please check again in a few minutes.";
+async function sePageServe(req, res, accountId, account){
+  if (VL_ROLE === 'api'){
+    const spec = seDashSpec(req, accountId), key = SE_PAGE_KEY + JSON.stringify(spec);
+    const send = (body, old) => { if (old) res.vlNoStore = true; res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store, must-revalidate', 'X-Content-Type-Options': 'nosniff' }); res.end(body); };
+    let row = seCacheRow(accountId, key);
+    if (row && row.url === BUILD_STAMP && Date.now() - Date.parse(aliasVal(row, 'builtat')) < RC_MAX_AGE_MS && !seBusy(accountId)) return send(aliasVal(row, 'valuejson'));
+    if (!seBuilderProblem()){
+      const before = row ? aliasVal(row, 'builtat') : null;
+      const ok = await seAskBuilder(accountId, 'pg', spec);
+      row = seCacheRow(accountId, key);
+      if (row) return send(aliasVal(row, 'valuejson'), !ok && aliasVal(row, 'builtat') === before);
+      if (!ok) return sendJson(res, 503, { error: SE_WAIT_MSG });
+    }
+  }
+  return sendJson(res, 200, vlReadOnce(() => gscPayload(req, accountId, account)));
+}
+async function seDashRoute(req, res, accountId, account){
+  if (VL_ROLE === 'api'){
+    const q = new URL(req.url, 'http://x').searchParams, spec = seDashSpec(req, accountId);
+    const any = () => db.prepare('SELECT 1 FROM report_cache WHERE accountid = ? AND cachekey LIKE ? LIMIT 1').get(accountId, SE_DASH_KEY + '%');
+    // Only a full build is handed over: a refresh the user asked for, or an account with no saved copy yet.
+    if (((q.get('fresh') === '1' && !seBusy(accountId)) || !any()) && !seBuilderProblem()){
+      const ok = await seAskBuilder(accountId, 'se', spec);
+      if (!ok && !any()) return sendJson(res, 503, { error: SE_WAIT_MSG });
+      return sendJson(res, 200, seDashServe({ url: '/', headers: req.headers, vlSpec: spec }, accountId, account));
+    }
+  }
+  return sendJson(res, 200, seDashServe(req, accountId, account));
+}
 // Second guard behind the name clean-up: text saved before it can still hold the label, so it is taken out of every text response.
 function vlScrubResponse(res){
   const scrub = c => (typeof c === 'string' && c.indexOf('(LIVE)') !== -1) ? c.replace(/[ \t]*\(LIVE\)/g, '') : c;
@@ -44048,7 +44136,7 @@ async function handleRequestInner(req, res) {
       }
       const rcEnd = res.end.bind(res);
       res.end = function(chunk, ...rest){
-        try { if (res.statusCode === 200 && typeof chunk === 'string' && chunk.length > 0 && chunk.length < 3000000 && /json/i.test(String(res.getHeader('Content-Type') || ''))) rcSet(rcAcct, rcKey, url.pathname, chunk); } catch (e){}
+        try { if (!res.vlNoStore && res.statusCode === 200 && typeof chunk === 'string' && chunk.length > 0 && chunk.length < 3000000 && /json/i.test(String(res.getHeader('Content-Type') || ''))) rcSet(rcAcct, rcKey, url.pathname, chunk); } catch (e){}
         return rcEnd(chunk, ...rest);
       };
     }
@@ -60861,10 +60949,10 @@ Submit the rewritten copy with the submit_copy tool.`;
 
       // ---- Search Console data, page payload, brand list, priorities (2026-10-04) ----
       if (req.method === 'GET' && sub === 'dashboard' && parts.length === 5){
-        try { return sendJson(res, 200, seDashServe(req, accountId, account)); } catch (e){ console.warn('[search-everywhere/dashboard] failed:', e.message); return sendJson(res, 500, { error: 'Could not build the Search Everywhere dashboard.' }); }
+        try { return await seDashRoute(req, res, accountId, account); } catch (e){ console.warn('[search-everywhere/dashboard] failed:', e.message); return sendJson(res, 500, { error: 'Could not build the Search Everywhere dashboard.' }); }
       }
       if (req.method === 'GET' && sub === 'page' && parts.length === 5){
-        try { return sendJson(res, 200, vlReadOnce(() => gscPayload(req, accountId, account))); } catch (e){ console.warn('[search-everywhere/page] failed:', e.message); return sendJson(res, 500, { error: 'Could not build the Search Everywhere page.' }); }
+        try { return await sePageServe(req, res, accountId, account); } catch (e){ console.warn('[search-everywhere/page] failed:', e.message); return sendJson(res, 500, { error: 'Could not build the Search Everywhere page.' }); }
       }
       if (sub === 'site-readiness' && parts.length === 5){
         if (req.method === 'GET') return sendJson(res, 200, { result: getSiteReadiness(accountId) });
