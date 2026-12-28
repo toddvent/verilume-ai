@@ -21576,7 +21576,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-sepack-130';
+const BUILD_STAMP = '2026-12-31-sepack-131';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -69192,10 +69192,10 @@ function vlStartBackground(){
     run('model-watch', startModelWatch); run('website-monitor', startWebsiteMonitor); run('warehouse-sync', startWarehouseSync);
     run('price-quarterly', startPriceQuarterly); run('competitor-events', startCompetitorEventsWatch); run('aic-weekly', startAicWeekly); run('site-readiness', startSiteReadinessWeekly);
     run('job-watch', startJobWatch); run('upload-checks', startUploadChecks); run('mmm-schedule', startMmmSchedule); run('benchmarks', startBenchSchedule);
-    run('weekly-jobs', startWeeklyJobs); run('saved-dashboard', startSeDashRefresh); run('credential-reminders', startCredentialReminders);
+    run('weekly-jobs', startWeeklyJobs); run('credential-reminders', startCredentialReminders);
   }
   if (VL_ROLE !== 'api'){
-    run('site-crawl', startSiteCrawlCollector);
+    run('site-crawl', startSiteCrawlCollector); run('saved-dashboard', startSeDashRefresh); // heavy rebuild: never on the service people use
     run('ga4', () => { startGa4Worker(); startGa4DailySchedule(); }); run('meta-daily', startMetaDailySchedule); run('gads-daily', startGoogleAdsDailySchedule); run('gsc-daily', startGscDailySchedule);
   }
   console.log('[background] this worker (' + VL_WORKER_ID + ') runs the scheduled jobs for role ' + VL_ROLE);
