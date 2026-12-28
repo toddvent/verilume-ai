@@ -21576,7 +21576,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-sepack-125';
+const BUILD_STAMP = '2026-12-31-sepack-128';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -64229,11 +64229,16 @@ Submit the rewritten copy with the submit_copy tool.`;
           const name = clean(body.name, 120); if (!name) return sendJson(res, 400, { error: 'Give the project a name.' });
           const im = rate(body.impact), ef = rate(body.effort), ur = rate(body.urgency); if (im === undefined || ef === undefined || ur === undefined) return sendJson(res, 400, { error: 'Impact, effort and urgency are 1 to 5.' });
           const delivery = clean(body.delivery, 10); if (delivery && !/^\d{4}-\d{2}-\d{2}$/.test(delivery)) return sendJson(res, 400, { error: 'Delivery date must be a valid date.' });
+          const val = body.value === '' || body.value == null ? null : Math.round(Number(String(body.value).replace(/[$,\s]/g, ''))); if (val !== null && !(val >= 0 && val < 2e9)) return sendJson(res, 400, { error: 'Business value is a dollar amount.' });
+          const steps = (Array.isArray(body.steps) ? body.steps : []).map(s => clean(s, 160)).filter(Boolean).slice(0, 30);
           const status = MARKETING_PROJECT_STATUSES.includes(body.status) ? body.status : 'Backlog'; const actor = planScenarioActor(req, accountId); const id = generateId('MPJ');
           db.prepare('INSERT INTO marketing_projects (id, accountId, name, supports, assettypes, delivery, productgroup, creativegroup, impact, effort, urgency, status, owner, notes, createdby, created, updated, area) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
             .run(id, accountId, name, clean(body.supports, 200), clean(body.assetTypes, 400), delivery, clean(body.productGroup, 300), clean(body.creativeGroup, 300), im, ef, ur, status, clean(body.owner, 80), clean(body.notes, 1000), actor ? actor.name : '', now, now, marketingProjectArea(body.area));
           if (marketingProjectArea(body.area) === 'search' && MARKETING_GOALS.includes(body.goal)) db.prepare('UPDATE marketing_projects SET goal = ? WHERE id = ? AND accountId = ?').run(body.goal, id, accountId);
           if (marketingProjectArea(body.area) === 'search' && MARKETING_WORK_TYPES.includes(body.workType)) db.prepare('UPDATE marketing_projects SET worktype = ? WHERE id = ? AND accountId = ?').run(body.workType, id, accountId);
+          if (val !== null) db.prepare('UPDATE marketing_projects SET bizvalue = ?, bizbasis = ? WHERE id = ? AND accountId = ?').run(val, SE_TEAM_VALUE, id, accountId);
+          steps.forEach((title, i) => db.prepare('INSERT INTO marketing_project_tasks (id, accountId, projectid, title, status, assignee, due, created, updated) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
+            .run(generateId('MPT'), accountId, id, title, 'To do', '', '', new Date(Date.parse(now) + i).toISOString(), now));
           return sendJson(res, 201, { id, projects: marketingProjectsFor(accountId) });
         }
         if (req.method === 'PATCH' && parts.length === 5){
