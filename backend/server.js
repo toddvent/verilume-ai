@@ -21576,7 +21576,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-sepack-122';
+const BUILD_STAMP = '2026-12-31-sepack-124';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -29238,15 +29238,6 @@ function pdDay(v){ const s = String(v || '').slice(0, 10); return /^\d{4}-\d{2}-
 
 // Allocation of one planned line's impressions (or spend) to days. Returns { 'YYYY-MM-DD': amount }.
 // channel text decides the rule; anything not Direct Mail / Magazine / TV is steady (flat by day).
-function opsGroup(channel){
-  const c = String(channel || '').toLowerCase();
-  if (/direct\s*mail/.test(c)) return 'mail';
-  if (/magazine/.test(c)) return 'magazine';
-  if (/social|display|search|remarketing|retail media|otv|ctv|video|email|digital|programmatic/.test(c)) return 'digital';
-  if (/\btv\b|television/.test(c)) return 'tv';
-  return 'other';
-}
-
 function opsDates(channel, startDay){
   const out = {}; const s = String(startDay || '').slice(0, 10);
   if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) return out;
@@ -54219,7 +54210,7 @@ Submit your response via the campaign_intake_turn tool.`;
     // exist in this business. Any caller may set vendor cost subfields
     // (Unit Cost/Postage/Paper & Manufacturing/Insertion, inside
     // detailsJson) or mark a row approved.
-    const CHANNEL_PLANNING_COST_SUBFIELDS = ['unitCost', 'postageCost', 'paperMfgCost', 'insertionCost'];
+    const CHANNEL_PLANNING_COST_SUBFIELDS = ['unitCost', 'postageCost', 'paperMfgCost', 'printCost', 'insertionCost'];
     function channelPlanningCostFieldsPresent(detailsJson){
       if (!detailsJson || typeof detailsJson !== 'object') return [];
       return CHANNEL_PLANNING_COST_SUBFIELDS.filter(k => detailsJson[k] !== undefined && detailsJson[k] !== null && detailsJson[k] !== '');
@@ -54359,12 +54350,9 @@ Submit your response via the campaign_intake_turn tool.`;
     // Production dates (Todd, 2026-12-28): optional, calculated back from the start date on every new
     // channel line. A caller that sends the key (even as null) keeps its own value.
     function withOpsDates(body){
-      const c = db.prepare('SELECT startDate, historicalComplete, activityNotesJson FROM campaigns WHERE id = ?').get(body.campaignId);
+      const c = db.prepare('SELECT startDate, historicalComplete FROM campaigns WHERE id = ?').get(body.campaignId);
       if (!c || Number(c.historicalComplete)) return body;
-      // Dates the person changed on the campaign form win over the calculated ones for that channel type.
-      let plan = {};
-      try { plan = (JSON.parse(c.activityNotesJson || '{}').opsDates || {})[opsGroup(body.channel)] || {}; } catch (e){ plan = {}; }
-      const calc = Object.assign(opsDates(body.channel, body.hitDate || c.startDate), plan);
+      const calc = opsDates(body.channel, body.hitDate || c.startDate);
       const details = Object.assign({}, (body.detailsJson && typeof body.detailsJson === 'object') ? body.detailsJson : {});
       ['creativeDueDate', 'listDueDate', 'partnerDueDate'].forEach(k => { if (details[k] === undefined && calc[k]) details[k] = calc[k]; });
       const out = Object.assign({}, body, { detailsJson: details });
@@ -56791,7 +56779,7 @@ Write 2-4 sentences telling the Copywriter team the shape of this campaign — w
 
     const BULK_ROW_DETAIL_TEXT_KEYS = ['creativeSize', 'creativeSpecs', 'proofDueDate', 'creativeDueDate', 'promotedItems', 'qrCodeLink', 'phone', 'notes',
       'productionProject', 'listRequestDate', 'listDueDate', 'partnerDueDate', 'releaseFilesDate', 'dropDateBudget', 'inHomeDate', 'vendor', 'materialsOrdered'];
-    const BULK_ROW_DETAIL_NUMERIC_KEYS = ['totalQuantity', 'distributedQuantity', 'fulfillmentQuantity', 'paperMfgCost', 'postageCost', 'insertionCost', 'productionCost', 'unitCost'];
+    const BULK_ROW_DETAIL_NUMERIC_KEYS = ['totalQuantity', 'distributedQuantity', 'fulfillmentQuantity', 'paperMfgCost', 'postageCost', 'printCost', 'insertionCost', 'productionCost', 'unitCost'];
     const BULK_ROW_DETAIL_KEYS = [...BULK_ROW_DETAIL_TEXT_KEYS, ...BULK_ROW_DETAIL_NUMERIC_KEYS];
     function bulkRowDetails(row){
       const src = (row && row.details && typeof row.details === 'object') ? row.details : {};
