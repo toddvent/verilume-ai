@@ -21616,7 +21616,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-sepack-152';
+const BUILD_STAMP = '2026-12-31-sepack-153';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -24771,7 +24771,7 @@ function planBaselinePlan(accountId, year, forecast, basis){
     if (basis === 'ttm'){ const ks = storyTxnRows(accountId).rows.filter(r => r.revenue > 0).map(r => r.year * 12 + r.month - 1); if (ks.length){ const last = Math.max(...ks), key = n => `${Math.floor(n / 12)}-${String(n % 12 + 1).padStart(2, '0')}`; from = key(last - 11); to = key(last); } }
     split = planRevenueSplit(accountId, from, to);
   } catch (e){ console.warn('[annual-plan view] revenue split:', e.message); }
-  const pr = one('SELECT "plannedAdditionalRevenue" AS a, "plannedCharterRevenue" AS c FROM account_year_results WHERE accountId = ? AND year = ?', accountId, year);
+  const pr = one('SELECT plannedAdditionalRevenue AS a, plannedCharterRevenue AS c FROM account_year_results WHERE accountId = ? AND year = ?', accountId, year);
   if (pr){ if (pr.a != null) plannedAdditional = Number(pr.a); if (pr.c != null) plannedCharter = Number(pr.c); }
   return { split, plannedAdditional, plannedCharter, year, budget: bud ? bud.workingMedia : null, revenueTarget: target, targetSource, revenueThroughMonth: through };
 }
@@ -64524,7 +64524,7 @@ Submit the rewritten copy with the submit_copy tool.`;
       // Planned additional and charter revenue (the plan year's own figures). Only the fields sent are changed.
       let extra; try { extra = ['plannedAdditionalRevenue', 'plannedCharterRevenue'].filter(k => k in body).map(k => [k, numOrNull(body[k], k)]); }
       catch (e){ return sendJson(res, 400, { error: e.message }); }
-      const saveExtra = () => extra.forEach(([k, v]) => db.prepare(`UPDATE account_year_results SET "${k}" = ? WHERE accountId = ? AND year = ?`).run(v, accountId, year));
+      const saveExtra = () => extra.forEach(([k, v]) => db.prepare(`UPDATE account_year_results SET ${k} = ? WHERE accountId = ? AND year = ?`).run(v, accountId, year));
       // 2026-09-14 fix — same plannedRevenue quoting bug as the GET above,
       // this time on the write path (UPDATE SET / INSERT column list).
       if (existing) db.prepare('UPDATE account_year_results SET grossRevenue = ?, "plannedRevenue" = ?, transactions = ?, notes = ?, updatedAt = ? WHERE accountId = ? AND year = ?').run(next.grossRevenue, next.plannedRevenue, next.transactions, next.notes, now, accountId, year);
