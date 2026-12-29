@@ -21616,7 +21616,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-sepack-151';
+const BUILD_STAMP = '2026-12-31-sepack-152';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -69805,6 +69805,8 @@ function startSiteCrawlCollector(){
 }
 function vlStartBackground(){
   const run = (name, fn) => { try { fn(); } catch (e){ console.error('[background] ' + name + ' could not start:', e && e.message); } };
+  // Row-level security sweep: it only ran when this file was started directly, which production does not do, so newer tables stayed open.
+  run('rls-sweep', () => { setTimeout(enforceRlsEverywhere, 5000); const t = setInterval(enforceRlsEverywhere, 10 * 60 * 1000); if (t.unref) t.unref(); });
   run('project-sync', startProjectSync); run('company-names', vlCleanCompanyNames); if (VL_ROLE !== 'worker') run('direct-mail', vlOneDirectMail);
   if (VL_ROLE !== 'worker'){
     run('model-watch', startModelWatch); run('website-monitor', startWebsiteMonitor); run('warehouse-sync', startWarehouseSync);
