@@ -21601,7 +21601,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-sepack-140';
+const BUILD_STAMP = '2026-12-31-sepack-141';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -26850,19 +26850,14 @@ function r1PaidChoice(accountId){
 // Loads each source once, then r1Window() adds it up for any span of days.
 function r1Data(accountId){
   const n = v => Number(v) || 0;
-  const D = { plans: {}, work: {}, spend: {}, spendImp: {}, camps: [], ga4: [], leads: [], calls: [], tx: [], callClasses: [] };
+  const D = { plans: {}, budgetFiles: [], work: {}, spend: {}, spendImp: {}, camps: [], ga4: [], leads: [], calls: [], tx: [], callClasses: [] };
   db.prepare("SELECT * FROM account_annual_plan WHERE accountId = ? AND kind = 'target'").all(accountId).forEach(t => { D.plans[n(t.year)] = t; });
-  // Working media budget by month (confirmed Marketing Budget uploads with month columns) and media spend on file by month.
-  try {
-    db.prepare('SELECT u.year AS uyear, li.month AS lmonth, li.amount AS amt, li.status AS lstatus FROM marketing_budget_line_items li JOIN marketing_budget_uploads u ON u.id = li.uploadId WHERE li.accountId = ? AND u.confirmedAt IS NOT NULL AND COALESCE(u.totalOnly, 0) = 0').all(accountId).forEach(r => {
-      if (/non/i.test(String(aliasVal(r, 'lstatus') || ''))) return;
-      const yr = Number(aliasVal(r, 'uyear')), mi = MARKETING_BUDGET_MONTHS.indexOf(String(aliasVal(r, 'lmonth') || '').toLowerCase()); const v = Number(r.amt); if (!yr || mi < 0 || !isFinite(v)) return;
-      const k = yr + '-' + String(mi + 1).padStart(2, '0'); D.work[k] = (D.work[k] || 0) + v;
-    });
-  } catch (e){ console.warn('[report-1] budget:', e.message); }
+  // Working media budget by month and spend by month, from the same layer the budget reports use: the latest confirmed
+  // budget for each year, and campaign-recognized spend (agency figures never count in a budget view without a campaign).
+  try { D.work = sotBudgetMonthly(accountId, { working: true }); D.budgetFiles = sotBudgetUploads(accountId); } catch (e){ console.warn('[report-1] budget:', e.message); }
+  try { D.spend = Object.assign({}, sotCampaignSpendMonthly(accountId)); } catch (e){ console.warn('[report-1] spend:', e.message); }
   try {
     getEffectiveMmmTotals(accountId).totals.forEach(t => { const k = String(t.periodLabel || ''); if (!/^\d{4}-\d{2}$/.test(k)) return;
-      if (Number(t.spend) > 0) D.spend[k] = (D.spend[k] || 0) + Number(t.spend);
       if (Number(t.impressions) > 0) D.spendImp[k] = (D.spendImp[k] || 0) + Number(t.impressions); });
   } catch (e){ console.warn('[report-1] media spend:', e.message); }
   // Campaigns: budget and impressions. Results where they are loaded, otherwise what was planned.
@@ -26972,14 +26967,13 @@ function r1Pattern(rows){
   const yr = yx.length >= 9 ? r1Corr(yx, yy) : null;
   out.seasonChecked = yr != null;
   if (yr != null && yr <= 0.2){ out.status = 'season'; return out; }
-  const sum = v => v.reduce((a, b) => a + b, 0);
   out.status = 'found'; out.lagDays = best.L * 30; out.lagMonths = best.L;
   out.strength = (pv < 0.01 && out.seasonChecked) ? 'Strong' : 'Moderate';
-  const sp = sum(best.p.x); out.revenuePerDollar = sp > 0 ? Math.round(sum(best.p.y) / sp * 100) / 100 : null;
   return out;
 }
 // The story below the table: up to three years of complete months ending with the window, drawn as rolling 90-day totals.
-function r1Story(D, end){
+function r1MonthName(k){ return ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'][Number(k.slice(5, 7)) - 1] + ' ' + k.slice(0, 4); }
+function r1Story(D, from, end){
   const keys = ['budget', 'impressions', 'users', 'leads', 'revenue'];
   let y = Number(end.slice(0, 4)), m = Number(end.slice(5, 7));
   if (Number(end.slice(8, 10)) < r1Dim(y, m)){ m--; if (!m){ m = 12; y--; } }   // the month in progress is left out
@@ -26992,7 +26986,21 @@ function r1Story(D, end){
     rows.unshift(row); m--; if (!m){ m = 12; y--; }
   }
   while (rows.length && rows[0].actual.budget == null && rows[0].actual.revenue == null) rows.shift();
-  const pattern = r1Pattern(rows);
+  // Where monthly budgets exist, the pattern is read only from years that have one: earlier spend cannot be checked against a budget.
+  const budgetYears = new Set(Object.keys(D.work).filter(k => D.work[k] > 0).map(k => k.slice(0, 4)));
+  const patternRows = rows.map(r => (budgetYears.size && !budgetYears.has(r.month.slice(0, 4))) ? { month: r.month, actual: { budget: null, revenue: r.actual.revenue } } : r);
+  const pattern = r1Pattern(patternRows);
+  const read = patternRows.filter(r => r.actual.budget != null && r.actual.revenue != null);
+  const patternSpan = read.length ? r1MonthName(read[0].month) + ' to ' + r1MonthName(read[read.length - 1].month) : '';
+  // Revenue for each $1 on the selected dates: revenue in those months against spend the same delay earlier.
+  const lag = pattern.status === 'found' ? pattern.lagMonths : 0;
+  const used = []; patternRows.forEach((r, i) => { const sp = patternRows[i - lag]; if (r.month >= from.slice(0, 7) && sp && sp.actual.budget != null && r.actual.revenue != null) used.push([sp, r]); });
+  pattern.revenuePerDollar = null; pattern.basis = '';
+  if (used.length){
+    const sp = used.reduce((a, p) => a + p[0].actual.budget, 0), rv = used.reduce((a, p) => a + p[1].actual.revenue, 0);
+    const span = i => r1MonthName(used[0][i].month) + ' to ' + r1MonthName(used[used.length - 1][i].month);
+    if (sp > 0){ pattern.revenuePerDollar = Math.round(rv / sp * 100) / 100; pattern.basis = '$' + Math.round(rv).toLocaleString('en-US') + ' revenue (' + span(1) + ') on $' + Math.round(sp).toLocaleString('en-US') + ' spend (' + span(0) + ')'; }
+  }
   rows.forEach((r, i) => {
     r.roll = { actual: {}, plan: {} };
     r.rollFromBudget = rows.slice(Math.max(0, i - 2), i + 1).some(x => x.fromBudget);
@@ -27005,14 +27013,16 @@ function r1Story(D, end){
   else headline = pattern.lagDays ? 'Months with higher spend have tended to be followed by higher revenue about ' + pattern.lagDays + ' days later.' : 'Revenue has tended to move in the same month as spend, with no measurable delay.';
   const last = rows[rows.length - 1];
   if (pattern.status === 'found' && pattern.lagDays && last && !last.rollFromBudget && last.roll.actual.budget != null && last.roll.plan.budget > 0 && last.roll.actual.budget < last.roll.plan.budget * 0.95) headline += ' Spend for the latest 90 days is below plan, so watch revenue in the months ahead.';
-  const fromBudget = rows.filter(r => r.fromBudget).length;
+  const shown = rows.filter(r => r.month >= from.slice(0, 7));
+  const fromBudget = shown.filter(r => r.fromBudget).length;
   const method = [
-    'Spend: each month uses the media spend on file (campaigns, agency actuals and uploaded history). Where that differs from your marketing budget by more than 5%, or there is no spend on file, the working media budget is used.' + (rows.length ? ' ' + fromBudget + ' of the ' + rows.length + ' months shown use the budget.' : ''),
-    'Trend: each point is the total of the 90 days (three months) ending that month, set against the annual plan where one is on file. The month in progress is left out.',
+    'Spend: each month uses the media spend on file (campaigns and uploaded spend history; agency figures with no campaign are not counted). Where that differs from your marketing budget by more than 5%, or there is no spend on file, the working media budget is used.' + (shown.length ? ' ' + fromBudget + ' of the ' + shown.length + ' months on your dates use the budget.' : ''),
+    'Trend: the chart follows your selected dates. Each point is the total of the 90 days (three months) ending that month, set against the annual plan where one is on file. The month in progress is left out.',
+    'History: the delay is read from ' + pattern.monthsWithBoth + ' months' + (patternSpan ? ', ' + patternSpan : '') + ', because a pattern needs at least 12.' + (budgetYears.size ? ' Years with no monthly budget on file are left out.' : ''),
     'Delay: we compare each month\'s spend with revenue 0, 30, 60 and 90 days later and report a pattern only when it is unlikely to be chance' + (pattern.seasonChecked ? ' and it holds against the same months a year earlier.' : '. With less than two years of history, season and spend cannot be fully separated.'),
     'Revenue is counted when it is booked. This shows that revenue followed spend. It does not prove the spend caused it, and it includes revenue from all sources.'
   ];
-  return { rows, pattern, headline, method, monthsFromBudget: fromBudget };
+  return { from: from.slice(0, 7), rows, pattern, headline, method, monthsFromBudget: fromBudget };
 }
 // [measure key, label, unit, KPI key, KPI label, KPI unit]
 const R1_ROWS = [
@@ -27048,7 +27058,13 @@ function buildReport1(accountId, from, to, view, cmpFrom, cmpTo){
   R1_ROWS.forEach(r => { out.lines.push(line(r[0], r[1], r[2], false)); if (r[3]) out.lines.push(line(r[3], r[4], r[5], true)); });
   const l = out.lines.find(x => x.key === 'engaged'); if (l) l.derivedPlan = l.plan != null;
   const bl = out.lines.find(x => x.key === 'budget'); if (bl && cur.monthsFromBudget) bl.fromBudget = { months: cur.monthsFromBudget, of: cur.monthsWithSpend };
-  out.story = r1Story(D, end);
+  out.story = r1Story(D, from, end);
+  out.budgetOnFile = [];
+  for (let yr = Number(from.slice(0, 4)); yr <= Number(to.slice(0, 4)); yr++){
+    const total = Object.keys(D.work).filter(k => k.slice(0, 4) === String(yr)).reduce((a, k) => a + D.work[k], 0);
+    const files = (D.budgetFiles || []).filter(u => u.year === yr).map(u => u.fileName).filter(Boolean);
+    out.budgetOnFile.push({ year: yr, working: total ? Math.round(total) : null, files });
+  }
   // Month by month, clipped to the window.
   for (let y = Number(from.slice(0, 4)), m = Number(from.slice(5, 7)); ; ){
     const mm = y + '-' + String(m).padStart(2, '0'); const a = mm + '-01', b = mm + '-' + String(r1Dim(y, m)).padStart(2, '0');
