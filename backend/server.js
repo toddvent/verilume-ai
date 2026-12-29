@@ -21604,7 +21604,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-sepack-145';
+const BUILD_STAMP = '2026-12-31-sepack-146';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -24719,8 +24719,26 @@ function planBaselineView(row, canApprove){
   return { year: row.year, basis: row.basis, status: row.status, builtAt: row.builtat, label: row.labeltext, cells: out, method, canApprove: !!canApprove,
     approvedBy: row.approvedbyname || null, approvedAt: row.approvedat || null, newerData: row.status === 'approved' && row.fingerprint !== row.approvedfp };
 }
+// The draft row id. A draft already held for another plan year keeps its own row, so changing the year never overwrites an approval.
+function planBaselineId(accountId, year, basis){
+  const id = `${accountId}|${basis}`; const row = db.prepare('SELECT year FROM plan_baseline_drafts WHERE id = ?').get(id);
+  return (!row || Number(row.year) === Number(year) - 1) ? id : `${id}|${year}`;
+}
+// The two inputs behind the plan-year column: the confirmed marketing budget and the revenue target.
+// forecast = what the plan year would return at current performance; an annual-plan figure equal to it was calculated, not set, so it is not a target.
+function planBaselinePlan(accountId, year, forecast){
+  const one = (sql, ...p) => { try { return db.prepare(sql).get(...p); } catch (e){ console.warn('[annual-plan view]', e.message); return null; } };
+  const bud = (() => { try { return planWorkingMediaBudget(accountId, year); } catch (e){ return null; } })();
+  let target = null, targetSource = null;
+  const yr = one('SELECT "plannedRevenue" AS v FROM account_year_results WHERE accountId = ? AND year = ?', accountId, year);
+  if (yr && Number(yr.v) > 0){ target = Number(yr.v); targetSource = `${year} revenue target on file`; }
+  if (target == null){ const mp = one('SELECT * FROM media_plans WHERE accountId = ? AND year = ? ORDER BY updatedAt DESC LIMIT 1', accountId, year); const v = mp ? Number(aliasVal(mp, 'grossRevenue')) : 0; if (v > 0){ target = v; targetSource = `${year} media plan`; } }
+  if (target == null){ const ap = one("SELECT * FROM account_annual_plan WHERE accountId = ? AND year = ? AND kind = 'target'", accountId, year); const v = ap ? Number(aliasVal(ap, 'grossRevenue')) : 0; if (v > 0 && !(forecast != null && Math.abs(v - forecast) <= 2)){ target = v; targetSource = `${year} annual plan targets`; } }
+  let through = null; try { const ms = storyTxnRows(accountId).rows.filter(r => r.year === year - 1 && r.revenue > 0).map(r => r.month); if (ms.length) through = Math.max(...ms); } catch (e){}
+  return { year, budget: bud ? bud.workingMedia : null, revenueTarget: target, targetSource, revenueThroughMonth: through };
+}
 function planBaselineEnsure(accountId, year, basis, force){
-  const id = `${accountId}|${basis}`; let row = db.prepare('SELECT * FROM plan_baseline_drafts WHERE id = ?').get(id); const fp = planBaselineFingerprint(accountId);
+  const id = planBaselineId(accountId, year, basis); let row = db.prepare('SELECT * FROM plan_baseline_drafts WHERE id = ?').get(id); const fp = planBaselineFingerprint(accountId);
   const need = !row || force || (row.status !== 'approved' && row.fingerprint !== fp);
   if (row && row.status === 'approved' && row.fingerprint !== fp && !force){ db.prepare('UPDATE plan_baseline_drafts SET fingerprint = ? WHERE id = ?').run(fp, id); return db.prepare('SELECT * FROM plan_baseline_drafts WHERE id = ?').get(id); }
   if (!need) return row;
@@ -66462,10 +66480,13 @@ Submit the rewritten copy with the submit_copy tool.`;
         const u = new URL(req.url, 'http://localhost'); const body = req.method === 'POST' ? (await readBody(req) || {}) : {};
         const basis = (body.basis || u.searchParams.get('basis')) === 'calendar' ? 'calendar' : 'ttm';
         const yq = parseInt(body.year || u.searchParams.get('year'), 10); const year = Number.isFinite(yq) ? yq : new Date().getUTCFullYear();
-        if (req.method === 'GET' && parts.length === 5){ const row = planBaselineEnsure(accountId, year, basis, false); return sendJson(res, 200, planBaselineView(row, actor.canActivate)); }
+        const shown = (row) => { const v = planBaselineView(row, actor.canActivate); const b = v.cells.grossRevenue, w = v.cells.workingMedia; let p = planBaselinePlan(accountId, year, null);
+          if (p.budget > 0 && b && b.value != null && w && w.value > 0) p = planBaselinePlan(accountId, year, Math.round(b.value * p.budget / w.value));
+          return Object.assign(v, { plan: p }); };
+        if (req.method === 'GET' && parts.length === 5) return sendJson(res, 200, shown(planBaselineEnsure(accountId, year, basis, false)));
         if (req.method === 'POST' && parts.length === 6){
-          const act = parts[5]; const id = `${accountId}|${basis}`;
-          if (act === 'rebuild'){ const row = planBaselineEnsure(accountId, year, basis, true); return sendJson(res, 200, planBaselineView(row, actor.canActivate)); }
+          const act = parts[5]; const id = planBaselineId(accountId, year, basis);
+          if (act === 'rebuild') return sendJson(res, 200, shown(planBaselineEnsure(accountId, year, basis, true)));
           let row = db.prepare('SELECT * FROM plan_baseline_drafts WHERE id = ?').get(id); if (!row) row = planBaselineEnsure(accountId, year, basis, false);
           if (act === 'cell'){
             if (row.status === 'approved') return sendJson(res, 400, { error: 'This baseline is approved. Rebuild it to make changes; approval is asked for again.' });
@@ -66474,7 +66495,7 @@ Submit the rewritten copy with the submit_copy tool.`;
             if (body.value === null || body.value === '' || body.value === undefined) delete edits[f];
             else { const n = Number(body.value); if (!(Number.isFinite(n) && n >= 0)) return sendJson(res, 400, { error: 'Enter a number of zero or more, or leave it blank to go back to the drafted value.' }); edits[f] = { value: n, by: actor.name, at: new Date().toISOString(), note: body.note ? String(body.note).slice(0, 200) : null }; }
             db.prepare('UPDATE plan_baseline_drafts SET editsjson = ? WHERE id = ?').run(JSON.stringify(edits), id);
-            return sendJson(res, 200, planBaselineView(db.prepare('SELECT * FROM plan_baseline_drafts WHERE id = ?').get(id), actor.canActivate));
+            return sendJson(res, 200, shown(db.prepare('SELECT * FROM plan_baseline_drafts WHERE id = ?').get(id)));
           }
           if (act === 'approve'){
             if (!actor.canActivate) return sendJson(res, 403, { error: 'Only an admin, the CMO or a Director can approve the baseline.' });
@@ -66489,7 +66510,7 @@ Submit the rewritten copy with the submit_copy tool.`;
             db.batch([{ sql: `INSERT INTO account_annual_plan (accountId, year, kind, label, ${cols}, notes, "detailsJson", updatedAt) VALUES (?, ?, 'baseline', ?, ${ANNUAL_PLAN_NUMERIC_FIELDS.map(() => '?').join(', ')}, ?, ?, ?)
               ON CONFLICT(accountId, year, kind) DO UPDATE SET label = excluded.label, ${ANNUAL_PLAN_NUMERIC_FIELDS.map(f => `"${f}" = excluded."${f}"`).join(', ')}, notes = excluded.notes, "detailsJson" = excluded."detailsJson", updatedAt = excluded.updatedAt`, params: [accountId, row.year, label, ...ANNUAL_PLAN_NUMERIC_FIELDS.map(f => vals[f]), `Approved from the auto-built baseline draft${edited ? ` with ${edited} corrected cell${edited === 1 ? '' : 's'}` : ''}.`, JSON.stringify(details), now] },
               { sql: "UPDATE plan_baseline_drafts SET status = 'approved', approvedbyid = ?, approvedbyname = ?, approvedat = ?, approvedfp = fingerprint WHERE id = ?", params: [actor.id, actor.name, now, id] }], 60000);
-            return sendJson(res, 200, planBaselineView(db.prepare('SELECT * FROM plan_baseline_drafts WHERE id = ?').get(id), true));
+            return sendJson(res, 200, shown(db.prepare('SELECT * FROM plan_baseline_drafts WHERE id = ?').get(id)));
           }
         }
         return sendJson(res, 404, { error: 'Unknown request.' });
@@ -66502,7 +66523,8 @@ Submit the rewritten copy with the submit_copy tool.`;
       const y = parseInt(new URL(req.url, 'http://localhost').searchParams.get('year'), 10);
       const year = Number.isFinite(y) ? y : new Date().getUTCFullYear();
       const bq = new URL(req.url, 'http://localhost').searchParams.get('basis');
-      try { return sendJson(res, 200, buildAnnualPlanRecommendation(accountId, year, new Date(), bq === 'ttm' ? 'ttm' : 'calendar')); }
+      try { const rec = buildAnnualPlanRecommendation(accountId, year, new Date(), bq === 'ttm' ? 'ttm' : 'calendar'); const rv = rec.baseline && rec.baseline.grossRevenue, bb = rec.budget && rec.budget.baseline && rec.budget.baseline.workingMedia, tb = rec.budget && rec.budget.target && rec.budget.target.workingMedia;
+        rec.revenuePlan = planBaselinePlan(accountId, year, (rv != null && bb > 0 && tb > 0) ? Math.round(rv * tb / bb) : null); return sendJson(res, 200, rec); }
       catch (e){ console.error('[annual-plan recommendation] failed:', e && e.stack || e); return sendJson(res, 500, { error: 'Could not build the recommendation: ' + (e && e.message || 'unknown error') }); }
     }
     // ---- Strategy scenario planner (2026-10-08) -------------------------------------------------
