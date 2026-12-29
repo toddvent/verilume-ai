@@ -2264,6 +2264,8 @@ createTableIfNeeded(`
 // need a home too (average is derived, never stored).
 ensureColumn('account_year_results', 'plannedRevenue', 'REAL');
 ensureColumn('account_year_results', 'transactions', 'INTEGER');
+ensureColumn('account_year_results', 'plannedAdditionalRevenue', 'DOUBLE PRECISION');
+ensureColumn('account_year_results', 'plannedCharterRevenue', 'DOUBLE PRECISION');
 // 2026-09-22, per direct instruction (Todd) — manual bridge for reach/
 // performance estimation inputs until these can be pulled in via a partner
 // integration, Snowflake, or a Google Sheet import. Two tables, same
@@ -3427,9 +3429,11 @@ function reconcileUploads(){
       // A later upload that covered only some months leaves older months in place, so live can exceed the last receipt but never fall below it.
       if (liveRows < (Number(dbSide.rows) || 0)) found.push({ accountId, problem: 'rows have gone missing since the last upload', receiptRows: dbSide.rows, liveRows });
       if (liveGross + 1 < (Number(dbSide.gross) || 0)) found.push({ accountId, problem: 'revenue is lower than the last upload receipt', receiptGross: dbSide.gross, liveGross: Math.round(liveGross) });
-      const nulls = db.prepare('SELECT COUNT(*) AS n FROM account_guest_bookings WHERE accountId = ? AND ("grossRevenue" IS NULL OR "bookingDate" IS NULL)').get(accountId);
-      const nn = Number(aliasVal(nulls, 'n')) || 0;
-      if (nn > 0){ if (nn / Math.max(liveRows, 1) > 0.01) found.push({ accountId, problem: 'rows with no revenue or no date', count: nn }); else notes.push({ accountId, note: nn + ' of ' + liveRows + ' rows have no revenue or no date in the source file. Not a save problem.' }); }
+      const count = w => Number(aliasVal(db.prepare('SELECT COUNT(*) AS n FROM account_guest_bookings WHERE accountId = ? AND ' + w).get(accountId), 'n')) || 0;
+      const noDate = count('"bookingDate" IS NULL'), noRevenue = count('"grossRevenue" IS NULL');
+      if (noDate / Math.max(liveRows, 1) > 0.01) found.push({ accountId, problem: 'rows with no booking date', count: noDate });
+      else if (noDate) notes.push({ accountId, note: noDate + ' of ' + liveRows + ' rows have no booking date in the source file.' });
+      if (noRevenue) notes.push({ accountId, note: noRevenue + ' of ' + liveRows + ' rows have no revenue in the source file. Not a save problem.' });
     } catch (e){ found.push({ accountId, problem: 'check failed: ' + e.message }); }
   });
   const out = { ok: found.length === 0, checkedAt: new Date().toISOString(), accountsChecked: checked, problems: found, notes };
@@ -3699,6 +3703,14 @@ function rollupGuestBookings(accountId, periods){
       const keep = Object.values(agg).filter(a => a.year === p.year && a.month === p.month).map(a => a.productGroup);
       const stale = db.prepare('SELECT "productGroup" FROM account_transactions_monthly WHERE accountId = ? AND year = ? AND month = ? AND source = ?').all(accountId, p.year, p.month, 'guest_bookings');
       stale.forEach(srow => { if (!keep.includes(srow.productGroup)) db.prepare('DELETE FROM account_transactions_monthly WHERE accountId = ? AND year = ? AND month = ? AND "productGroup" = ?').run(accountId, p.year, p.month, srow.productGroup); });
+    });
+  }
+  else if (!consCode()){
+    // Full recompute (filters or ticks changed): a roll-up row whose customer rows are now all left out must go, or it keeps counting.
+    const kept = new Set(Object.keys(agg));
+    db.prepare('SELECT year, month, "productGroup" FROM account_transactions_monthly WHERE accountId = ? AND source = ?').all(accountId, 'guest_bookings').forEach(srow => {
+      const pg = String(aliasVal(srow, 'productGroup') || '');
+      if (!kept.has(`${srow.year}-${srow.month}-${pg.trim()}`)) db.prepare('DELETE FROM account_transactions_monthly WHERE accountId = ? AND year = ? AND month = ? AND "productGroup" = ?').run(accountId, srow.year, srow.month, pg);
     });
   }
   return { periods: touched.size, rows: Object.keys(agg).length };
@@ -17158,7 +17170,7 @@ function buildConnectedMediaContextForPrompt(accountId){
       lines.push(`- Last 90 days: ${fmt(win(f90))}`);
       const months = db.prepare(`SELECT substr(day, 1, 7) AS ym, ${src.cols} FROM ${src.table} WHERE accountid = ? GROUP BY substr(day, 1, 7) ORDER BY ym DESC LIMIT 4`).all(accountId).reverse();
       if (months.length) lines.push('- By month: ' + months.map(m => `${m.ym} $${Math.round(Number(m.sp) || 0).toLocaleString()} / ${(Number(m.imp) || 0).toLocaleString()} imp / ${(Number(m.clk) || 0).toLocaleString()} clicks`).join('; '));
-      const top = db.prepare(`SELECT ${src.camp} AS name, SUM(spend) AS sp, SUM(impressions) AS imp, SUM(clicks) AS clk FROM ${src.table} WHERE accountid = ? AND day >= ? AND day <= ? GROUP BY campaignid ORDER BY sp DESC LIMIT 5`).all(accountId, f30, to);
+      const top = db.prepare(`SELECT MAX(${src.camp}) AS name, SUM(spend) AS sp, SUM(impressions) AS imp, SUM(clicks) AS clk FROM ${src.table} WHERE accountid = ? AND day >= ? AND day <= ? GROUP BY campaignid ORDER BY sp DESC LIMIT 5`).all(accountId, f30, to);
       if (top.length) lines.push('- Top campaigns, last 30 days: ' + top.map(t => `${t.name || '(unnamed)'} $${Math.round(Number(t.sp) || 0).toLocaleString()} (${(Number(t.clk) || 0).toLocaleString()} clicks)`).join('; '));
     });
     if (!out.hasData) { out.promptBlock = '(no connected ad platform data on file yet: the client has not connected Meta or Google Ads in Train the Brain, Your connections)'; return out; }
@@ -21604,7 +21616,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-sepack-146';
+const BUILD_STAMP = '2026-12-31-sepack-150';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -24393,7 +24405,10 @@ function buildRefreshStatus(accountId){
     if (d.key === 'ga4Sources' || d.key === 'ga4Search'){ const w = ga4Weekly(accountId, d.key === 'ga4Sources' ? 'sources' : 'search'); if (w.source === 'connected'){ rows = w.rows.length; last = w.updatedAt; viaConn = true; } }
     const cadenceDays = viaConn ? 2 : d.cadence;
     if (rows > 0 && !viaConn){
+      // Ask only for date columns this table has, so a missing one is never sent to the database as a failed query.
+      let have = []; try { have = Object.keys(db.prepare(`SELECT * FROM ${d.table} WHERE ${where} LIMIT 1`).get(accountId) || {}).map(k => k.toLowerCase()); } catch (e) {}
       for (const col of ['updatedAt', 'updated_at', 'createdAt', 'uploadedAt', 'confirmedAt']){
+        if (!have.includes(col.toLowerCase())) continue;
         try { const r = db.prepare(`SELECT MAX(${col}) AS m FROM ${d.table} WHERE ${where}`).get(accountId); const v = r && (r.m !== undefined ? r.m : Object.values(r)[0]); if (v){ last = String(v); break; } } catch (e) {}
       }
     }
@@ -24726,7 +24741,22 @@ function planBaselineId(accountId, year, basis){
 }
 // The two inputs behind the plan-year column: the confirmed marketing budget and the revenue target.
 // forecast = what the plan year would return at current performance; an annual-plan figure equal to it was calculated, not set, so it is not a target.
-function planBaselinePlan(accountId, year, forecast){
+// Revenue outside sales and marketing, for the 12 months behind the previous-year column. Charter is its own line, ticked or not.
+// Additional = bookings with a counted status that the client has unticked by type, offer or another column. Unticked statuses (cancellations, holds) are never revenue.
+function planRevenueSplit(accountId, from, to){
+  const out = { charter: 0, charterInCounted: 0, additional: 0 };
+  const settings = getTransactionSettings(accountId);
+  guestBookingsCached(accountId).forEach(r => {
+    const ym = `${r.year}-${String(r.month).padStart(2, '0')}`; if (ym < from || ym > to) return;
+    if (!isValidTransactionStatus(aliasVal(r, 'bookingStatus'), settings) || !consRowOk(r)) return;
+    const rev = Number(aliasVal(r, 'grossRevenue')) || 0; const counted = rowCounts(r, settings);
+    if (/charter/i.test(String(aliasVal(r, 'bookingType') || '') + ' ' + String(r.booking_channel || ''))){ out.charter += rev; if (counted) out.charterInCounted += rev; }
+    else if (!counted) out.additional += rev;
+  });
+  Object.keys(out).forEach(k => { out[k] = Math.round(out[k]); });
+  return out;
+}
+function planBaselinePlan(accountId, year, forecast, basis){
   const one = (sql, ...p) => { try { return db.prepare(sql).get(...p); } catch (e){ console.warn('[annual-plan view]', e.message); return null; } };
   const bud = (() => { try { return planWorkingMediaBudget(accountId, year); } catch (e){ return null; } })();
   let target = null, targetSource = null;
@@ -24735,7 +24765,15 @@ function planBaselinePlan(accountId, year, forecast){
   if (target == null){ const mp = one('SELECT * FROM media_plans WHERE accountId = ? AND year = ? ORDER BY updatedAt DESC LIMIT 1', accountId, year); const v = mp ? Number(aliasVal(mp, 'grossRevenue')) : 0; if (v > 0){ target = v; targetSource = `${year} media plan`; } }
   if (target == null){ const ap = one("SELECT * FROM account_annual_plan WHERE accountId = ? AND year = ? AND kind = 'target'", accountId, year); const v = ap ? Number(aliasVal(ap, 'grossRevenue')) : 0; if (v > 0 && !(forecast != null && Math.abs(v - forecast) <= 2)){ target = v; targetSource = `${year} annual plan targets`; } }
   let through = null; try { const ms = storyTxnRows(accountId).rows.filter(r => r.year === year - 1 && r.revenue > 0).map(r => r.month); if (ms.length) through = Math.max(...ms); } catch (e){}
-  return { year, budget: bud ? bud.workingMedia : null, revenueTarget: target, targetSource, revenueThroughMonth: through };
+  let split = null, plannedAdditional = null, plannedCharter = null;
+  try {
+    let from = `${year - 1}-01`, to = `${year - 1}-12`;
+    if (basis === 'ttm'){ const ks = storyTxnRows(accountId).rows.filter(r => r.revenue > 0).map(r => r.year * 12 + r.month - 1); if (ks.length){ const last = Math.max(...ks), key = n => `${Math.floor(n / 12)}-${String(n % 12 + 1).padStart(2, '0')}`; from = key(last - 11); to = key(last); } }
+    split = planRevenueSplit(accountId, from, to);
+  } catch (e){ console.warn('[annual-plan view] revenue split:', e.message); }
+  const pr = one('SELECT "plannedAdditionalRevenue" AS a, "plannedCharterRevenue" AS c FROM account_year_results WHERE accountId = ? AND year = ?', accountId, year);
+  if (pr){ if (pr.a != null) plannedAdditional = Number(pr.a); if (pr.c != null) plannedCharter = Number(pr.c); }
+  return { split, plannedAdditional, plannedCharter, year, budget: bud ? bud.workingMedia : null, revenueTarget: target, targetSource, revenueThroughMonth: through };
 }
 function planBaselineEnsure(accountId, year, basis, force){
   const id = planBaselineId(accountId, year, basis); let row = db.prepare('SELECT * FROM plan_baseline_drafts WHERE id = ?').get(id); const fp = planBaselineFingerprint(accountId);
@@ -27164,7 +27202,7 @@ function buildRollingBudget(accountId, opts){
   const keys = []; for (let i = 0; i < 18; i++){ keys.push(`${y}-${String(m).padStart(2, '0')}`); m += 1; if (m > 12){ m = 1; y += 1; } }
   const budget = {}; let budgetNote = null;
   try {
-    const rows = db.prepare('SELECT u.year AS uyear, li.month AS lmonth, li.amount AS amt FROM marketing_budget_line_items li JOIN marketing_budget_uploads u ON u.id = li.uploadId WHERE li.accountId = ? AND u.confirmedAt IS NOT NULL AND COALESCE(u.totalOnly, 0) = 0').all(accountId);
+    const rows = db.prepare('SELECT u.year AS uyear, li.month AS lmonth, li.amount AS amt FROM marketing_budget_line_items li JOIN marketing_budget_uploads u ON u.id = li.uploadId WHERE li.accountId = ? AND u.confirmedAt IS NOT NULL AND COALESCE(u."totalOnly", 0) = 0').all(accountId);
     rows.forEach(r => { const yr = Number(aliasVal(r, 'uyear')), mi = MARKETING_BUDGET_MONTHS.indexOf(String(aliasVal(r, 'lmonth') || '').toLowerCase()); const a = Number(r.amt); if (!yr || mi < 0 || !isFinite(a)) return; const k = `${yr}-${String(mi + 1).padStart(2, '0')}`; budget[k] = (budget[k] || 0) + a; });
     if (!Object.keys(budget).length) budgetNote = 'No monthly budget is on file. Upload a Marketing Budget with month columns to compare.';
   } catch (e) { budgetNote = 'The budget could not be read.'; }
@@ -29172,7 +29210,7 @@ function alertTable(){
   createTableIfNeeded(`CREATE TABLE IF NOT EXISTS client_alerts (sig TEXT NOT NULL, at TEXT NOT NULL, source TEXT, client TEXT, message TEXT, emailed INTEGER)`);
   alertTableReady = true;
 }
-// One email per problem per hour, and no more than 30 a day.
+// One email per problem per hour, and no more than 100 a day.
 function alertAllow(sig, source, client, message){
   const now = Date.now();
   if (now - (alertSeen.get(sig) || 0) < 3600000) return false;
@@ -29183,7 +29221,7 @@ function alertAllow(sig, source, client, message){
     const hourAgo = new Date(now - 3600000).toISOString(), dayAgo = new Date(now - 86400000).toISOString();
     const same = db.prepare('SELECT COUNT(*) AS n FROM client_alerts WHERE sig = ? AND at > ? AND emailed = 1').get(sig, hourAgo);
     const day = db.prepare('SELECT COUNT(*) AS n FROM client_alerts WHERE at > ? AND emailed = 1').get(dayAgo);
-    const ok = !Number(same && same.n) && Number((day && day.n) || 0) < 30;
+    const ok = !Number(same && same.n) && Number((day && day.n) || 0) < 100;
     db.prepare('INSERT INTO client_alerts (sig, at, source, client, message, emailed) VALUES (?,?,?,?,?,?)').run(sig, new Date(now).toISOString(), source, client, message, ok ? 1 : 0);
     return ok;
   } catch (e){ return true; } // the database itself may be the problem
@@ -64483,10 +64521,15 @@ Submit the rewritten copy with the submit_copy tool.`;
         transactions: 'transactions' in body ? transactions : (existing ? existing.transactions : null),
         notes: 'notes' in body ? (body.notes || null) : (existing ? existing.notes : null)
       };
+      // Planned additional and charter revenue (the plan year's own figures). Only the fields sent are changed.
+      let extra; try { extra = ['plannedAdditionalRevenue', 'plannedCharterRevenue'].filter(k => k in body).map(k => [k, numOrNull(body[k], k)]); }
+      catch (e){ return sendJson(res, 400, { error: e.message }); }
+      const saveExtra = () => extra.forEach(([k, v]) => db.prepare(`UPDATE account_year_results SET "${k}" = ? WHERE accountId = ? AND year = ?`).run(v, accountId, year));
       // 2026-09-14 fix — same plannedRevenue quoting bug as the GET above,
       // this time on the write path (UPDATE SET / INSERT column list).
       if (existing) db.prepare('UPDATE account_year_results SET grossRevenue = ?, "plannedRevenue" = ?, transactions = ?, notes = ?, updatedAt = ? WHERE accountId = ? AND year = ?').run(next.grossRevenue, next.plannedRevenue, next.transactions, next.notes, now, accountId, year);
       else db.prepare('INSERT INTO account_year_results (accountId, year, grossRevenue, "plannedRevenue", transactions, notes, updatedAt) VALUES (?, ?, ?, ?, ?, ?, ?)').run(accountId, year, next.grossRevenue, next.plannedRevenue, next.transactions, next.notes, now);
+      saveExtra();
       return sendJson(res, 200, Object.assign({ accountId, year, updatedAt: now }, next));
     }
 
@@ -66480,8 +66523,8 @@ Submit the rewritten copy with the submit_copy tool.`;
         const u = new URL(req.url, 'http://localhost'); const body = req.method === 'POST' ? (await readBody(req) || {}) : {};
         const basis = (body.basis || u.searchParams.get('basis')) === 'calendar' ? 'calendar' : 'ttm';
         const yq = parseInt(body.year || u.searchParams.get('year'), 10); const year = Number.isFinite(yq) ? yq : new Date().getUTCFullYear();
-        const shown = (row) => { const v = planBaselineView(row, actor.canActivate); const b = v.cells.grossRevenue, w = v.cells.workingMedia; let p = planBaselinePlan(accountId, year, null);
-          if (p.budget > 0 && b && b.value != null && w && w.value > 0) p = planBaselinePlan(accountId, year, Math.round(b.value * p.budget / w.value));
+        const shown = (row) => { const v = planBaselineView(row, actor.canActivate); const b = v.cells.grossRevenue, w = v.cells.workingMedia; let p = planBaselinePlan(accountId, year, null, row && row.basis);
+          if (p.budget > 0 && b && b.value != null && w && w.value > 0) p = planBaselinePlan(accountId, year, Math.round(b.value * p.budget / w.value), row && row.basis);
           return Object.assign(v, { plan: p }); };
         if (req.method === 'GET' && parts.length === 5) return sendJson(res, 200, shown(planBaselineEnsure(accountId, year, basis, false)));
         if (req.method === 'POST' && parts.length === 6){
@@ -69386,10 +69429,6 @@ function startWeeklyJobs(){
 // ===== end weekly jobs =====
 
 if (require.main === module) {
-  setTimeout(() => {
-    try { alertTable(); const had = db.prepare("SELECT COUNT(*) AS n FROM client_alerts WHERE source = 'start-up' AND message = ?").get('Error alerts are on (' + BUILD_STAMP.split('-').pop() + ')'); if (Number(had && had.n)) return; } catch (e){}
-    alertSend({ source: 'start-up', message: 'Error alerts are on (' + BUILD_STAMP.split('-').pop() + ')', subject: 'Verilume: error alerts are on', plain: true });
-  }, 30000 + Math.floor(Math.random() * 20000)).unref();
   const server = http.createServer(handleRequest);
   const PORT = process.env.PORT || 8787;
   process.on('SIGTERM', () => vlHandleStop('SIGTERM')); process.on('SIGINT', () => vlHandleStop('SIGINT'));
