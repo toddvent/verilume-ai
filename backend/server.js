@@ -21601,7 +21601,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-sepack-141';
+const BUILD_STAMP = '2026-12-31-sepack-143';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -26850,15 +26850,20 @@ function r1PaidChoice(accountId){
 // Loads each source once, then r1Window() adds it up for any span of days.
 function r1Data(accountId){
   const n = v => Number(v) || 0;
-  const D = { plans: {}, budgetFiles: [], work: {}, spend: {}, spendImp: {}, camps: [], ga4: [], leads: [], calls: [], tx: [], callClasses: [] };
+  const D = { plans: {}, impHistory: {}, impAgency: {}, budgetFiles: [], work: {}, spend: {}, spendImp: {}, camps: [], ga4: [], leads: [], calls: [], tx: [], callClasses: [] };
   db.prepare("SELECT * FROM account_annual_plan WHERE accountId = ? AND kind = 'target'").all(accountId).forEach(t => { D.plans[n(t.year)] = t; });
   // Working media budget by month and spend by month, from the same layer the budget reports use: the latest confirmed
   // budget for each year, and campaign-recognized spend (agency figures never count in a budget view without a campaign).
   try { D.work = sotBudgetMonthly(accountId, { working: true }); D.budgetFiles = sotBudgetUploads(accountId); } catch (e){ console.warn('[report-1] budget:', e.message); }
   try { D.spend = Object.assign({}, sotCampaignSpendMonthly(accountId)); } catch (e){ console.warn('[report-1] spend:', e.message); }
   try {
-    getEffectiveMmmTotals(accountId).totals.forEach(t => { const k = String(t.periodLabel || ''); if (!/^\d{4}-\d{2}$/.test(k)) return;
+    const eff = getEffectiveMmmTotals(accountId);
+    eff.totals.forEach(t => { const k = String(t.periodLabel || ''); if (!/^\d{4}-\d{2}$/.test(k)) return;
       if (Number(t.impressions) > 0) D.spendImp[k] = (D.spendImp[k] || 0) + Number(t.impressions); });
+    // Where the impressions came from, for the note on the report.
+    const manualKeys = new Set();
+    (eff.manualRows || []).forEach(r => { manualKeys.add(r.periodLabel + '||' + r.channel); const v = Number(r.impressions); if (v > 0) D.impHistory[r.periodLabel] = (D.impHistory[r.periodLabel] || 0) + v; });
+    (eff.digitalTotals || []).forEach(d => { const k = d.year + '-' + String(d.month).padStart(2, '0'); const v = Number(d.impressions); if (v > 0 && !manualKeys.has(k + '||' + d.channel)) D.impAgency[k] = (D.impAgency[k] || 0) + v; });
   } catch (e){ console.warn('[report-1] media spend:', e.message); }
   // Campaigns: budget and impressions. Results where they are loaded, otherwise what was planned.
   const sums = (sql) => { const out = {}; try { db.prepare(sql).all(accountId).forEach(r => { out[aliasVal(r, 'campaignId')] = { spend: r.spend, imp: r.imp }; }); } catch (e){ console.warn('[report-1] campaign lines:', e.message); } return out; };
@@ -27006,6 +27011,14 @@ function r1Story(D, from, end){
     r.rollFromBudget = rows.slice(Math.max(0, i - 2), i + 1).some(x => x.fromBudget);
     keys.forEach(f => ['actual', 'plan'].forEach(t => { const v = rows.slice(Math.max(0, i - 2), i + 1).map(x => x[t][f]); r.roll[t][f] = (i < 2 || v.some(x => x == null)) ? null : v.reduce((a, b) => a + b, 0); }));
   });
+  const chart = rows.map(r => ({ month: r.month, actual: r.actual, plan: r.plan, fromBudget: r.fromBudget }));
+  const em = end.slice(0, 7);
+  if (Number(end.slice(8, 10)) < r1Dim(Number(end.slice(0, 4)), Number(end.slice(5, 7)))){
+    const w = r1Window(D, em + '-01', end);
+    const row = { month: em, partial: true, actual: {}, plan: {}, fromBudget: w.monthsFromBudget > 0 };
+    keys.forEach(f => { row.actual[f] = w.actual[f] == null ? null : Math.round(w.actual[f]); row.plan[f] = w.plan[f] == null ? null : Math.round(w.plan[f]); });
+    chart.push(row);
+  }
   let headline;
   if (pattern.status === 'short') headline = 'Not enough history yet to look for a pattern. ' + pattern.monthsWithBoth + ' month' + (pattern.monthsWithBoth === 1 ? ' has' : 's have') + ' both spend and revenue, and at least 12 are needed.';
   else if (pattern.status === 'season') headline = 'Spend and revenue rise and fall together, but the pattern does not hold against the same months a year earlier. It may be the season, not the spend.';
@@ -27017,12 +27030,12 @@ function r1Story(D, from, end){
   const fromBudget = shown.filter(r => r.fromBudget).length;
   const method = [
     'Spend: each month uses the media spend on file (campaigns and uploaded spend history; agency figures with no campaign are not counted). Where that differs from your marketing budget by more than 5%, or there is no spend on file, the working media budget is used.' + (shown.length ? ' ' + fromBudget + ' of the ' + shown.length + ' months on your dates use the budget.' : ''),
-    'Trend: the chart follows your selected dates. Each point is the total of the 90 days (three months) ending that month, set against the annual plan where one is on file. The month in progress is left out.',
+    'Trend: the chart follows your selected dates. Each point is one month, and the total at the right is for those months, set against the annual plan where one is on file. The month in progress is shown to date and is not used to read the delay.' + (pattern.status === 'found' && pattern.lagDays ? ' The shaded areas show a 90-day spend window and the revenue window that follows it.' : ''),
     'History: the delay is read from ' + pattern.monthsWithBoth + ' months' + (patternSpan ? ', ' + patternSpan : '') + ', because a pattern needs at least 12.' + (budgetYears.size ? ' Years with no monthly budget on file are left out.' : ''),
     'Delay: we compare each month\'s spend with revenue 0, 30, 60 and 90 days later and report a pattern only when it is unlikely to be chance' + (pattern.seasonChecked ? ' and it holds against the same months a year earlier.' : '. With less than two years of history, season and spend cannot be fully separated.'),
     'Revenue is counted when it is booked. This shows that revenue followed spend. It does not prove the spend caused it, and it includes revenue from all sources.'
   ];
-  return { from: from.slice(0, 7), rows, pattern, headline, method, monthsFromBudget: fromBudget };
+  return { from: from.slice(0, 7), chart, rows, pattern, headline, method, monthsFromBudget: fromBudget };
 }
 // [measure key, label, unit, KPI key, KPI label, KPI unit]
 const R1_ROWS = [
@@ -27046,6 +27059,21 @@ function buildReport1(accountId, from, to, view, cmpFrom, cmpTo){
   if (cmp) out.compare = { from: cmpFrom, to: cmpTo };
   const rnd = (v, unit, kpi) => v == null || !isFinite(v) ? null : (kpi ? Math.round(v * 100) / 100 : Math.round(v));
   const allBudget = cur.monthsWithSpend > 0 && cur.monthsFromBudget === cur.monthsWithSpend;
+  // Where transactions are loaded only to an earlier month, transactions, revenue, cost per transaction and ROAS are
+  // measured to that month, with spend and plan for the same dates, so nothing is set against months with no transactions.
+  const txKeys = D.tx.map(r => Number(r.year) + '-' + String(Number(r.month)).padStart(2, '0')).sort();
+  const txLast = txKeys.length ? txKeys[txKeys.length - 1] : null;
+  const txEnd = txLast ? txLast + '-' + String(r1Dim(Number(txLast.slice(0, 4)), Number(txLast.slice(5, 7)))).padStart(2, '0') : null;
+  if (txEnd && txEnd < end && txEnd >= from){
+    const w = r1Window(D, from, txEnd, view);
+    ['cpt', 'roas'].forEach(k => { cur.actual[k] = w.actual[k]; });
+    ['transactions', 'revenue', 'cpt', 'roas'].forEach(k => { cur.plan[k] = w.plan[k]; });
+    if (cmp){
+      const c = r1Window(D, cmpFrom, pdAddDays(cmpTo, -pdDaysBetween(txEnd, end)), view);
+      ['transactions', 'revenue', 'cpt', 'roas'].forEach(k => { cmp.actual[k] = c.actual[k]; });
+    }
+    out.transactionsThrough = txLast;
+  }
   const line = (key, label, unit, isKpi) => {
     const actual = rnd(cur.actual[key], unit, isKpi), plan = rnd(cur.plan[key], unit, isKpi);
     const before = cmp ? rnd(cmp.actual[key], unit, isKpi) : null;
@@ -27059,6 +27087,22 @@ function buildReport1(accountId, from, to, view, cmpFrom, cmpTo){
   const l = out.lines.find(x => x.key === 'engaged'); if (l) l.derivedPlan = l.plan != null;
   const bl = out.lines.find(x => x.key === 'budget'); if (bl && cur.monthsFromBudget) bl.fromBudget = { months: cur.monthsFromBudget, of: cur.monthsWithSpend };
   out.story = r1Story(D, from, end);
+  {
+    const src = { agency: 0, history: 0 };
+    for (let y = Number(from.slice(0, 4)), m = Number(from.slice(5, 7)); y + '-' + String(m).padStart(2, '0') <= end.slice(0, 7); ){
+      const k = y + '-' + String(m).padStart(2, '0'), sh = r1MonthShare(y, m, from, end);
+      src.agency += (D.impAgency[k] || 0) * sh; src.history += (D.impHistory[k] || 0) * sh; m++; if (m > 12){ m = 1; y++; }
+    }
+    const total = cur.actual.impressions || 0, camp = Math.max(0, total - src.agency - src.history);
+    const n = v => Math.round(v).toLocaleString('en-US');
+    const parts = [['agency digital reports', src.agency], ['uploaded media history', src.history], ['campaigns', camp]].filter(x => x[1] >= 1).map(x => n(x[1]) + ' from ' + x[0]);
+    out.story.method.push('Impressions: ' + (parts.length ? parts.join(', ') + ', on your selected dates.' : 'none are on file for your selected dates.') + ' Budgets carry no impressions, so any channel without a report or campaign is missing and cost per impression reads high.');
+  }
+  if (out.transactionsThrough){
+    out.lines.forEach(x => { if (['transactions', 'cpt', 'revenue', 'roas'].indexOf(x.key) >= 0) x.through = out.transactionsThrough; });
+    out.story.method.push('Transactions are loaded through ' + r1MonthName(out.transactionsThrough) + '. Transactions, revenue, cost per transaction and ROAS are measured to that month.');
+    out.notes.push('Transactions are loaded through ' + r1MonthName(out.transactionsThrough) + '. Upload the later transactions in Train the Brain to bring revenue up to the other figures.');
+  }
   out.budgetOnFile = [];
   for (let yr = Number(from.slice(0, 4)); yr <= Number(to.slice(0, 4)); yr++){
     const total = Object.keys(D.work).filter(k => k.slice(0, 4) === String(yr)).reduce((a, k) => a + D.work[k], 0);
@@ -27085,7 +27129,6 @@ function buildReport1(accountId, from, to, view, cmpFrom, cmpTo){
   if (cur.actual.calls == null && D.callClasses.length) out.notes.push('No calls are loaded.');
   if (cur.actual.transactions == null) out.notes.push('Upload transactions in Train the Brain to see transactions, revenue and ROAS.');
   if (end !== to) out.notes.push('Shown to date, through ' + end + '.');
-  out.notes.push('Impressions use what is on file for the month, otherwise planned campaign impressions.' + (cur.monthsFromBudget ? ' Where the budget stands in for spend, impressions may not cover all of it.' : ''));
   out.notes.push('Website users are daily users added up, so a repeat visitor counts more than once. Engaged users are engaged website sessions.');
   out.notes.push('Leads, calls, transactions and revenue are stored by month, so part of a month takes its share of that month.');
   return out;
