@@ -21352,7 +21352,7 @@ function fdInfer(text, card){
 }
 // Reports that already exist. Checked first so the portal does not fill with near-duplicates.
 const FD_REGISTRY = [
-  { key: 'call-center-calls', mount: 'ms-call-card', functions: ['Performance Marketing','Media Science'], roles: ['Analyst','Marketer'], title: 'Call center calls', tab: 'dataScientist', tabLabel: 'Leads & Calls', subjects: ['channel'], needs: ['list', 'compare', 'number', 'trend'], words: ['call center', 'calls', 'call volume', 'call counts', 'inbound calls', 'direct calls', 'trade calls', 'group calls', 'service calls'] },
+  { key: 'call-center-calls', mount: 'ms-call-card', functions: ['Performance Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], title: 'Call center calls', tab: 'dataScientist', tabLabel: 'Leads & Calls', subjects: ['channel'], needs: ['list', 'compare', 'number', 'trend'], words: ['call center', 'calls', 'call volume', 'call counts', 'inbound calls', 'direct calls', 'trade calls', 'group calls', 'service calls'] },
   { key: 'ga4-daily', mount: 'ga4-daily', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], title: 'Daily website traffic', tab: 'dataScientist', tabLabel: 'Google Analytics (GA4)', subjects: ['channel'], needs: ['list', 'compare', 'number'], words: ['daily website traffic', 'daily sessions', 'sessions by day', 'key events by day'] },
   { key: 'ga4-channels', mount: 'ga4-channels', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], title: 'Website traffic by channel', tab: 'dataScientist', tabLabel: 'Google Analytics (GA4)', subjects: ['channel'], needs: ['list', 'compare', 'number'], words: ['website traffic by channel', 'sessions by channel', 'channel group sessions'] },
   { key: 'ga4-campaigns', mount: 'ga4-campaigns', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], title: 'Website traffic by campaign', tab: 'dataScientist', tabLabel: 'Google Analytics (GA4)', subjects: ['channel'], needs: ['list', 'compare', 'number'], words: ['website campaigns', 'campaign sessions', 'source medium'] },
@@ -21439,7 +21439,7 @@ const FD_REGISTRY = [
   { key: 'plan-monthly', mount: 'plan-monthly', functions: ['Budgeting', 'Strategy'], roles: ['Executive', 'Marketer'], title: 'Monthly Budget by Channel', tab: 'strategy', tabLabel: 'Planning', subjects: [], needs: [], words: ['monthly budget', 'budget by month', 'monthly by channel', 'working and non-working', 'budget detail'] },
   { key: 'plan-roas', mount: 'plan-roas', functions: ['Budgeting', 'Strategy'], roles: ['Executive', 'Marketer'], title: 'ROAS', tab: 'strategy', tabLabel: 'Planning', subjects: [], needs: [], words: ['roas', 'return on ad spend', 'return on spend'] },
   { key: 'geo-top', mount: 'geo-top', functions: ['Strategy', 'Media Science'], roles: ['Executive', 'Analyst'], title: 'Geographic: customers by region, top markets, classification and territories', tab: 'dataScientist', tabLabel: 'Customers', subjects: [], needs: [], words: ['geographic', 'markets', 'region', 'territories', 'dma'] },
-  { key: 'ms-core', mount: 'ms-core', functions: ['Performance Marketing', 'Media Science'], roles: ['Analyst', 'Marketer'], title: 'Channel Results: spend, leads, calls and lead to booking by channel', tab: 'dataScientist', tabLabel: 'Digital Performance', subjects: [], needs: [], words: ['channel results', 'core elements', 'impressions', 'reach and frequency', 'cost per lead'] },
+  { key: 'ms-core', mount: 'ms-core', functions: ['Performance Marketing', 'Media Science'], roles: ['Analyst','Marketer','Executive'], title: 'Channel Results: spend, leads, calls and lead to booking by channel', tab: 'dataScientist', tabLabel: 'Digital Performance', subjects: [], needs: [], words: ['channel results', 'core elements', 'impressions', 'reach and frequency', 'cost per lead'] },
   { key: 'cx-core', mount: 'cx-core', functions: ['Creative'], roles: ['Marketer'], title: 'Creative delivery: assets due, in QA and cost per engagement', tab: 'brand', tabLabel: 'Customer Experiences', subjects: [], needs: [], words: ['creative schedule', 'customer experiences'] },
   { key: 'gp-view', mount: 'gp-view', functions: ['Performance Marketing'], roles: ['Marketer', 'Executive'], title: 'Performance and lifecycle', tab: 'marketer', tabLabel: 'Growth & Performance', subjects: [], needs: [], words: ['lifecycle', 'performance and lifecycle'] },
   { key: 'cx-media', mount: 'cx-media', functions: ['Creative', 'Performance Marketing'], roles: ['Marketer'], title: 'Creative and media together', tab: 'marketer', tabLabel: 'Growth & Performance', subjects: [], needs: [], words: ['creative and media'] },
@@ -21601,7 +21601,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-sepack-138';
+const BUILD_STAMP = '2026-12-31-sepack-140';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
