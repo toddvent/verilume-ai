@@ -21481,6 +21481,7 @@ const FD_REGISTRY = [
   { key: 'audience-growth', mount: 'strat-audience', functions: ['Strategy','Creative'], roles: ['Executive','Marketer'], title: 'Audience growth by lead type', tab: 'strategy', tabLabel: 'Strategy', subjects: ['audience'], needs: ['trend', 'compare', 'number'], words: ['audience', 'growth', 'leads', 'prospects'] },
   { key: 'forecast-vs-target', mount: 'strat-forecast', functions: ['Strategy'], roles: ['Executive'], title: 'Forecast versus target', tab: 'strategy', tabLabel: 'Strategy', subjects: ['account'], needs: ['compare', 'trend'], words: ['forecast', 'target', 'plan', 'pace', 'pacing'] },
   { key: 'channel-core', mount: null, functions: ['Performance Marketing','Media Science'], roles: ['Analyst','Marketer'], title: 'Channel Results', tab: 'dataScientist', tabLabel: 'Digital Performance', subjects: ['channel'], needs: ['list', 'compare', 'number'], words: ['channel results', 'channel', 'cost per lead', 'click rate', 'calls', 'impressions'] },
+  { key: 'direct-transactions', mount: 'direct-transactions', functions: ['Demand Creation'], roles: ['Executive'], title: 'Direct Transactions', tab: 'dataScientist', tabLabel: 'Leads & Calls', subjects: ['audience','channel'], needs: ['trend','compare','number','list'], words: ['direct transactions','direct bookings','direct share','booking channel','leads by category','demand creation'] },
   { key: 'campaign-results', mount: 'campaign-results', functions: ['Marketing','Performance Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], title: 'Campaign results', tab: 'dataScientist', tabLabel: 'Campaigns', subjects: ['campaign'], needs: ['list', 'compare'], words: ['campaign results', 'campaign performance', 'cost per lead', 'roas'] },
   { key: 'campaign-analysis', mount: 'ms-core-card', functions: ['Performance Marketing','Media Science'], roles: ['Analyst'], title: 'Analyzed campaigns: reach, frequency, ROAS', tab: 'dataScientist', tabLabel: 'Campaigns', subjects: ['campaign'], needs: ['list', 'compare'], words: ['campaign', 'roas', 'reach', 'frequency'] },
   { key: 'lead-to-booking', mount: null, functions: ['Performance Marketing'], roles: ['Analyst','Marketer'], title: 'Lead to booking by audience type', tab: 'dataScientist', tabLabel: 'Leads & Calls', subjects: ['audience'], needs: ['number', 'compare', 'list'], words: ['lead to booking', 'conversion', 'bookings', 'days to convert'] },
@@ -21664,7 +21665,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-sepack-158';
+const BUILD_STAMP = '2026-12-31-sepack-160';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -27171,7 +27172,31 @@ function r1Data(accountId){
       D.smPlan[y] = total - add - ch > 0 ? total - add - ch : null;
     } catch (e){ console.warn('[report-1] revenue plan:', e.message); }
   });
+  D.shape = {}; Object.keys(D.plans).forEach(y => { D.shape[y] = r1PlanShape(D, Number(y), new Date()); });
   return D;
+}
+// Seasonal shaping of the annual plan (Todd, 2026-12-29). Revenue and transactions follow booked sales and marketing revenue
+// month by month: each calendar month takes the latest complete month before the plan year (up to two years back). Spend,
+// impressions, traffic, leads and calls follow the plan year's budget allocation by month. Without the history or the monthly
+// budget, a measure is spread evenly and the report says so. Charter is lumpy, so it is always spread evenly.
+function r1PlanShape(D, year, now){
+  const n = v => Number(v) || 0;
+  const lastDone = now.getUTCFullYear() * 12 + now.getUTCMonth() - 1;
+  const by = {}; D.tx.forEach(r => { const i = n(r.year) * 12 + n(r.month) - 1; const a = by[i] || (by[i] = { rv: 0, t: 0 }); a.rv += n(r.rv); a.t += n(r.t); });
+  const pick = f => { const w = [], used = []; for (let m = 0; m < 12; m++){ let v = null; for (const y of [year - 1, year - 2]){ const i = y * 12 + m; if (i <= lastDone && by[i] && by[i][f] > 0){ v = by[i][f]; used.push(i); break; } } if (v == null) return null; w.push(v); } return { w, used }; };
+  const rv = pick('rv'), tx = pick('t');
+  const bud = []; for (let m = 1; m <= 12; m++) bud.push(Math.max(0, n(D.work[year + '-' + String(m).padStart(2, '0')])));
+  const budgetOk = bud.filter(v => v > 0).length >= 2;
+  const name = i => r1MonthName(Math.floor(i / 12) + '-' + String(i % 12 + 1).padStart(2, '0'));
+  return { revenue: rv && rv.w, transactions: tx && tx.w, budget: budgetOk ? bud : null,
+    revenueBasis: rv ? 'booked sales and marketing revenue by month, ' + name(Math.min(...rv.used)) + ' to ' + name(Math.max(...rv.used)) : 'an even spread, because there are not 12 months of booked revenue before ' + year,
+    budgetBasis: budgetOk ? 'the ' + year + ' budget allocation by month' : 'an even spread, because there is no ' + year + ' budget by month' };
+}
+// The share of a year's plan that falls between lo and hi (both inside that year).
+function r1PlanShare(weights, year, lo, hi){
+  const total = weights ? weights.reduce((a, b) => a + b, 0) : 0;
+  if (!(total > 0)) return (pdDaysBetween(lo, hi) + 1) / (pdDaysBetween(year + '-01-01', year + '-12-31') + 1);
+  return weights.reduce((s, w, i) => s + w * r1MonthShare(year, i + 1, lo, hi), 0) / total;
 }
 function r1Window(D, from, to, view){
   const n = v => Number(v) || 0;
@@ -27182,10 +27207,11 @@ function r1Window(D, from, to, view){
   for (let y = Number(from.slice(0, 4)); y <= Number(to.slice(0, 4)); y++){
     const t = D.plans[y]; if (!t) continue;
     const lo = (y + '-01-01') > from ? (y + '-01-01') : from, hi = (y + '-12-31') < to ? (y + '-12-31') : to; if (lo > hi) continue;
-    const sh = (pdDaysBetween(lo, hi) + 1) / (pdDaysBetween(y + '-01-01', y + '-12-31') + 1);
-    [['budget', 'workingMedia'], ['impressions', 'impressions'], ['users', 'websiteUsers'], ['prospect', 'prospectLeads'], ['growth', 'growthLeads'], ['value', 'valueLeads'], ['calls', 'directCalls'], ['transactions', 'bookings']].forEach(([k, col]) => { const v = aliasVal(t, col); if (v != null && v !== '') add(plan, k, n(v) * sh); });
-    if (D.smPlan && D.smPlan[y] != null) add(plan, 'revenue', D.smPlan[y] * sh);
-    if (D.charterPlan && D.charterPlan[y] > 0) add(plan, 'charter', D.charterPlan[y] * sh);
+    const w = (D.shape && D.shape[y]) || {};
+    const even = r1PlanShare(null, y, lo, hi), byBudget = r1PlanShare(w.budget, y, lo, hi), byRevenue = r1PlanShare(w.revenue, y, lo, hi), byTx = r1PlanShare(w.transactions || w.revenue, y, lo, hi);
+    [['budget', 'workingMedia'], ['impressions', 'impressions'], ['users', 'websiteUsers'], ['prospect', 'prospectLeads'], ['growth', 'growthLeads'], ['value', 'valueLeads'], ['calls', 'directCalls'], ['transactions', 'bookings']].forEach(([k, col]) => { const v = aliasVal(t, col); if (v != null && v !== '') add(plan, k, n(v) * (k === 'transactions' ? byTx : byBudget)); });
+    if (D.smPlan && D.smPlan[y] != null) add(plan, 'revenue', D.smPlan[y] * byRevenue);
+    if (D.charterPlan && D.charterPlan[y] > 0) add(plan, 'charter', D.charterPlan[y] * even);
   }
   if (!D.callClasses.length) plan.calls = null;
   const leadPlan = [plan.value, plan.growth, plan.prospect, plan.calls].filter(v => v != null);   // the lead total includes calls
@@ -27339,6 +27365,93 @@ const R1_ROWS = [
   ['revenue', 'Sales and marketing revenue', 'usd', 'roas', 'ROAS', 'x'],
   ['charter', 'Charter revenue', 'usd', null, null, null]
 ];
+// 2026-12-29: Direct Transactions report. Direct bookings by month, their share of sales and marketing transactions (charter left out,
+// same counted-rows rule as the other reports), and leads by category. Leads are not split by booking channel.
+function buildDirectTransactionsReport(accountId, from, to, now){
+  const d = now || new Date(), nowI = d.getUTCFullYear() * 12 + d.getUTCMonth();
+  const idx = s => /^\d{4}-\d{2}/.test(String(s || '')) ? Number(String(s).slice(0, 4)) * 12 + Number(String(s).slice(5, 7)) - 1 : null;
+  let hi = idx(to), lo = idx(from);
+  if (hi == null || hi > nowI) hi = nowI;
+  if (lo == null) lo = hi - 11;
+  if (hi - lo > 59) lo = hi - 59;
+  const NAMES = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  const label = i => NAMES[i % 12] + ' ' + Math.floor(i / 12);
+  const settings = getTransactionSettings(accountId), tx = {}; let anyChannel = false;
+  guestBookingsCached(accountId).forEach(r => {
+    if (!rowCounts(r, settings) || isCharterRow(r)) return;
+    const i = Number(r.year) * 12 + Number(r.month) - 1; const code = aliasVal(r, 'bookingCode');
+    const a = tx[i] || (tx[i] = { all: new Set(), direct: new Set(), rv: 0, drv: 0 });
+    const ch = String(r.booking_channel || '').trim(); if (ch) anyChannel = true;
+    const rv = Number(aliasVal(r, 'grossRevenue')) || 0; a.all.add(code); a.rv += rv;
+    if (/^direct\b/i.test(ch)){ a.direct.add(code); a.drv += rv; }
+  });
+  const leads = {}, cats = new Set();
+  db.prepare('SELECT * FROM account_lead_counts WHERE accountId = ?').all(accountId).forEach(r => {
+    const i = Number(r.year) * 12 + Number(r.month) - 1; const cat = String(aliasVal(r, 'leadType') || '').trim() || 'Uncategorized';
+    const m = leads[i] || (leads[i] = {}); const a = m[cat] || (m[cat] = { leads: 0, booked: 0, hasBooked: false });
+    a.leads += Number(r.count) || 0; if (r.bookings != null && r.bookings !== ''){ a.booked += Number(r.bookings) || 0; a.hasBooked = true; }
+    if (i >= lo && i <= hi) cats.add(cat);
+  });
+  const rank = c => { const k = ['high value', 'growth', 'prospect', 'registration'].indexOf(c.toLowerCase()); return k < 0 ? 9 : k; };
+  const categories = [...cats].sort((a, b) => rank(a) - rank(b) || a.localeCompare(b));
+  const months = [];
+  for (let i = lo; i <= hi; i++){
+    const a = tx[i], l = leads[i] || {};
+    months.push({ key: i, label: label(i), toDate: i === nowI, direct: a ? a.direct.size : null, all: a ? a.all.size : null,
+      share: a && a.all.size && anyChannel ? a.direct.size / a.all.size : null,
+      leads: categories.reduce((o, c) => { o[c] = l[c] ? l[c].leads : null; return o; }, {}) });
+  }
+  // Comparisons use complete months only, against the same months a year earlier.
+  const done = months.filter(m => m.key < nowI);
+  const sumTx = keys => keys.reduce((s, i) => { const a = tx[i]; if (a){ s.all += a.all.size; s.direct += a.direct.size; s.rv += a.rv; s.drv += a.drv; } return s; }, { all: 0, direct: 0, rv: 0, drv: 0 });
+  const curKeys = done.filter(m => m.all).map(m => m.key);
+  const priorOk = curKeys.length > 0 && curKeys.every(i => tx[i - 12] && tx[i - 12].all.size);
+  const cur = sumTx(curKeys), prior = priorOk ? sumTx(curKeys.map(i => i - 12)) : null;
+  const pct = x => (x * 100).toFixed(1) + '%', num = x => Math.round(x).toLocaleString('en-US'), usd = x => '$' + num(x);
+  const chg = (a, b) => (a >= b ? 'up ' : 'down ') + Math.abs(Math.round((a / b - 1) * 100)) + '%';
+  const span = keys => keys.length ? label(keys[0]) + (keys.length > 1 ? ' to ' + label(keys[keys.length - 1]) : '') : '';
+  const findings = [];
+  if (anyChannel && cur.all){
+    let s = 'Direct was ' + pct(cur.direct / cur.all) + ' of sales and marketing transactions (' + num(cur.direct) + ' of ' + num(cur.all) + '), ' + span(curKeys) + '.';
+    if (prior && prior.all){
+      s += ' A year earlier it was ' + pct(prior.direct / prior.all) + '.';
+      if (prior.direct > 0 && prior.all - prior.direct > 0) s += ' Direct transactions are ' + chg(cur.direct, prior.direct) + ' and all other transactions are ' + chg(cur.all - cur.direct, prior.all - prior.direct) + '.';
+    }
+    findings.push(s);
+    const shares = done.filter(m => m.share != null);
+    if (shares.length >= 3){
+      const sorted = shares.slice().sort((a, b) => a.share - b.share);
+      findings.push('Direct share ran from ' + pct(sorted[0].share) + ' (' + sorted[0].label + ') to ' + pct(sorted[sorted.length - 1].share) + ' (' + sorted[sorted.length - 1].label + ').');
+    }
+    if (cur.direct >= 10 && cur.all - cur.direct >= 10) findings.push('The average direct transaction was ' + usd(cur.drv / cur.direct) + '. All other sales and marketing transactions averaged ' + usd((cur.rv - cur.drv) / (cur.all - cur.direct)) + '.');
+  }
+  const doneKeys = done.map(m => m.key);
+  const categoryRows = categories.map(c => {
+    const have = doneKeys.filter(i => leads[i] && leads[i][c]);
+    const add = keys => keys.reduce((s, i) => { const x = leads[i] && leads[i][c]; if (x){ s.leads += x.leads; s.booked += x.booked; s.hasBooked = s.hasBooked || x.hasBooked; } return s; }, { leads: 0, booked: 0, hasBooked: false });
+    const a = add(have), comparable = have.length > 0 && have.every(i => leads[i - 12] && leads[i - 12][c]);
+    const p = comparable ? add(have.map(i => i - 12)) : null;
+    return { category: c, months: have.length, leads: a.leads, booked: a.hasBooked ? a.booked : null, rate: a.hasBooked && a.leads ? a.booked / a.leads : null,
+      priorLeads: p ? p.leads : null, priorRate: p && p.hasBooked && p.leads ? p.booked / p.leads : null };
+  });
+  categoryRows.forEach(r => {
+    if (!r.priorLeads) return;
+    let s = r.category + ' leads are ' + chg(r.leads, r.priorLeads) + ' on the same months a year earlier';
+    if (r.rate != null && r.priorRate != null) s += ', and ' + pct(r.rate) + ' of them have booked (was ' + pct(r.priorRate) + ')';
+    findings.push(s + '.');
+  });
+  const rated = categoryRows.filter(r => r.rate != null && r.leads >= 50);
+  if (rated.length >= 2){
+    const best = rated.slice().sort((a, b) => b.rate - a.rate)[0], big = rated.slice().sort((a, b) => b.leads - a.leads)[0];
+    if (best !== big) findings.push(best.category + ' leads book at ' + pct(best.rate) + ', against ' + pct(big.rate) + ' for ' + big.category + ', the largest category. Test moving effort toward the forms and offers that produce ' + best.category + ' leads.');
+  }
+  const notes = [];
+  if (!anyChannel) notes.push('The transaction file has no booking channel, so direct transactions cannot be separated. Add a booking channel column to the upload.');
+  if (months.some(m => m.toDate)) notes.push(label(nowI) + ' is month to date and is left out of the comparisons.');
+  notes.push('Transactions are counted by booking month. Charter and unticked bookings are left out.');
+  notes.push('Leads are all leads by category, not only those that booked direct. Recent leads have had less time to book.');
+  return { months, categories, categoryRows, findings, notes, hasChannel: anyChannel, total: sumTx(months.map(m => m.key).filter(i => tx[i])) };
+}
 function buildCampaignResultsReport(accountId, from, to){
   const num = v => (v == null || v === '' || !isFinite(Number(v))) ? null : Number(v);
   const div = (a, b) => (a != null && b > 0) ? Math.round(a / b * 100) / 100 : null;
@@ -27397,6 +27510,8 @@ function buildReport1(accountId, from, to, view, cmpFrom, cmpTo){
   {
     const y = end.slice(0, 4); const ytd = r1Window(D, y + '-01-01', end, view).actual; const full = r1Window(D, y + '-01-01', y + '-12-31', view).plan;
     out.planYear = Number(y);
+    const w = D.shape && D.shape[Number(y)];
+    out.planShape = w ? 'Plan to date is shaped by month. Revenue and transactions follow ' + w.revenueBasis + '. Spend, impressions, website users, leads and calls follow ' + w.budgetBasis + '. Charter is spread evenly.' : null;
     out.lines.forEach(l => { const a = ytd[l.key], f = full[l.key];
       l.yearPlan = rnd(f, l.unit, l.kpi); l.yearActual = rnd(a, l.unit, l.kpi);
       l.yearPct = (!l.kpi && f > 0 && a != null) ? Math.round(a / f * 100) : null; });
@@ -52314,6 +52429,13 @@ Submit your response via the campaign_intake_turn tool.`;
       let available = [];
       try { available = db.prepare('SELECT channelgroup AS g, SUM(sessions) AS sessions FROM account_ga4_daily WHERE accountid = ? GROUP BY channelgroup ORDER BY SUM(sessions) DESC').all(accountId).map(r => ({ group: r.g, sessions: Math.round(Number(r.sessions) || 0), paidByDefault: R1_PAID_GROUPS.test(String(r.g || '')) })); } catch (e){ available = []; }
       return sendJson(res, 200, { chosen: !!choice, groups: choice ? choice.groups : available.filter(a => a.paidByDefault).map(a => a.group), available, updatedAt: choice ? choice.updatedAt : null });
+    }
+    if (parts.length === 4 && parts[0] === 'api' && parts[1] === 'accounts' && parts[3] === 'direct-transactions-report' && req.method === 'GET'){
+      const accountId = decodeURIComponent(parts[2]);
+      if (!requireAccount(req, res, accountId)) return;
+      const q = new URL(req.url, 'http://x').searchParams;
+      try { return sendJson(res, 200, buildDirectTransactionsReport(accountId, pdDay(q.get('from')), pdDay(q.get('to')))); }
+      catch (e){ console.warn('[direct-transactions-report] failed:', e && e.message); return sendJson(res, 500, { error: "We're checking a process. Please check again in a few minutes." }); }
     }
     if (parts.length === 4 && parts[0] === 'api' && parts[1] === 'accounts' && parts[3] === 'campaign-results-report' && req.method === 'GET'){
       const accountId = decodeURIComponent(parts[2]);
