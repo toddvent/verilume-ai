@@ -3139,6 +3139,7 @@ ensureColumn('account_guest_bookings_staging', 'tripDays', 'REAL');
 for (const t of ['account_guest_bookings','account_guest_bookings_staging','account_guest_bookings_retired']) { try { db.exec(`ALTER TABLE ${t} ALTER COLUMN "grossRevenue" TYPE double precision, ALTER COLUMN "netRevenue" TYPE double precision`); } catch (e) { /* ok */ } }
 try { db.exec('ALTER TABLE upload_archives ADD COLUMN IF NOT EXISTS "dataB64" TEXT'); } catch (e) { /* ok */ }
 try { db.exec('CREATE TABLE IF NOT EXISTS account_guest_bookings_retired AS SELECT * FROM account_guest_bookings WHERE false'); db.exec('ALTER TABLE account_guest_bookings_retired ADD COLUMN IF NOT EXISTS "retiredAt" TEXT'); db.exec('ALTER TABLE account_guest_bookings_retired ADD COLUMN IF NOT EXISTS "retiredByBatch" TEXT'); } catch (e) { /* ok */ }
+try { ensureColumn('account_guest_bookings_retired', 'booking_channel', 'TEXT'); } catch (e) { /* ok */ }
 for (const t of ['account_guest_bookings', 'account_guest_bookings_staging']) {
   try { db.exec(`ALTER TABLE ${t} ADD COLUMN IF NOT EXISTS "bookingDay" TEXT`); } catch (e) { /* ok */ }
   try { db.exec(`ALTER TABLE ${t} ADD COLUMN IF NOT EXISTS "bookingHour" INTEGER`); } catch (e) { /* ok */ }
@@ -3160,6 +3161,8 @@ ensureColumn('account_guest_bookings_staging', 'agency_state', 'TEXT');
 ensureColumn('account_guest_bookings_staging', 'agency_postal', 'TEXT');
 ensureColumn('account_guest_bookings_staging', 'agency_country', 'TEXT');
 ensureColumn('account_guest_bookings_staging', 'agency_consortia', 'TEXT');
+// 2026-12-29 — Booking channel (Sales, Charter, Direct) from the transaction file.
+for (const tb of ['account_guest_bookings', 'account_guest_bookings_staging', 'account_guest_bookings_retired']) ensureColumn(tb, 'booking_channel', 'TEXT');
 // 2026-11-01 — the file as uploaded, kept for 180 days so the upload history can open it again.
 createTableIfNeeded(`
   CREATE TABLE IF NOT EXISTS upload_archives (
@@ -3494,7 +3497,7 @@ function isValidTransactionStatus(status, settings){
   return settings.validStatuses.includes(st);
 }
 // The columns a client can filter on, besides status. Everything is imported; these are the values the client has chosen to leave out of reports.
-const TXN_FILTER_COLUMNS = [['bookingStatus', 'Transaction status'], ['bookingType', 'Transaction type'], ['promoType', 'Offer / promo type'], ['productGroup', 'Product group'], ['creativeFocus', 'Creative focus group']];
+const TXN_FILTER_COLUMNS = [['bookingStatus', 'Transaction status'], ['bookingType', 'Transaction type'], ['promoType', 'Offer / promo type'], ['productGroup', 'Product group'], ['creativeFocus', 'Creative focus group'], ['booking_channel', 'Booking channel']];
 // 2026-12-22 — Consortium filter. A read-only account request carrying ?consortia=CODE counts only the transaction rows whose
 // agency consortia matches (value '__none__' = rows with no consortia). The choice travels in request-scoped storage so every
 // report that reads transaction rows applies it through rowCounts, and so it never leaks to another request or to uploads.
@@ -3666,7 +3669,7 @@ function rollupGuestBookings(accountId, periods){
   const where = periods && periods.length ? ` AND (${periods.map(() => '(year = ? AND month = ?)').join(' OR ')})` : '';
   const params = periods && periods.length ? periods.flatMap(p => [p.year, p.month]) : [];
   const settings = getTransactionSettings(accountId);
-  const rows = db.prepare(`SELECT year, month, "productGroup", "bookingCode", "bookingType", "promoType", "creativeFocus", "bookingStatus", "grossRevenue", "netRevenue" FROM account_guest_bookings WHERE accountId = ?${where}`).all(accountId, ...params);
+  const rows = db.prepare(`SELECT year, month, "productGroup", "bookingCode", "bookingType", "promoType", "creativeFocus", "bookingStatus", "grossRevenue", "netRevenue", booking_channel FROM account_guest_bookings WHERE accountId = ?${where}`).all(accountId, ...params);
   const agg = {};
   rows.forEach(r0 => {
     // Postgres folds camelCase column names to lowercase; read both spellings.
@@ -14261,7 +14264,7 @@ async function geoParseIntent(question, categoryNames){
 // Weekly booking counts for a group of markets, from the booking history (distinct bookings per Monday week).
 function geoWeeklyBookings(accountId, testCodes, controlCodes){
   const settings = getTransactionSettings(accountId);
-  const rows = db.prepare('SELECT year, month, "bookingDate", "bookingCode", "bookingStatus", "bookingType", "promoType", "productGroup", "creativeFocus", "guestPostalCode", agency_consortia FROM account_guest_bookings WHERE accountId = ?').all(accountId);
+  const rows = db.prepare('SELECT year, month, "bookingDate", "bookingCode", "bookingStatus", "bookingType", "promoType", "productGroup", "creativeFocus", "guestPostalCode", agency_consortia, booking_channel FROM account_guest_bookings WHERE accountId = ?').all(accountId);
   const zips = new Set(); rows.forEach(r => { const z = String(aliasVal(r, 'guestPostalCode') || '').trim(); if (z) zips.add(z); });
   const keyOf = {}; const normZ = Array.from(zips); normZ.forEach(z => { const g = normalizeGeoKey(z, 'US'); if (g && !/^DMA:/.test(g.key)) keyOf[z] = g.key; });
   const keys = Array.from(new Set(Object.values(keyOf))).map(k => String(k).padStart(5, '0'));
@@ -14788,7 +14791,7 @@ function geoBookingFingerprint(accountId){
 // Distinct transactions (booking codes) per market and product group, inside the upload's own date window.
 function geoBookingsByDmaGroup(accountId, audit){
   const settings = getTransactionSettings(accountId);
-  const all = db.prepare('SELECT year, month, "bookingDate", "bookingCode", "bookingStatus", "bookingType", "promoType", "productGroup", "creativeFocus", "guestPostalCode", agency_consortia FROM account_guest_bookings WHERE accountId = ?').all(accountId);
+  const all = db.prepare('SELECT year, month, "bookingDate", "bookingCode", "bookingStatus", "bookingType", "promoType", "productGroup", "creativeFocus", "guestPostalCode", agency_consortia, booking_channel FROM account_guest_bookings WHERE accountId = ?').all(accountId);
   const from = audit && audit.dateFrom ? String(audit.dateFrom).slice(0, 10) : null, to = audit && audit.dateTo ? String(audit.dateTo).slice(0, 10) : null;
   const dateOf = r => { const d = String(aliasVal(r, 'bookingDate') || ''); if (/^\d{4}-\d{2}-\d{2}/.test(d)) return d.slice(0, 10); if (r.year && r.month) return `${r.year}-${String(r.month).padStart(2, '0')}-15`; return null; };
   const zips = new Set(); all.forEach(r => { const z = String(aliasVal(r, 'guestPostalCode') || '').trim(); if (z) zips.add(z); });
@@ -21601,7 +21604,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-sepack-144';
+const BUILD_STAMP = '2026-12-31-sepack-145';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -21877,6 +21880,7 @@ const DQ_DIMS = {
   creativeFocus: { label: 'Creative focus group', col: 'creativeFocus', syn: ['creative focus groups', 'creative focus group', 'creative focus', 'focus groups', 'focus group'] },
   promoType: { label: 'Offer / promo type', col: 'promoType', syn: ['offer type', 'promo type', 'promotion type', 'promotion', 'promo', 'offer'] },
   bookingType: { label: 'Transaction type', col: 'bookingType', syn: ['transaction type', 'booking type', 'order type'] },
+  bookingChannel: { label: 'Booking channel', col: 'bookingChannel', syn: ['booking channels', 'booking channel', 'sales channels', 'sales channel'] },
   bookingStatus: { label: 'Transaction status', col: 'bookingStatus', syn: ['transaction status', 'booking status', 'status'] },
   guestState: { label: 'Customer state', col: 'guestState', syn: ['customer state', 'guest state', 'state', 'states'] },
   consortium: { label: 'Consortium', col: 'consortium', syn: ['consortium codes', 'consortium code', 'consortia', 'consortium', 'agency consortium', 'agency consortia', 'by consortium'] },
@@ -21893,7 +21897,7 @@ const DQ_DIMS = {
   orderSizeGroup: { label: 'Order size group', derived: 'orderSize', syn: ['order size group', 'order size groups', 'order size bucket'], natural: true },
   leadDaysGroup: { label: 'Sale-to-service window', derived: 'leadDays', syn: ['lead time group', 'booking window group'], natural: true }
 };
-const DQ_FILTER_DIMS = ['productGroup', 'creativeFocus', 'promoType', 'bookingType', 'bookingStatus', 'consortium', 'guestState', 'guestCountry', 'generation', 'ageBand'];
+const DQ_FILTER_DIMS = ['productGroup', 'creativeFocus', 'promoType', 'bookingType', 'bookingChannel', 'bookingStatus', 'consortium', 'guestState', 'guestCountry', 'generation', 'ageBand'];
 const DQ_AGG_LABEL = { avg: 'Average', sum: 'Total', median: 'Median', min: 'Lowest', max: 'Highest', count: 'Count of', ratio: '' };
 // Draft vocabulary for the order-size column by industry. The client's own label (from the upload mapping) always comes first.
 const DQ_ORDER_SIZE_VOCAB = {
@@ -21982,7 +21986,7 @@ function dqLoadTransactions(accountId){
       let lead = null; if (bd && sd){ const d = (new Date(sd) - new Date(bd)) / 86400000; if (Number.isFinite(d) && d >= 0 && d < 1500) lead = d; }
       const bday = String(aliasVal(r0, 'bookingDay') || '').slice(0, 10); const bh = aliasVal(r0, 'bookingHour'); const dayStr = /^\d{4}-\d{2}-\d{2}$/.test(bday) ? bday : bd;
       t = { code, date: dayStr, hour: (bh === null || bh === undefined || bh === '' || !Number.isFinite(Number(bh))) ? null : String(Number(bh)).padStart(2, '0') + ':00', weekday: /^\d{4}-\d{2}-\d{2}$/.test(dayStr) ? ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][new Date(dayStr + 'T00:00:00Z').getUTCDay()] : null, year: Number(aliasVal(r0, 'year')) || (bd ? Number(bd.slice(0, 4)) : null), month: Number(aliasVal(r0, 'month')) || (bd ? Number(bd.slice(5, 7)) : null),
-        productGroup: aliasVal(r0, 'productGroup'), creativeFocus: aliasVal(r0, 'creativeFocus'), promoType: aliasVal(r0, 'promoType'), bookingType: aliasVal(r0, 'bookingType'), bookingStatus: aliasVal(r0, 'bookingStatus'),
+        productGroup: aliasVal(r0, 'productGroup'), creativeFocus: aliasVal(r0, 'creativeFocus'), promoType: aliasVal(r0, 'promoType'), bookingType: aliasVal(r0, 'bookingType'), bookingStatus: aliasVal(r0, 'bookingStatus'), bookingChannel: aliasVal(r0, 'booking_channel'),
         consortium: String(aliasVal(r0, 'agency_consortia') || '').trim() || null, guestState: aliasVal(r0, 'guestState'), guestCountry: aliasVal(r0, 'guestCountry'), generation: aliasVal(r0, 'generation'), age: null, ageBand: null,
         serviceDate: svc, serviceYear: svc ? Number(svc.slice(0, 4)) : null, serviceMonth: svc ? Number(svc.slice(5, 7)) : null,
         delivered: svc ? svc <= todayIso : null, deliveryStatus: svc ? (svc <= todayIso ? 'Delivered' : 'Not yet delivered') : '(no service date)',
@@ -22412,6 +22416,7 @@ function dqRecipes(vocab){
     R(`Average ${o} by month`, { measure: 'orderSize', agg: 'avg', by: ['month'] }),
     R(`Revenue per ${o.replace(/s$/, '')} by product group`, { measure: 'revenuePerUnit', agg: 'ratio', by: ['productGroup'] }),
     R('Total revenue by creative focus group, compared with last year', { measure: 'revenue', agg: 'sum', by: ['creativeFocus'], compare: 'priorYear' }),
+    R('Total revenue by booking channel', { measure: 'revenue', agg: 'sum', by: ['bookingChannel'] }),
     R('Average revenue per transaction by offer or promo type', { measure: 'revenue', agg: 'avg', by: ['promoType'] }),
     R('Transactions by month', { measure: 'transactions', agg: 'count', by: ['month'] }),
     R('Average days from sale to service by product group', { measure: 'leadDays', agg: 'avg', by: ['productGroup'] }),
@@ -24211,7 +24216,7 @@ function buildCreativeMedia(accountId, opts){
   let focusRows = [];
   try {
     const settings = getTransactionSettings(accountId); const g = {};
-    db.prepare('SELECT year, month, "creativeFocus", "bookingCode", "bookingStatus", "bookingType", "promoType", "productGroup", "grossRevenue", agency_consortia FROM account_guest_bookings WHERE accountId = ?').all(accountId).forEach(r => {
+    db.prepare('SELECT year, month, "creativeFocus", "bookingCode", "bookingStatus", "bookingType", "promoType", "productGroup", "grossRevenue", agency_consortia, booking_channel FROM account_guest_bookings WHERE accountId = ?').all(accountId).forEach(r => {
       if (!wset.has(key(r.year, r.month))) return; if (!rowCounts(r, settings)) return;
       const cf = String(aliasVal(r, 'creativeFocus') || '').trim() || 'Unassigned'; const x = g[cf] = g[cf] || { creativeFocus: cf, codes: new Set(), gross: 0 };
       x.codes.add(aliasVal(r, 'bookingCode')); x.gross += Number(aliasVal(r, 'grossRevenue')) || 0; });
@@ -42003,7 +42008,7 @@ function productAgeInsight(g, focusList){
 function productTxnStats(accountId){
   const settings = getTransactionSettings(accountId);
   let rows = [];
-  try { rows = db.prepare('SELECT year, month, "productGroup", "bookingCode", "bookingType", "promoType", "creativeFocus", "bookingStatus", "grossRevenue", "netRevenue", age, "tripDays", "creativeFocus", "bookingDate", "sailDate", agency_consortia FROM account_guest_bookings WHERE accountId = ?').all(accountId); } catch (e){ rows = []; }
+  try { rows = db.prepare('SELECT year, month, "productGroup", "bookingCode", "bookingType", "promoType", "creativeFocus", "bookingStatus", "grossRevenue", "netRevenue", age, "tripDays", "creativeFocus", "bookingDate", "sailDate", agency_consortia, booking_channel FROM account_guest_bookings WHERE accountId = ?').all(accountId); } catch (e){ rows = []; }
   const kept = rows.filter(r0 => rowCounts(r0, settings)).map(r0 => ({ ym: Number(r0.year) * 12 + Number(r0.month) - 1, year: Number(r0.year), month: Number(r0.month), group: String(aliasVal(r0, 'productGroup') || '').trim(), code: String(aliasVal(r0, 'bookingCode') || ''), gross: Number(aliasVal(r0, 'grossRevenue')) || 0, age: Number(aliasVal(r0, 'age')) || 0, days: Number(aliasVal(r0, 'tripDays')) || 0, lead: (() => { const tm = v => { if (!v) return NaN; if (v instanceof Date) return v.getTime(); const t = Date.parse(String(v).slice(0, 10)); return t; }; const d = (tm(aliasVal(r0, 'sailDate')) - tm(aliasVal(r0, 'bookingDate'))) / 86400000; return Number.isFinite(d) && d >= 0 && d < 1500 ? Math.round(d) : null; })(), focus: (() => { const f = String(aliasVal(r0, 'creativeFocus') || '').trim().toUpperCase(); return /^SOUTH AMERICA/.test(f) ? 'ANTARCTICA' : f; })() }));
   if (!kept.length) return { hasData: false, groups: [] };
   const last = Math.max.apply(null, kept.map(r => r.ym)), first = last - 23; // trailing 24 months
@@ -42440,7 +42445,7 @@ const PRICE_MATCH_NOTES = [
 ];
 function atlasPriceSide(accountId){
   let rows = [];
-  try { rows = db.prepare('SELECT "creativeFocus", "sailDate", "grossRevenue", "tripDays", "bookingStatus", "bookingType", "promoType", "productGroup", agency_consortia FROM account_guest_bookings WHERE accountId = ? AND "sailDate" IS NOT NULL AND "tripDays" > 0 AND "grossRevenue" > 0').all(accountId); } catch (e){ return []; }
+  try { rows = db.prepare('SELECT "creativeFocus", "sailDate", "grossRevenue", "tripDays", "bookingStatus", "bookingType", "promoType", "productGroup", agency_consortia, booking_channel FROM account_guest_bookings WHERE accountId = ? AND "sailDate" IS NOT NULL AND "tripDays" > 0 AND "grossRevenue" > 0').all(accountId); } catch (e){ return []; }
   const settings = getTransactionSettings(accountId);
   const from = new Date().toISOString().slice(0, 7);
   const by = {};
@@ -62987,7 +62992,7 @@ Submit the rewritten copy with the submit_copy tool.`;
     // zips. Preview first (what is in scope), then commit.
     const bkScope = (accountId, q) => {
       const settings = getTransactionSettings(accountId);
-      const all = db.prepare('SELECT year, month, "bookingDate", "bookingCode", "bookingStatus", "bookingType", "promoType", "productGroup", "creativeFocus", "guestPostalCode", "guestCountry", "grossRevenue", agency_consortia FROM account_guest_bookings WHERE accountId = ?').all(accountId);
+      const all = db.prepare('SELECT year, month, "bookingDate", "bookingCode", "bookingStatus", "bookingType", "promoType", "productGroup", "creativeFocus", "guestPostalCode", "guestCountry", "grossRevenue", agency_consortia, booking_channel FROM account_guest_bookings WHERE accountId = ?').all(accountId);
       const from = q.from ? String(q.from).slice(0, 10) : null, to = q.to ? String(q.to).slice(0, 10) : null;
       const groups = q.productGroups ? String(q.productGroups).split('|').filter(Boolean).map(x => x.trim().toLowerCase()) : null;
       const dateOf = r => { const d = String(aliasVal(r, 'bookingDate') || ''); if (/^\d{4}-\d{2}-\d{2}/.test(d)) return d.slice(0, 10); if (r.year && r.month) return `${r.year}-${String(r.month).padStart(2, '0')}-15`; return null; };
@@ -65616,9 +65621,9 @@ Submit the rewritten copy with the submit_copy tool.`;
       const batchId = String(body.batchId || '').trim() || `gb_${Date.now()}`;
       const now = new Date().toISOString();
       if (body.cancel){ try { db.prepare('DELETE FROM account_guest_bookings_staging WHERE accountId = ? AND "uploadBatchId" = ?').run(accountId, batchId); } catch (e){ /* nothing staged */ } return sendJson(res, 200, { accountId, batchId, cancelled: true }); }
-      const GB_COLS = 34, GB_PER_STMT = 150;
-      const gbColList = `(accountId, "bookingCode", "guestSeq", "bookingDate", year, month, "bookingType", "bookingClass", "marketingAttributable", "promoType", "bookingStatus", "sailDate", age, generation, "guestState", "guestPostalCode", "guestCountry", "grossRevenue", "netRevenue", "productGroup", "creativeFocus", "tripDays", "bookingDay", "bookingHour", agency_code, agency_name, agency_street, agency_city, agency_state, agency_postal, agency_country, agency_consortia, "uploadBatchId", updatedAt)`;
-      const gbUpdate = `"bookingDate" = excluded."bookingDate", year = excluded.year, month = excluded.month, "bookingType" = excluded."bookingType", "bookingClass" = excluded."bookingClass", "marketingAttributable" = excluded."marketingAttributable", "promoType" = excluded."promoType", "bookingStatus" = excluded."bookingStatus", "sailDate" = excluded."sailDate", age = excluded.age, generation = excluded.generation, "guestState" = excluded."guestState", "guestPostalCode" = excluded."guestPostalCode", "guestCountry" = excluded."guestCountry", "grossRevenue" = excluded."grossRevenue", "netRevenue" = excluded."netRevenue", "productGroup" = excluded."productGroup", "creativeFocus" = excluded."creativeFocus", "tripDays" = excluded."tripDays", "bookingDay" = excluded."bookingDay", "bookingHour" = excluded."bookingHour", agency_code = excluded.agency_code, agency_name = excluded.agency_name, agency_street = excluded.agency_street, agency_city = excluded.agency_city, agency_state = excluded.agency_state, agency_postal = excluded.agency_postal, agency_country = excluded.agency_country, agency_consortia = excluded.agency_consortia, "uploadBatchId" = excluded."uploadBatchId", updatedAt = excluded.updatedAt`;
+      const GB_COLS = 35, GB_PER_STMT = 150;
+      const gbColList = `(accountId, "bookingCode", "guestSeq", "bookingDate", year, month, "bookingType", "bookingClass", "marketingAttributable", "promoType", "bookingStatus", "sailDate", age, generation, "guestState", "guestPostalCode", "guestCountry", "grossRevenue", "netRevenue", "productGroup", "creativeFocus", "tripDays", "bookingDay", "bookingHour", agency_code, agency_name, agency_street, agency_city, agency_state, agency_postal, agency_country, agency_consortia, booking_channel, "uploadBatchId", updatedAt)`;
+      const gbUpdate = `booking_channel = excluded.booking_channel, "bookingDate" = excluded."bookingDate", year = excluded.year, month = excluded.month, "bookingType" = excluded."bookingType", "bookingClass" = excluded."bookingClass", "marketingAttributable" = excluded."marketingAttributable", "promoType" = excluded."promoType", "bookingStatus" = excluded."bookingStatus", "sailDate" = excluded."sailDate", age = excluded.age, generation = excluded.generation, "guestState" = excluded."guestState", "guestPostalCode" = excluded."guestPostalCode", "guestCountry" = excluded."guestCountry", "grossRevenue" = excluded."grossRevenue", "netRevenue" = excluded."netRevenue", "productGroup" = excluded."productGroup", "creativeFocus" = excluded."creativeFocus", "tripDays" = excluded."tripDays", "bookingDay" = excluded."bookingDay", "bookingHour" = excluded."bookingHour", agency_code = excluded.agency_code, agency_name = excluded.agency_name, agency_street = excluded.agency_street, agency_city = excluded.agency_city, agency_state = excluded.agency_state, agency_postal = excluded.agency_postal, agency_country = excluded.agency_country, agency_consortia = excluded.agency_consortia, "uploadBatchId" = excluded."uploadBatchId", updatedAt = excluded.updatedAt`;
       // Continue guestSeq numbering across chunks of the same upload (read from the stage).
       const seqRows = rowsIn.length ? db.prepare('SELECT "bookingCode", MAX("guestSeq") AS maxSeq FROM account_guest_bookings_staging WHERE accountId = ? AND "uploadBatchId" = ? GROUP BY "bookingCode"').all(accountId, batchId) : [];
       const seq = {}; seqRows.forEach(r => { seq[aliasVal(r, 'bookingCode')] = Number(aliasVal(r, 'maxSeq')) || 0; });
@@ -65637,7 +65642,7 @@ Submit the rewritten copy with the submit_copy tool.`;
         pending.push(accountId, code, seq[code], w.iso, year, month, r.bookingType != null ? String(r.bookingType).trim() : null, cls.bookingClass, cls.marketingAttributable,
           r.promoType != null ? String(r.promoType).trim() : null, r.bookingStatus != null ? String(r.bookingStatus).trim() : null, sail && !isNaN(sail) ? sail.toISOString() : null,
           numOrNull(r.age), generationForAge(numOrNull(r.age), year), r.guestState != null ? String(r.guestState).trim() : null, r.guestPostalCode != null ? String(r.guestPostalCode).trim() : null, r.guestCountry != null ? String(r.guestCountry).trim() : null,
-          numOrNull(r.grossRevenue), numOrNull(r.netRevenue), r.productGroup != null ? String(r.productGroup).trim() : '', r.creativeFocus != null ? String(r.creativeFocus).trim() : null, (() => { const t = numOrNull(r.tripDays); return t != null && t >= 0 && t <= 3650 ? t : null; })(), w.day, w.hasTime ? w.h : null, ...[r.agencyCode, r.agencyName, r.agencyStreet, r.agencyCity, r.agencyState, r.agencyPostal, r.agencyCountry, r.consortia].map(v => v != null && String(v).trim() !== '' ? String(v).trim().slice(0, 200) : null), batchId, now);
+          numOrNull(r.grossRevenue), numOrNull(r.netRevenue), r.productGroup != null ? String(r.productGroup).trim() : '', r.creativeFocus != null ? String(r.creativeFocus).trim() : null, (() => { const t = numOrNull(r.tripDays); return t != null && t >= 0 && t <= 3650 ? t : null; })(), w.day, w.hasTime ? w.h : null, ...[r.agencyCode, r.agencyName, r.agencyStreet, r.agencyCity, r.agencyState, r.agencyPostal, r.agencyCountry, r.consortia, r.bookingChannel].map(v => v != null && String(v).trim() !== '' ? String(v).trim().slice(0, 200) : null), batchId, now);
         saved++;
         if (pending.length >= GB_COLS * GB_PER_STMT) flush();
       }
@@ -65666,7 +65671,7 @@ Submit the rewritten copy with the submit_copy tool.`;
         });
       }
       else stmts.push({ sql: 'DELETE FROM account_guest_bookings WHERE accountId = ? AND "bookingCode" IN (SELECT "bookingCode" FROM account_guest_bookings_staging WHERE accountId = ? AND "uploadBatchId" = ?)', params: [accountId, accountId, batchId] });
-      stmts.push({ sql: `INSERT INTO account_guest_bookings ${gbColList} SELECT accountId, "bookingCode", "guestSeq", "bookingDate", year, month, "bookingType", "bookingClass", "marketingAttributable", "promoType", "bookingStatus", "sailDate", age, generation, "guestState", "guestPostalCode", "guestCountry", "grossRevenue", "netRevenue", "productGroup", "creativeFocus", "tripDays", "bookingDay", "bookingHour", agency_code, agency_name, agency_street, agency_city, agency_state, agency_postal, agency_country, agency_consortia, "uploadBatchId", updatedAt FROM account_guest_bookings_staging WHERE accountId = ? AND "uploadBatchId" = ? ON CONFLICT(accountId, "bookingCode", "guestSeq") DO UPDATE SET ${gbUpdate}`, params: [accountId, batchId] });
+      stmts.push({ sql: `INSERT INTO account_guest_bookings ${gbColList} SELECT accountId, "bookingCode", "guestSeq", "bookingDate", year, month, "bookingType", "bookingClass", "marketingAttributable", "promoType", "bookingStatus", "sailDate", age, generation, "guestState", "guestPostalCode", "guestCountry", "grossRevenue", "netRevenue", "productGroup", "creativeFocus", "tripDays", "bookingDay", "bookingHour", agency_code, agency_name, agency_street, agency_city, agency_state, agency_postal, agency_country, agency_consortia, booking_channel, "uploadBatchId", updatedAt FROM account_guest_bookings_staging WHERE accountId = ? AND "uploadBatchId" = ? ON CONFLICT(accountId, "bookingCode", "guestSeq") DO UPDATE SET ${gbUpdate}`, params: [accountId, batchId] });
       try { db.batch(stmts, 180000); }
       catch (e){ console.error('[guest-bookings] commit failed, live rows untouched:', e.message); return sendJson(res, 500, { error: `The upload was not saved: ${e.message}. Your existing data is unchanged.` }); }
       const rollup = rollupGuestBookings(accountId, periods);
@@ -65689,7 +65694,7 @@ Submit the rewritten copy with the submit_copy tool.`;
       if (!bid) return sendJson(res, 400, { error: 'batchId is required' });
       const retiredN = Number(aliasVal(db.prepare('SELECT COUNT(*) AS n FROM account_guest_bookings_retired WHERE accountId = ? AND "retiredByBatch" = ?').get(accountId, bid) || {}, 'n')) || 0;
       if (!retiredN) return sendJson(res, 404, { error: 'Nothing is kept to undo for that upload (it may be older than 60 days, or it replaced nothing).' });
-      const cols = '(accountId, "bookingCode", "guestSeq", "bookingDate", year, month, "bookingType", "bookingClass", "marketingAttributable", "promoType", "bookingStatus", "sailDate", age, generation, "guestState", "guestPostalCode", "guestCountry", "grossRevenue", "netRevenue", "productGroup", "creativeFocus", "tripDays", "bookingDay", "bookingHour", agency_code, agency_name, agency_street, agency_city, agency_state, agency_postal, agency_country, agency_consortia, "uploadBatchId", updatedAt)'.slice(1, -1);
+      const cols = '(accountId, "bookingCode", "guestSeq", "bookingDate", year, month, "bookingType", "bookingClass", "marketingAttributable", "promoType", "bookingStatus", "sailDate", age, generation, "guestState", "guestPostalCode", "guestCountry", "grossRevenue", "netRevenue", "productGroup", "creativeFocus", "tripDays", "bookingDay", "bookingHour", agency_code, agency_name, agency_street, agency_city, agency_state, agency_postal, agency_country, agency_consortia, booking_channel, "uploadBatchId", updatedAt)'.slice(1, -1);
       const per = db.prepare('SELECT DISTINCT year, month FROM account_guest_bookings_retired WHERE accountId = ? AND "retiredByBatch" = ?').all(accountId, bid).map(r => ({ year: Number(r.year), month: Number(r.month) }));
       const stmts = [];
       per.forEach(p => stmts.push({ sql: 'DELETE FROM account_guest_bookings WHERE accountId = ? AND year = ? AND month = ?', params: [accountId, p.year, p.month] }));
