@@ -2266,6 +2266,8 @@ ensureColumn('account_year_results', 'plannedRevenue', 'REAL');
 ensureColumn('account_year_results', 'transactions', 'INTEGER');
 ensureColumn('account_year_results', 'plannedAdditionalRevenue', 'DOUBLE PRECISION');
 ensureColumn('account_year_results', 'plannedCharterRevenue', 'DOUBLE PRECISION');
+// 2026-12-29: these two were stored lowercased, so every quoted read and save of them failed on Postgres.
+repairFoldedColumns([['account_year_results', ['plannedAdditionalRevenue', 'plannedCharterRevenue']]]);
 // 2026-09-22, per direct instruction (Todd) — manual bridge for reach/
 // performance estimation inputs until these can be pulled in via a partner
 // integration, Snowflake, or a Google Sheet import. Two tables, same
@@ -21665,7 +21667,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-sepack-161';
+const BUILD_STAMP = '2026-12-31-sepack-162';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -63408,7 +63410,7 @@ Submit the rewritten copy with the submit_copy tool.`;
       // future." No comparison logic reads this; it's just how a later
       // manual query tells uploads apart.
       const periodLabel = body.periodLabel ? String(body.periodLabel).slice(0, 100) : null;
-      db.prepare('INSERT INTO market_customer_uploads (id, accountId, uploadedFileId, label, createdAt, weightMode, auditJson, geoLevel, periodLabel) VALUES (?,?,?,?,?,?,?,?,?)')
+      db.prepare('INSERT INTO market_customer_uploads (id, accountId, uploadedFileId, label, createdAt, weightMode, auditJson, "geoLevel", periodLabel) VALUES (?,?,?,?,?,?,?,?,?)')
         .run(id, accountId, body.uploadedFileId, body.label || null, now, weightMode, auditJson, geoLevel, periodLabel);
       // 2026-09-09 fix, per direct bug report (Todd: "Backend unreachable —
       // could not complete the scan/import" on a 7,709-zip file) — same
@@ -63514,7 +63516,7 @@ Submit the rewritten copy with the submit_copy tool.`;
       const id = generateId('MKTUP');
       const label = String(body.label || `Booking history ${ds || ''}${ds && de ? ' to ' : ''}${de || ''}`).slice(0, 120);
       const periodLabel = body.periodLabel ? String(body.periodLabel).slice(0, 100) : (ds && de ? `${ds} to ${de}` : null);
-      db.prepare('INSERT INTO market_customer_uploads (id, accountId, uploadedFileId, label, createdAt, weightMode, auditJson, geoLevel, periodLabel) VALUES (?,?,?,?,?,?,?,?,?)')
+      db.prepare('INSERT INTO market_customer_uploads (id, accountId, uploadedFileId, label, createdAt, weightMode, auditJson, "geoLevel", periodLabel) VALUES (?,?,?,?,?,?,?,?,?)')
         .run(id, accountId, null, label, now, weightMode, JSON.stringify(audit), 'zip', periodLabel);
       try {
       for (let i = 0; i < agg.rows.length; i += 100){
