@@ -3713,6 +3713,7 @@ function rollupGuestBookings(accountId, periods){
       if (!kept.has(`${srow.year}-${srow.month}-${pg.trim()}`)) db.prepare('DELETE FROM account_transactions_monthly WHERE accountId = ? AND year = ? AND month = ? AND "productGroup" = ?').run(accountId, srow.year, srow.month, pg);
     });
   }
+  try { _gpCache.clear(); } catch (e){}
   return { periods: touched.size, rows: Object.keys(agg).length };
 }
 const ANNUAL_PLAN_KINDS = ['baseline', 'target'];
@@ -19798,7 +19799,29 @@ function txnMonthSums(accountId){
   });
   return Object.values(agg).map(a => ({ year: a.year, month: a.month, t: a.codes.size, rv: a.rv }));
 }
+// Forecasts and scenario planning use sales and marketing revenue only (Todd, 2026-12-29). Unticked bookings are already left out
+// by rowCounts; charter is left out here even when ticked. It still shows on its own line in the annual plan view.
+function isCharterRow(r){ return /charter/i.test(String(aliasVal(r, 'bookingType') || '') + ' ' + String(r.booking_channel || '')); }
+function charterByMonth(accountId){
+  return gpCached('charter|' + accountId + consSuffix(), 60000, () => {
+    const out = {}; const settings = getTransactionSettings(accountId);
+    db.prepare(`SELECT year, month, "productGroup", "bookingCode", "bookingStatus", "bookingType", "promoType", "creativeFocus", booking_channel, agency_consortia, "grossRevenue" FROM account_guest_bookings WHERE accountId = ? AND (LOWER(COALESCE("bookingType", '')) LIKE '%charter%' OR LOWER(COALESCE(booking_channel, '')) LIKE '%charter%')`).all(accountId).forEach(r => {
+      if (!rowCounts(r, settings)) return;
+      const k = `${Number(r.year)}-${Number(r.month)}-${String(aliasVal(r, 'productGroup') || '').trim()}`; const a = out[k] || (out[k] = { codes: new Set(), revenue: 0 });
+      a.codes.add(aliasVal(r, 'bookingCode')); a.revenue += Number(aliasVal(r, 'grossRevenue')) || 0;
+    });
+    return out;
+  });
+}
 function storyTxnRows(accountId){
+  const all = storyTxnRowsAll(accountId); let ch = {};
+  try { ch = charterByMonth(accountId); } catch (e){ console.warn('[forecast] charter could not be separated:', e.message); }
+  if (!Object.keys(ch).length) return all;
+  const rows = all.rows.map(r => { const c = ch[`${r.year}-${r.month}-${r.productGroup}`]; return c ? Object.assign({}, r, { revenue: Math.max(0, r.revenue - c.revenue), transactions: Math.max(0, r.transactions - c.codes.size) }) : r; })
+    .filter(r => r.revenue > 0.5 || r.transactions > 0);
+  return { rows, source: all.source };
+}
+function storyTxnRowsAll(accountId){
   // With a consortium filter on, the monthly summary (no consortia in it) is skipped and the same numbers are derived from the transaction rows below.
   const rows = consCode() ? [] : db.prepare('SELECT * FROM account_transactions_monthly WHERE accountId = ?').all(accountId)
     .map(r => ({ year: Number(r.year), month: Number(r.month), productGroup: String(aliasVal(r, 'productGroup') || '').trim(), transactions: Number(r.transactions) || 0, revenue: Number(r.revenue) || 0 }))
@@ -21616,7 +21639,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-sepack-153';
+const BUILD_STAMP = '2026-12-31-sepack-155';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -24695,6 +24718,7 @@ const PLAN_BASELINE_FIELD_LABELS = { workingMedia: 'Working media', impressions:
 function planBaselineFingerprint(accountId){
   const q = (sql) => { try { const r = db.prepare(sql).get(accountId); return r ? Object.values(r).join(':') : ''; } catch (e){ return ''; } };
   return [
+    'sales-marketing-only', // drafts built before charter was separated are rebuilt
     q('SELECT COUNT(*) AS n, COALESCE(SUM(users), 0) AS s FROM account_website_users_monthly WHERE accountId = ?'),
     q('SELECT COUNT(*) AS n, COALESCE(SUM("count"), 0) AS s FROM account_lead_counts WHERE accountId = ?'),
     q("SELECT COUNT(*) AS n, COALESCE(SUM(impressions), 0) AS s, COALESCE(SUM(spend), 0) AS t FROM account_digital_performance WHERE accountId = ? AND grain = 'overview'"),
@@ -24744,13 +24768,13 @@ function planBaselineId(accountId, year, basis){
 // Revenue outside sales and marketing, for the 12 months behind the previous-year column. Charter is its own line, ticked or not.
 // Additional = bookings with a counted status that the client has unticked by type, offer or another column. Unticked statuses (cancellations, holds) are never revenue.
 function planRevenueSplit(accountId, from, to){
-  const out = { charter: 0, charterInCounted: 0, additional: 0 };
+  const out = { charter: 0, additional: 0 };
   const settings = getTransactionSettings(accountId);
   guestBookingsCached(accountId).forEach(r => {
     const ym = `${r.year}-${String(r.month).padStart(2, '0')}`; if (ym < from || ym > to) return;
     if (!isValidTransactionStatus(aliasVal(r, 'bookingStatus'), settings) || !consRowOk(r)) return;
     const rev = Number(aliasVal(r, 'grossRevenue')) || 0; const counted = rowCounts(r, settings);
-    if (/charter/i.test(String(aliasVal(r, 'bookingType') || '') + ' ' + String(r.booking_channel || ''))){ out.charter += rev; if (counted) out.charterInCounted += rev; }
+    if (isCharterRow(r)) out.charter += rev;
     else if (!counted) out.additional += rev;
   });
   Object.keys(out).forEach(k => { out[k] = Math.round(out[k]); });
@@ -25006,14 +25030,15 @@ function mmmMediaDaily(accountId){
 function mmmOutcomeDaily(accountId, key){
   const out = {}; let rows = 0; const notes = []; let excluded = null;
   if (key === 'revenue' || key === 'transactions'){
-    const gb = db.prepare('SELECT bookingDate, bookingCode, bookingStatus, grossRevenue FROM account_guest_bookings WHERE accountId = ? AND bookingDate IS NOT NULL').all(accountId);
+    const settings = getTransactionSettings(accountId);
+    const gb = db.prepare('SELECT "bookingDate", "bookingCode", "bookingStatus", "grossRevenue", "bookingType", "promoType", "productGroup", "creativeFocus", booking_channel, agency_consortia FROM account_guest_bookings WHERE accountId = ? AND "bookingDate" IS NOT NULL').all(accountId);
     if (gb.length){
       const seen = {};
-      gb.forEach(r => { const d = mmmDay(aliasVal(r, 'bookingDate')); if (!d) return; if (/cancel/i.test(String(aliasVal(r, 'bookingStatus') || ''))) return;
+      gb.forEach(r => { const d = mmmDay(aliasVal(r, 'bookingDate')); if (!d) return; if (/cancel/i.test(String(aliasVal(r, 'bookingStatus') || '')) || !rowCounts(r, settings) || isCharterRow(r)) return;
         rows++;
         if (key === 'revenue') out[d] = (out[d] || 0) + (Number(aliasVal(r, 'grossRevenue')) || 0);
         else { const k = d + '|' + aliasVal(r, 'bookingCode'); if (!seen[k]){ seen[k] = 1; out[d] = (out[d] || 0) + 1; } } });
-      notes.push('Guest bookings by booking date, cancelled bookings left out.');
+      notes.push('Sales and marketing bookings by booking date: cancelled, unticked and charter bookings left out.');
     } else {
       const wb = db.prepare('SELECT bookedAt, value FROM warehouse_bookings WHERE accountId = ? AND bookedAt IS NOT NULL').all(accountId);
       wb.forEach(r => { const d = mmmDay(aliasVal(r, 'bookedAt')); if (!d) return; rows++; out[d] = (out[d] || 0) + (key === 'revenue' ? (Number(aliasVal(r, 'value')) || 0) : 1); });
@@ -31455,7 +31480,7 @@ function metaDivisionOf(region){
   return null;
 }
 function metaAovFor(accountId){
-  try { const r = db.prepare('SELECT SUM(revenue) AS rv, SUM(transactions) AS tx FROM account_transactions_monthly WHERE accountId = ?').get(accountId); if (r && Number(r.tx) > 0 && Number(r.rv) > 0) return Number(r.rv) / Number(r.tx); } catch (e){}
+  try { let rv = 0, tx = 0; storyTxnRows(accountId).rows.forEach(r => { rv += r.revenue; tx += r.transactions; }); if (tx > 0 && rv > 0) return rv / tx; } catch (e){}
   return null;
 }
 function metaLeadQuality(accountId){
@@ -36974,7 +36999,7 @@ function seBookingValue(accountId){
   if (rows.length){
     const settings = getTransactionSettings(accountId); const codes = new Map();
     rows.forEach(r => {
-      if (!inWindow(r.year, r.month) || !rowCounts(r, settings)) return;
+      if (!inWindow(r.year, r.month) || !rowCounts(r, settings) || isCharterRow(r)) return;
       const code = String(aliasVal(r, 'bookingCode') || '').trim(); if (!code) return;
       const c = codes.get(code) || { g: 0, n: 0 }; c.g += Number(aliasVal(r, 'grossRevenue')) || 0; c.n += Number(aliasVal(r, 'netRevenue')) || 0; codes.set(code, c);
     });
