@@ -17180,11 +17180,35 @@ function buildConnectedMediaContextForPrompt(accountId){
   } catch (e) { out.promptBlock = '(connected ad platform data unavailable right now)'; }
   return out;
 }
+// Monthly KPIs for the CMO View and the assistant: worked out the same way as the Executive Scorecard (Todd, 2026-12-29). Nothing is typed in.
+function scorecardMonthlyKpis(accountId){
+  return gpCached('r1kpi|' + accountId + consSuffix(), 60000, () => {
+    const D = r1Data(accountId); const now = new Date();
+    let y = now.getUTCFullYear(), m = now.getUTCMonth(); if (!m){ m = 12; y--; }   // last complete month
+    const lastTx = D.tx.filter(r => Number(r.rv) > 0).map(r => Number(r.year) * 12 + Number(r.month) - 1);
+    if (lastTx.length){ const x = Math.max(...lastTx); if (x < y * 12 + m - 1){ y = Math.floor(x / 12); m = x % 12 + 1; } }
+    const end = y * 12 + m - 1; const key = i => Math.floor(i / 12) + '-' + String(i % 12 + 1).padStart(2, '0');
+    const win = i => { const k = key(i); return r1Window(D, k + '-01', k + '-' + String(r1Dim(Math.floor(i / 12), i % 12 + 1)).padStart(2, '0')).actual; };
+    const cur = [], prior = []; for (let i = 11; i >= 0; i--){ cur.push({ period: key(end - i), a: win(end - i) }); prior.push(win(end - i - 12)); }
+    const DEF = [['revenue', 'Sales and marketing revenue', 'moneyRaw000'], ['roas', 'Marketing ROAS', 'x'], ['budget', 'Marketing spend', 'moneyRaw000'], ['impressions', 'Impressions', 'num'],
+      ['users', 'Website users', 'num'], ['leads', 'Total leads (including calls)', 'num'], ['cpl', 'Cost per lead', 'usd2'], ['transactions', 'Unique transactions', 'num'], ['cpt', 'Cost per transaction', 'usd2']];
+    const rows = [];
+    DEF.forEach(([k, label, fmt]) => cur.forEach(p => { const v = p.a[k]; if (v == null || !isFinite(v)) return; rows.push({ metricKey: k, label, fmt, period: p.period, value: Math.round(v * 100) / 100, yoyLabel: null }); }));
+    const sum = (list, k) => { const v = list.map(x => x[k]).filter(x => x != null); return v.length ? v.reduce((a, b) => a + b, 0) : null; };
+    const now12 = cur.map(p => p.a); const yoy = (a, b) => (a != null && b > 0) ? (a >= b ? '+' : '') + ((a / b - 1) * 100).toFixed(1) + '% YoY' : null;
+    const rv = sum(now12, 'revenue'), rvP = sum(prior, 'revenue'), tx = sum(now12, 'transactions'), txP = sum(prior, 'transactions');
+    if (rv != null){
+      rows.push({ metricKey: 'netFitRevenue', label: 'Sales and marketing revenue, last 12 months', fmt: 'moneyRaw000', period: 'current', value: Math.round(rv), yoyLabel: yoy(rv, rvP) });
+      if (tx > 0) rows.push({ metricKey: 'aov', label: 'Average transaction value, last 12 months', fmt: 'usd2', period: 'current', value: Math.round(rv / tx * 100) / 100, yoyLabel: yoy(rv / tx, txP > 0 && rvP != null ? rvP / txP : null) });
+    }
+    return rows;
+  });
+}
 function buildAccountMonthlyKpiContextForPrompt(accountId){
-  const rows = db.prepare(`SELECT metricKey, label, fmt, period, value, yoyLabel FROM account_kpi_metrics WHERE accountId = ? ORDER BY metricKey ASC, period ASC`).all(accountId);
+  let rows = []; try { rows = scorecardMonthlyKpis(accountId); } catch (e){ console.warn('[kpi] scorecard figures:', e.message); }
   logAccountDataAccess({ accountId, resource: 'account_kpi_metrics', action: 'read', actorType: 'ai_brain', actorId: 'ai_brain_reply', recordCount: rows.length });
   if (!rows.length){
-    return { promptBlock: '(no account-level monthly KPI report on file for this account yet — Account Management can load one)', hasMonthlyKpiData: false };
+    return { promptBlock: '(no monthly KPI figures for this account yet: spend, leads and transactions need to be loaded)', hasMonthlyKpiData: false };
   }
   const byMetric = {};
   rows.forEach(r => { (byMetric[r.metricKey] = byMetric[r.metricKey] || { label: r.label, fmt: r.fmt, points: [] }).points.push(r); });
@@ -21457,6 +21481,7 @@ const FD_REGISTRY = [
   { key: 'audience-growth', mount: 'strat-audience', functions: ['Strategy','Creative'], roles: ['Executive','Marketer'], title: 'Audience growth by lead type', tab: 'strategy', tabLabel: 'Strategy', subjects: ['audience'], needs: ['trend', 'compare', 'number'], words: ['audience', 'growth', 'leads', 'prospects'] },
   { key: 'forecast-vs-target', mount: 'strat-forecast', functions: ['Strategy'], roles: ['Executive'], title: 'Forecast versus target', tab: 'strategy', tabLabel: 'Strategy', subjects: ['account'], needs: ['compare', 'trend'], words: ['forecast', 'target', 'plan', 'pace', 'pacing'] },
   { key: 'channel-core', mount: null, functions: ['Performance Marketing','Media Science'], roles: ['Analyst','Marketer'], title: 'Channel Results', tab: 'dataScientist', tabLabel: 'Digital Performance', subjects: ['channel'], needs: ['list', 'compare', 'number'], words: ['channel results', 'channel', 'cost per lead', 'click rate', 'calls', 'impressions'] },
+  { key: 'campaign-results', mount: 'campaign-results', functions: ['Marketing','Performance Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], title: 'Campaign results', tab: 'dataScientist', tabLabel: 'Campaigns', subjects: ['campaign'], needs: ['list', 'compare'], words: ['campaign results', 'campaign performance', 'cost per lead', 'roas'] },
   { key: 'campaign-analysis', mount: 'ms-core-card', functions: ['Performance Marketing','Media Science'], roles: ['Analyst'], title: 'Analyzed campaigns: reach, frequency, ROAS', tab: 'dataScientist', tabLabel: 'Campaigns', subjects: ['campaign'], needs: ['list', 'compare'], words: ['campaign', 'roas', 'reach', 'frequency'] },
   { key: 'lead-to-booking', mount: null, functions: ['Performance Marketing'], roles: ['Analyst','Marketer'], title: 'Lead to booking by audience type', tab: 'dataScientist', tabLabel: 'Leads & Calls', subjects: ['audience'], needs: ['number', 'compare', 'list'], words: ['lead to booking', 'conversion', 'bookings', 'days to convert'] },
   { key: 'strat-coverage', mount: 'strat-coverage', functions: ['Strategy'], roles: ['Executive'], title: 'Campaigns against the plan target', tab: 'strategy', tabLabel: 'Strategy', subjects: [], needs: [], words: ['campaigns against the plan', 'plan target', 'coverage'] },
@@ -21639,7 +21664,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-sepack-157';
+const BUILD_STAMP = '2026-12-31-sepack-158';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -24406,7 +24431,6 @@ const REFRESH_DATASETS = [
   { key: 'leadCounts', label: 'Leads by type, by month', table: 'account_lead_counts', cadence: 7, step: 'leadCounts' },
   { key: 'callCounts', label: 'Call center calls (RingCentral)', table: 'account_call_counts', where: 'account_id = ?', cadence: 31, step: 'callCounts' },
   { key: 'websiteUsers', label: 'Website users by month', table: 'account_website_users_monthly', cadence: 7, step: 'websiteUsers' },
-  { key: 'kpiMetrics', label: 'Monthly KPI report', table: 'account_kpi_metrics', cadence: 7, step: 'kpiMetrics' },
   { key: 'transactions', label: 'Transactions (monthly)', table: 'account_transactions_monthly', cadence: 7, step: 'bulkUpload' },
   { key: 'bookings', label: 'Guest bookings', table: 'account_guest_bookings', cadence: 7, step: 'bulkUpload' },
   { key: 'planLines', label: 'Plan lines (Marketing Calendar)', table: 'channel_planning_details', cadence: 7, step: 'planLines', byCampaign: true },
@@ -26757,7 +26781,6 @@ const DATA_CATALOG = [
   { key: 'annual_plan', label: 'Annual plan and targets', table: 'account_annual_plan', period: 'year', dashboard: 'Strategy', grain: 'year by plan kind', kind: 'manual', keywords: ['plan', 'target', 'goal', 'baseline', 'budget vs target'], usedBy: ['forecast', 'ask', 'brain dump'], status: 'current' },
   { key: 'budget_lines', label: 'Marketing budget lines', table: 'marketing_budget_line_items', period: null, dashboard: 'Strategy', grain: 'budget line', kind: 'manual', keywords: ['budget', 'spend plan', 'allocation', 'category'], usedBy: ['forecast', 'ask'], status: 'current' },
   { key: 'campaigns', label: 'Campaign calendar', table: 'campaigns', period: null, dashboard: 'Growth & Performance', grain: 'campaign', kind: 'manual', keywords: ['campaign', 'calendar', 'flight', 'start date', 'qa'], usedBy: ['ask', 'voice', 'brain dump'], status: 'current' },
-  { key: 'kpis', label: 'Monthly KPI entries', table: 'account_kpi_metrics', period: 'period', dashboard: 'Strategy', grain: 'metric by month', kind: 'manual', keywords: ['kpi', 'metric', 'scorecard'], usedBy: ['ask'], status: 'current' },
   { key: 'customers', label: 'Customer uploads', table: 'market_customer_uploads', period: null, dashboard: 'Growth & Performance', grain: 'customer file', kind: 'manual', keywords: ['customers', 'penetration', 'trade area', 'match market'], usedBy: ['ask'], status: 'current' },
   { key: 'writing', label: 'Writing samples', table: 'brand_writing_samples', period: null, dashboard: 'Customer Experiences', grain: 'document', kind: 'manual', keywords: ['voice', 'samples', 'style', 'copy'], usedBy: ['copywriting'], status: 'current' },
   { key: 'warehouse_leads', label: 'Warehouse leads (Snowflake)', table: 'warehouse_leads', period: null, dashboard: 'Media Science', grain: 'lead', kind: 'integration', keywords: ['snowflake', 'lead level', 'warehouse'], usedBy: ['forecast', 'ask'], status: 'current' },
@@ -26982,7 +27005,6 @@ function buildTrainTheBrain(accountId, opts){
       { label: 'Leads by type, by month', done: rowsOf('account_lead_counts') > 0, rows: rowsOf('account_lead_counts'), gain: 'Follows leads through to bookings.', step: 'leadCounts' },
       { label: 'Call center calls by month and location', done: cnt('SELECT COUNT(*) AS n FROM account_call_counts WHERE account_id = ?', accountId) > 0, rows: cnt('SELECT COUNT(*) AS n FROM account_call_counts WHERE account_id = ?', accountId), gain: 'Counts Inbound Consumer Reservation calls as their own direct sales line in the plan and forecast.', step: 'callCounts' },
       { label: 'Digital performance', done: rowsOf('account_digital_performance') > 0, rows: rowsOf('account_digital_performance'), gain: 'Spend, impressions and clicks by channel, publisher and tactic.', step: 'digitalPerformance' },
-      { label: 'Monthly KPI report', done: rowsOf('account_kpi_metrics') > 0, rows: rowsOf('account_kpi_metrics'), gain: 'Feeds the KPI grid and trend line on the CMO Dashboard.', step: 'kpiMetrics' },
       { label: 'Master UTM configuration', done: (() => { try { const a = db.prepare('SELECT utmMasterElementsJson FROM accounts WHERE accountId = ?').get(accountId); const j = a && a.utmMasterElementsJson ? JSON.parse(a.utmMasterElementsJson) : []; return Array.isArray(j) && j.length > 0; } catch (e) { return false; } })(), gain: 'One tracking-link standard for every campaign: up to 8 elements, plus Contact ID and GCLID.', step: 'utmConfig' },
       { label: 'MMM data inputs', done: rowsOf('mmm_inputs') > 0, rows: rowsOf('mmm_inputs'), gain: 'Period-by-period spend, delivery and outcomes by category, ready for media mix modeling.', step: 'mmmInputs' } ] },
 
@@ -27131,6 +27153,24 @@ function r1Data(accountId){
     D.calls = db.prepare("SELECT * FROM account_call_counts WHERE account_id = ? AND provider = 'ringcentral'").all(accountId).filter(r => D.callClasses.indexOf(r.channel_class || callChannelClass(r.skill)) >= 0);
   } catch (e){ console.warn('[report-1] calls:', e.message); }
   D.tx = txnMonthSums(accountId);
+  // Sales and marketing only (Todd, 2026-12-29): charter comes out of revenue and transactions, as in the annual plan, and is shown on its own line.
+  D.charter = [];
+  try {
+    const by = {}; const ch = charterByMonth(accountId);
+    Object.keys(ch).forEach(k => { const [y, m] = k.split('-'); const key = y + '-' + m; const a = by[key] || (by[key] = { year: Number(y), month: Number(m), rv: 0, t: 0 }); a.rv += ch[k].revenue; a.t += ch[k].codes.size; });
+    D.charter = Object.values(by);
+    D.tx = D.tx.map(r => { const c = by[Number(r.year) + '-' + Number(r.month)]; return c ? Object.assign({}, r, { rv: Math.max(0, n(r.rv) - c.rv), t: Math.max(0, n(r.t) - c.t) }) : r; });
+  } catch (e){ console.warn('[report-1] charter:', e.message); }
+  D.smPlan = {}; D.charterPlan = {};
+  Object.keys(D.plans).forEach(y => {
+    try {
+      const pl = planBaselinePlan(accountId, Number(y), null); const sp = pl.split || {};
+      const ch = pl.plannedCharter != null ? pl.plannedCharter : (Number(sp.charter) || 0), add = pl.plannedAdditional != null ? pl.plannedAdditional : (Number(sp.additional) || 0);
+      D.charterPlan[y] = ch;
+      const total = pl.revenueTarget != null ? pl.revenueTarget : (Number(aliasVal(D.plans[y], 'grossRevenue')) || 0);
+      D.smPlan[y] = total - add - ch > 0 ? total - add - ch : null;
+    } catch (e){ console.warn('[report-1] revenue plan:', e.message); }
+  });
   return D;
 }
 function r1Window(D, from, to, view){
@@ -27143,7 +27183,9 @@ function r1Window(D, from, to, view){
     const t = D.plans[y]; if (!t) continue;
     const lo = (y + '-01-01') > from ? (y + '-01-01') : from, hi = (y + '-12-31') < to ? (y + '-12-31') : to; if (lo > hi) continue;
     const sh = (pdDaysBetween(lo, hi) + 1) / (pdDaysBetween(y + '-01-01', y + '-12-31') + 1);
-    [['budget', 'workingMedia'], ['impressions', 'impressions'], ['users', 'websiteUsers'], ['prospect', 'prospectLeads'], ['growth', 'growthLeads'], ['value', 'valueLeads'], ['calls', 'directCalls'], ['transactions', 'bookings'], ['revenue', 'grossRevenue']].forEach(([k, col]) => { const v = aliasVal(t, col); if (v != null && v !== '') add(plan, k, n(v) * sh); });
+    [['budget', 'workingMedia'], ['impressions', 'impressions'], ['users', 'websiteUsers'], ['prospect', 'prospectLeads'], ['growth', 'growthLeads'], ['value', 'valueLeads'], ['calls', 'directCalls'], ['transactions', 'bookings']].forEach(([k, col]) => { const v = aliasVal(t, col); if (v != null && v !== '') add(plan, k, n(v) * sh); });
+    if (D.smPlan && D.smPlan[y] != null) add(plan, 'revenue', D.smPlan[y] * sh);
+    if (D.charterPlan && D.charterPlan[y] > 0) add(plan, 'charter', D.charterPlan[y] * sh);
   }
   if (!D.callClasses.length) plan.calls = null;
   const leadPlan = [plan.value, plan.growth, plan.prospect, plan.calls].filter(v => v != null);   // the lead total includes calls
@@ -27180,6 +27222,7 @@ function r1Window(D, from, to, view){
   a.leads = other == null && a.calls == null ? null : (other || 0) + (a.calls || 0);   // calls the client counts as leads are part of the total
   a.transactions = D.tx.length ? monthly(D.tx, r => r.t) : null;
   a.revenue = D.tx.some(r => n(r.rv) > 0) ? monthly(D.tx, r => r.rv) : null;
+  a.charter = D.charter && D.charter.length ? monthly(D.charter, r => r.rv) : null;
   // Engaged users have no plan of their own: planned users times the account's own rate over the last 12 months.
   if (plan.users != null){
     const hf = pdAddDays(to, -365); let hu = 0, he = 0;
@@ -27280,7 +27323,7 @@ function r1Story(D, from, end){
     'Trend: the chart follows your selected dates. Each point is one month, and the total at the right is for those months, set against the annual plan where one is on file. The month in progress is shown to date and is not used to read the delay.' + (pattern.status === 'found' && pattern.lagDays ? ' The shaded areas show a 90-day spend window and the revenue window that follows it.' : ''),
     'History: the delay is read from ' + pattern.monthsWithBoth + ' months' + (patternSpan ? ', ' + patternSpan : '') + ', because a pattern needs at least 12.' + (budgetYears.size ? ' Years with no monthly budget on file are left out.' : ''),
     'Delay: we compare each month\'s spend with revenue 0, 30, 60 and 90 days later and report a pattern only when it is unlikely to be chance' + (pattern.seasonChecked ? ' and it holds against the same months a year earlier.' : '. With less than two years of history, season and spend cannot be fully separated.'),
-    'Revenue is counted when it is booked. This shows that revenue followed spend. It does not prove the spend caused it, and it includes revenue from all sources.'
+    'Revenue is sales and marketing revenue, counted when it is booked; charter is left out. This shows that revenue followed spend. It does not prove the spend caused it.'
   ];
   return { from: from.slice(0, 7), chart, rows, pattern, headline, method, monthsFromBudget: fromBudget };
 }
@@ -27293,8 +27336,27 @@ const R1_ROWS = [
   ['leads', 'Total leads (including calls)', 'count', 'cpl', 'Cost per lead', 'usd'],
   ['calls', 'Calls (part of total leads)', 'count', 'cpc', 'Cost per call', 'usd'],
   ['transactions', 'Unique transactions', 'count', 'cpt', 'Cost per transaction', 'usd'],
-  ['revenue', 'Total revenue', 'usd', 'roas', 'ROAS', 'x']
+  ['revenue', 'Sales and marketing revenue', 'usd', 'roas', 'ROAS', 'x'],
+  ['charter', 'Charter revenue', 'usd', null, null, null]
 ];
+function buildCampaignResultsReport(accountId, from, to){
+  const num = v => (v == null || v === '' || !isFinite(Number(v))) ? null : Number(v);
+  const div = (a, b) => (a != null && b > 0) ? Math.round(a / b * 100) / 100 : null;
+  const calls = {};
+  try { db.prepare('SELECT d.* FROM channel_planning_details d JOIN campaigns c ON c.id = d.campaignId WHERE c.accountId = ?').all(accountId).forEach(x => { const v = num(aliasVal(x, 'actualCalls')), k = aliasVal(x, 'campaignId'); if (v != null) calls[k] = (calls[k] || 0) + v; }); } catch (e){ console.warn('[campaign-results] calls:', e.message); }
+  const rows = [];
+  db.prepare('SELECT * FROM campaigns WHERE accountId = ? AND COALESCE(isAdHoc, 0) = 0 AND COALESCE(cancelled, 0) = 0').all(accountId).forEach(c => {
+    const s = String(aliasVal(c, 'startDate') || '').slice(0, 10), e = String(aliasVal(c, 'endDate') || '').slice(0, 10) || s;
+    if (s && from && to && (s > to || e < from)) return;
+    const g = k => num(aliasVal(c, k));
+    const actual = g('actualSpend'), budget = g('budget'), spend = actual != null && actual > 0 ? actual : budget;
+    const m = { spend, impressions: g('actualImpressions'), visits: g('actualWebsiteVisits'), engaged: g('actualEngagedVisits'), leads: g('actualLeads'), calls: calls[c.id] != null ? calls[c.id] : null, transactions: g('actualConversions'), revenue: g('actualRevenue') };
+    m.cpm = div(spend, m.impressions) == null ? null : div(spend * 1000, m.impressions); m.cpv = div(spend, m.visits); m.cpe = div(spend, m.engaged); m.cpl = div(spend, m.leads); m.cpt = div(spend, m.transactions); m.roas = div(m.revenue, spend);
+    rows.push({ id: c.id, name: aliasVal(c, 'name') || c.objective || 'Campaign', start: s || null, end: e || null, focus: aliasVal(c, 'businessInitiative') || '', spendBasis: actual != null && actual > 0 ? 'actual' : (budget != null ? 'budget' : null), metrics: m });
+  });
+  rows.sort((a, b) => String(b.start || '').localeCompare(String(a.start || '')));
+  return { from, to, campaigns: rows };
+}
 function buildReport1(accountId, from, to, view, cmpFrom, cmpTo){
   const out = { accountId, from, to, view, status: 'ok', notes: [], lines: [], trend: [], generatedAt: new Date().toISOString() };
   const today = new Date().toISOString().slice(0, 10);
@@ -27314,7 +27376,7 @@ function buildReport1(accountId, from, to, view, cmpFrom, cmpTo){
   if (txEnd && txEnd < end && txEnd >= from){
     const w = r1Window(D, from, txEnd, view);
     ['cpt', 'roas'].forEach(k => { cur.actual[k] = w.actual[k]; });
-    ['transactions', 'revenue', 'cpt', 'roas'].forEach(k => { cur.plan[k] = w.plan[k]; });
+    ['transactions', 'revenue', 'charter', 'cpt', 'roas'].forEach(k => { cur.plan[k] = w.plan[k]; });
     if (cmp){
       const c = r1Window(D, cmpFrom, pdAddDays(cmpTo, -pdDaysBetween(txEnd, end)), view);
       ['transactions', 'revenue', 'cpt', 'roas'].forEach(k => { cmp.actual[k] = c.actual[k]; });
@@ -27330,7 +27392,15 @@ function buildReport1(accountId, from, to, view, cmpFrom, cmpTo){
       status: key === 'budget' ? 'no_plan' : r1Status(cur.actual[key], cur.plan[key], lower),
       before, change: (before != null && before !== 0 && actual != null) ? Math.round((actual - before) / Math.abs(before) * 1000) / 10 : null };
   };
-  R1_ROWS.forEach(r => { out.lines.push(line(r[0], r[1], r[2], false)); if (r[3]) out.lines.push(line(r[3], r[4], r[5], true)); });
+  R1_ROWS.forEach(r => { if (r[0] === 'charter' && !(cur.actual.charter > 0) && !(cur.plan.charter > 0)) return; out.lines.push(line(r[0], r[1], r[2], false)); if (r[3]) out.lines.push(line(r[3], r[4], r[5], true)); });
+  // Progress against the full year: January 1 to the end date, against the whole annual plan.
+  {
+    const y = end.slice(0, 4); const ytd = r1Window(D, y + '-01-01', end, view).actual; const full = r1Window(D, y + '-01-01', y + '-12-31', view).plan;
+    out.planYear = Number(y);
+    out.lines.forEach(l => { const a = ytd[l.key], f = full[l.key];
+      l.yearPlan = rnd(f, l.unit, l.kpi); l.yearActual = rnd(a, l.unit, l.kpi);
+      l.yearPct = (!l.kpi && f > 0 && a != null) ? Math.round(a / f * 100) : null; });
+  }
   const l = out.lines.find(x => x.key === 'engaged'); if (l) l.derivedPlan = l.plan != null;
   const bl = out.lines.find(x => x.key === 'budget'); if (bl && cur.monthsFromBudget) bl.fromBudget = { months: cur.monthsFromBudget, of: cur.monthsWithSpend };
   out.story = r1Story(D, from, end);
@@ -48107,7 +48177,7 @@ async function handleRequestInner(req, res) {
       const accountId = decodeURIComponent(parts[2]);
       const isStaffCaller = !!(adminTokenOk(req));
       if (!requireAccountOrAdminAudited(req, res, accountId, 'account_kpi_metrics', req.url)) return;
-      const rows = db.prepare(`SELECT metricKey, label, fmt, period, value, yoyLabel, source, updatedAt FROM account_kpi_metrics WHERE accountId = ? ORDER BY metricKey ASC, period ASC`).all(accountId);
+      let rows = []; try { rows = scorecardMonthlyKpis(accountId).map(r => Object.assign({ source: 'Executive Scorecard', updatedAt: null }, r)); } catch (e){ console.warn('[kpi-metrics]', e.message); }
       const session = isStaffCaller ? null : authenticate(req);
       logAccountDataAccess({ accountId, resource: 'account_kpi_metrics', action: 'read', actorType: isStaffCaller ? 'admin' : 'member', actorId: session ? (session.memberId || null) : null, actorAccountId: session ? session.accountId : accountId, recordCount: rows.length, requestPath: req.url });
       const monthly = {};
@@ -52244,6 +52314,13 @@ Submit your response via the campaign_intake_turn tool.`;
       let available = [];
       try { available = db.prepare('SELECT channelgroup AS g, SUM(sessions) AS sessions FROM account_ga4_daily WHERE accountid = ? GROUP BY channelgroup ORDER BY SUM(sessions) DESC').all(accountId).map(r => ({ group: r.g, sessions: Math.round(Number(r.sessions) || 0), paidByDefault: R1_PAID_GROUPS.test(String(r.g || '')) })); } catch (e){ available = []; }
       return sendJson(res, 200, { chosen: !!choice, groups: choice ? choice.groups : available.filter(a => a.paidByDefault).map(a => a.group), available, updatedAt: choice ? choice.updatedAt : null });
+    }
+    if (parts.length === 4 && parts[0] === 'api' && parts[1] === 'accounts' && parts[3] === 'campaign-results-report' && req.method === 'GET'){
+      const accountId = decodeURIComponent(parts[2]);
+      if (!requireAccount(req, res, accountId)) return;
+      const q = new URL(req.url, 'http://x').searchParams;
+      try { return sendJson(res, 200, buildCampaignResultsReport(accountId, pdDay(q.get('from')), pdDay(q.get('to')))); }
+      catch (e){ console.warn('[campaign-results-report] failed:', e && e.message); return sendJson(res, 500, { error: 'Could not build the report just now.' }); }
     }
     if (parts.length === 4 && parts[0] === 'api' && parts[1] === 'accounts' && parts[3] === 'report-1' && req.method === 'GET'){
       const accountId = decodeURIComponent(parts[2]);
