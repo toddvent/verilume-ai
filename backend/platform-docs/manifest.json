@@ -15,7 +15,25 @@
     "category": "Product",
     "summary": "Index of the six Product groups, each Product doc, and the client training guides.",
     "audience": "Product and engineering",
-    "updated": "2026-12-20"
+    "updated": "2026-12-24"
+  },
+  {
+    "id": "product-search-everywhere",
+    "type": "html",
+    "title": "Search Everywhere",
+    "category": "Product",
+    "summary": "SEO, AEO and GEO: dashboard, AI answer checks, revenue at risk, data, endpoints, gaps and decisions.",
+    "audience": "Product and engineering",
+    "updated": "2026-12-24"
+  },
+  {
+    "id": "product-agents",
+    "type": "html",
+    "title": "AI Agents and People",
+    "category": "Product",
+    "summary": "Agent hierarchy, who decides, approval loop, subtasks, report, voice, gaps and decisions.",
+    "audience": "Product and engineering",
+    "updated": "2026-12-30"
   },
   {
     "id": "product-data-uploads",
@@ -156,9 +174,9 @@
     "file": "Verilume-Search-Everywhere-Guide.pdf",
     "title": "Search Everywhere overview and training guide",
     "category": "Training",
-    "summary": "What is built, reporting definitions against Search Console and Semrush, data and refresh timing, how recommendations reach the project board, and competitor monitoring in AI answers. 11 pages, edition 2.0.",
+    "summary": "The dashboard, data and refresh, AI answer checks, what is and is not built. Edition 2.1.",
     "audience": "Staff and clients",
-    "updated": "2026-12-23"
+    "updated": "2026-12-24"
   },
   {
     "id": "verilume-utm-qr-tracking-training",
@@ -433,5 +451,27 @@
     "summary": "The same session as a PowerPoint deck. 12 slides.",
     "audience": "Staff and clients",
     "updated": "2026-12-08"
+  },
+  {
+    "id": "verilume-snowflake-onboarding-guide",
+    "type": "file",
+    "file": "Verilume-Snowflake-Onboarding-Guide.pdf",
+    "title": "Snowflake onboarding guide",
+    "category": "Training",
+    "summary": "Client guide to connecting Snowflake: create the secure key, run the admin script, match four data sources, daily refresh, security answers and troubleshooting. 6 pages.",
+    "audience": "Staff and clients",
+    "updated": "2026-12-21",
+    "mime": "application/pdf"
+  },
+  {
+    "id": "verilume-trade-campaign-training",
+    "type": "file",
+    "file": "Verilume-Trade-Campaign-Training-Guide.pdf",
+    "title": "Trade Campaign training",
+    "category": "Training",
+    "summary": "Add the Trade card to the Brain Dump, upload and edit the partner calendar, what must be complete before a row can become a campaign, what Approve creates, and the remaining campaign steps. 9 pages.",
+    "audience": "Staff and clients",
+    "updated": "2026-12-22",
+    "mime": "application/pdf"
   }
 ]
