@@ -22785,7 +22785,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-sepack-192';
+const BUILD_STAMP = '2026-12-31-sepack-194';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -24497,6 +24497,60 @@ function reportDeckLink(accountId, link, title){
   if (link && ok(link.report)) return { text, url: base + '&report=' + encodeURIComponent(link.report) + '&name=' + encodeURIComponent(title.slice(0, 80)) };
   return null;
 }
+// A short, factual line for each slide: what is shown, and the point in it. Read from the figures only.
+const DECK_MONTH = /^(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\b|^\d{4}-\d{2}/i;
+function deckNum(v){ const t = cardCellText(v).replace(/[$,%x\s+]/g, ''); return t !== '' && isFinite(Number(t)) ? Number(t) : null; }
+function deckList(a){ return a.length < 2 ? (a[0] || '') : a.slice(0, -1).join(', ') + ' and ' + a[a.length - 1]; }
+function deckTop(t, ci, label){
+  let best = null;
+  t.rows.forEach(r => { const n = deckNum(r[ci]); if (n == null || /part|to date/i.test(cardCellText(r[0]))) return; if (!best || n > best.n) best = { n, at: cardCellText(r[0]), shown: cardCellText(r[ci]) }; });
+  const many = t.rows.filter(r => best && deckNum(r[ci]) === best.n).length;
+  return best && many === 1 ? `Highest ${label || t.columns[ci].h}: ${best.at} (${best.shown}).` : '';
+}
+function deckTableNote(t){
+  const cols = t.columns.map(c => String(c.h || '')), rows = t.rows || [];
+  if (!rows.length) return '';
+  const name = r => cardCellText(r[0]);
+  const status = cols.findIndex(c => /^status$/i.test(c));
+  if (status > 0){
+    const by = {}; rows.forEach(r => { const k = cardCellText(r[status]); if (k) (by[k] = by[k] || []).push(name(r)); });
+    const parts = Object.keys(by).map(k => `${k}: ${by[k].length > 3 ? by[k].length + ' measures' : deckList(by[k])}.`);
+    return `Each measure against its plan. ${parts.join(' ')}`;
+  }
+  if (rows.length > 1 && rows.every(r => DECK_MONTH.test(name(r)))){
+    const nums = cols.map((c, i) => i).filter(i => i && rows.some(r => deckNum(r[i]) != null));
+    const shown = nums.slice(0, 3).map(i => cols[i]);
+    const points = nums.filter(i => !/last year/i.test(cols[i])).slice(0, 2);
+    return `Month by month: ${nums.length > 3 ? shown.join(', ') + ` and ${nums.length - 3} more` : deckList(shown)}. ${points.map(i => deckTop(t, i)).filter(Boolean).join(' ')}`.trim();
+  }
+  const change = cols.findIndex(c => /change/i.test(c));
+  if (change > 0){
+    const moved = rows.map(r => ({ r, n: /%/.test(cardCellText(r[change])) ? deckNum(r[change]) : null })).filter(m => m.n != null);
+    const up = moved.filter(m => m.n > 0).sort((a, b) => b.n - a.n)[0], down = moved.filter(m => m.n < 0).sort((a, b) => a.n - b.n)[0];
+    return ['This period beside the comparison period.', up ? `Largest rise: ${name(up.r)} (${cardCellText(up.r[change])}).` : '', down ? `Largest fall: ${name(down.r)} (${cardCellText(down.r[change])}).` : ''].filter(Boolean).join(' ');
+  }
+  const ci = cols.findIndex((c, i) => i && rows.some(r => deckNum(r[i]) != null));
+  if (ci > 0 && rows.length > 1) return `${cols[ci]} by ${cols[0].toLowerCase()}. ${deckTop(t, ci)}`.trim();
+  return `${deckList(cols.slice(1, 4))} by ${cols[0].toLowerCase()}.`;
+}
+// The chart slide reads the monthly figures behind the picture. "wanted" names them the way the chart does.
+function deckChartNote(tables, wanted, title){
+  const months = (tables || []).filter(t => (t.rows || []).length > 1 && t.rows.every(r => DECK_MONTH.test(cardCellText(r[0]))));
+  const found = [];
+  const want = Array.isArray(wanted) && wanted.length ? wanted.slice(0, 8).filter(Array.isArray).map(w => [String(w[0]), String(w[1]).slice(0, 40)]) : null;
+  const add = (t, i, label) => { if (i > 0 && !found.some(f => f.label === label) && t.rows.some(r => deckNum(r[i]) != null)) found.push({ t, i, label }); };
+  if (want) want.forEach(([col, label]) => months.forEach(t => add(t, t.columns.findIndex(c => c.h === col), label)));
+  else {
+    months.forEach(t => t.columns.forEach((c, i) => { if (!/last year/i.test(c.h)) add(t, i, c.h); }));
+    // Lead with the measures the report is named for.
+    const named = f => String(title || '').toLowerCase().includes(String(f.label).toLowerCase()) ? 0 : 1;
+    found.sort((a, b) => named(a) - named(b));
+  }
+  if (!found.length) return 'A chart view of the figures in the tables that follow.';
+  const t = found[0].t, names = found.slice(0, 5).map(f => f.label);
+  const tops = (want ? [found[0], found[found.length - 1]] : found.slice(0, 2)).filter((f, i, a) => a.indexOf(f) === i).map(f => deckTop(f.t, f.i, f.label)).filter(Boolean);
+  return `How ${deckList(names)} moved from ${cardCellText(t.rows[0][0])} to ${cardCellText(t.rows[t.rows.length - 1][0])}. ${tops.join(' ')}`;
+}
 async function cardToPptx(x, deck){
   const JSZip = require('jszip'); const z = new JSZip();
   const W = 12192000, H = 6858000, MX = 457200; const emu = i => Math.round(i * 914400);
@@ -24520,6 +24574,7 @@ async function cardToPptx(x, deck){
     return box(id, 'Report link', x0, y0, W - 2 * MX, 340000, `<a:p><a:r><a:rPr lang="en-US" sz="1400" u="sng" dirty="0"><a:solidFill><a:srgbClr val="${ink}"/></a:solidFill><a:latin typeface="Arial"/><a:hlinkClick r:id="${rid}"/></a:rPr><a:t>${xe(deck.link.text)}</a:t></a:r></a:p>`); };
   const dated = (x.context || []).filter(([k]) => /^(Period|Dates|Source|Compared with)/i.test(k)).map(([k, v]) => `${k}: ${v}`).filter((s, i, all) => !/verilume/i.test(s) && all.indexOf(s) === i && !(/^Dates:/.test(s) && all.some(o => /^Period:/.test(o))));
   const notes = (x.notes || []).map(n => String(n).trim()).filter(n => n && !/verilume|hover/i.test(n));
+  const say = (id, t) => deck && t ? box(id, 'Commentary', MX, 1240000, W - 2 * MX, 500000, para(t.slice(0, 260), 1300, '14213D', false)) : '';
   if (deck){
     // Cover
     let cover = '';
@@ -24533,24 +24588,24 @@ async function cardToPptx(x, deck){
     words.forEach(w => { if ((cur + ' ' + w).length > 900){ parts.push(cur); cur = w; } else cur = (cur + ' ' + w).trim(); }); if (cur) parts.push(cur);
     parts.slice(0, 4).forEach((p, n) => { const i = slides.length; slides.push(page(box(2, 'Title', MX, 380000, W - 2 * MX, 520000, para('Analysis' + (n ? ' (continued)' : ''), 2800, ink, true)) + box(3, 'Subtitle', MX, 960000, W - 2 * MX, 340000, para(x.title, 1100, '595647', false)) + box(4, 'Analysis', MX, 1600000, W - 2 * MX, 4200000, para(p, 1800, '14213D', false)) + linkBox(i, 5, MX, H - 700000))); });
     // Charts
-    (deck.images || []).forEach(im => { const i = slides.length; const areaW = W - 2 * MX, areaH = H - 1500000 - 700000; const k = Math.min(areaW / im.w, areaH / im.h); const w = im.w * k, h = im.h * k;
-      slides.push(page(box(2, 'Title', MX, 380000, W - 2 * MX, 520000, para(x.title, 2800, ink, true)) + box(3, 'Subtitle', MX, 960000, W - 2 * MX, 340000, para(dated[0] || '', 1100, '595647', false)) + picture(i, 4, im.b, 'jpeg', MX + (areaW - w) / 2, 1500000, w, h) + linkBox(i, 5, MX, H - 560000))); });
+    (deck.images || []).forEach(im => { const i = slides.length; const areaW = W - 2 * MX, areaH = H - 1850000 - 700000; const about = deckChartNote(x.tables, deck.chartColumns, x.title); const k = Math.min(areaW / im.w, areaH / im.h); const w = im.w * k, h = im.h * k;
+      slides.push(page(box(2, 'Title', MX, 380000, W - 2 * MX, 520000, para(x.title, 2800, ink, true)) + box(3, 'Subtitle', MX, 960000, W - 2 * MX, 340000, para(dated[0] || '', 1100, '595647', false)) + say(6, about) + picture(i, 4, im.b, 'jpeg', MX + (areaW - w) / 2, 1850000, w, h) + linkBox(i, 5, MX, H - 560000))); });
   }
-  const PER = deck ? 12 : 11, MAXPAGES = 4;
+  const MAXPAGES = 4;
   (x.tables || []).forEach(t => {
-    const n = t.columns.length; const rows = t.rows; const pages = Math.max(1, Math.min(MAXPAGES, Math.ceil(rows.length / PER)));
+    const n = t.columns.length; const rows = t.rows; const PER = !deck ? 11 : rows.length <= 18 ? 18 : 12; const pages = Math.max(1, Math.min(MAXPAGES, Math.ceil(rows.length / PER)));
     for (let pg = 0; pg < pages; pg++){
       const chunk = rows.slice(pg * PER, pg * PER + PER); const more = pg === pages - 1 && rows.length > pages * PER ? rows.length - pages * PER : 0;
-      const sz = n > 7 ? 900 : n > 5 ? 1000 : 1200; const first = n > 4 ? 2.6 : 3.4; const tw = W - 2 * MX; const restW = Math.floor((tw - emu(first)) / Math.max(1, n - 1));
+      const sz = n > 7 || (deck && PER === 18 && rows.length > 12) ? 900 : n > 5 ? 1000 : 1200; const first = n > 4 ? 2.6 : 3.4; const tw = W - 2 * MX; const restW = Math.floor((tw - emu(first)) / Math.max(1, n - 1));
       const widths = t.columns.map((c, i) => i === 0 ? emu(first) : restW); widths[0] = tw - widths.slice(1).reduce((a, b) => a + b, 0);
-      const rowH = 340000;
+      const rowH = !deck ? 340000 : Math.min(PER, rows.length) > 12 ? 228000 : Math.min(PER, rows.length) > 8 ? 270000 : 340000;
       const numCol = t.columns.map((c, i) => i > 0 && rows.length && rows.every(r => { const v = r[i]; const tx = cardCellText(v); return tx === '' || (v && typeof v === 'object' && 'kind' in v) || /^([\d$+\-.,%x\s]+|[—–]|n\/a)$/.test(tx); }) && rows.some(r => cardCellText(r[i]) !== ''));
       const cell = (c, head, ci) => { const txt = cardCellText(c); const right = numCol[ci]; return `<a:tc><a:txBody><a:bodyPr/><a:lstStyle/><a:p><a:pPr algn="${right ? 'r' : 'l'}"/>${run(txt, sz, head ? (deck ? 'FFFFFF' : '6E6E73') : '1D1D1F', !!head)}</a:p></a:txBody><a:tcPr marL="68580" marR="68580" marT="45720" marB="45720" anchor="ctr"><a:lnL w="0"><a:noFill/></a:lnL><a:lnR w="0"><a:noFill/></a:lnR><a:lnT w="0"><a:noFill/></a:lnT><a:lnB w="${head ? '12700' : '6350'}"><a:solidFill><a:srgbClr val="${head ? 'D2D2D7' : 'E8E8ED'}"/></a:solidFill></a:lnB>${head ? `<a:solidFill><a:srgbClr val="${deck ? ink : 'F5F5F7'}"/></a:solidFill>` : '<a:noFill/>'}</a:tcPr></a:tc>`; };
       const trs = `<a:tr h="${rowH}">${t.columns.map((c, i) => cell(c.h, true, i)).join('')}</a:tr>` + chunk.map(r => `<a:tr h="${rowH}">${t.columns.map((c, i) => cell(r[i], false, i)).join('')}</a:tr>`).join('');
-      const tbl = `<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="4" name="Table"/><p:cNvGraphicFramePr><a:graphicFrameLocks noGrp="1"/></p:cNvGraphicFramePr><p:nvPr/></p:nvGraphicFramePr><p:xfrm><a:off x="${MX}" y="1500000"/><a:ext cx="${tw}" cy="${rowH * (chunk.length + 1)}"/></p:xfrm><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/table"><a:tbl><a:tblPr firstRow="1"/><a:tblGrid>${widths.map(w => `<a:gridCol w="${w}"/>`).join('')}</a:tblGrid>${trs}</a:tbl></a:graphicData></a:graphic></p:graphicFrame>`;
+      const tbl = `<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="4" name="Table"/><p:cNvGraphicFramePr><a:graphicFrameLocks noGrp="1"/></p:cNvGraphicFramePr><p:nvPr/></p:nvGraphicFramePr><p:xfrm><a:off x="${MX}" y="${deck ? 1850000 : 1500000}"/><a:ext cx="${tw}" cy="${rowH * (chunk.length + 1)}"/></p:xfrm><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/table"><a:tbl><a:tblPr firstRow="1"/><a:tblGrid>${widths.map(w => `<a:gridCol w="${w}"/>`).join('')}</a:tblGrid>${trs}</a:tbl></a:graphicData></a:graphic></p:graphicFrame>`;
       let foot = [more ? `${more} more row${more === 1 ? '' : 's'} are in the Excel download.` : '', ...(pg === pages - 1 && slides.length >= 0 ? (x.notes || []).slice(0, 2) : [])].filter(Boolean).join('  ');
       if (deck) foot = [more ? `${more} more row${more === 1 ? '' : 's'} are in the Excel download.` : '', ...dated.slice(0, 1), ...notes.slice(0, 2)].filter(Boolean).join('  ·  ').slice(0, 420);
-      slides.push(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?><p:sld ${NS}><p:cSld><p:bg><p:bgPr><a:solidFill><a:srgbClr val="FFFFFF"/></a:solidFill><a:effectLst/></p:bgPr></p:bg><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/>${box(2, 'Title', MX, 380000, tw, 520000, para(x.title + (pages > 1 && pg > 0 ? ' (continued)' : ''), 2800, ink, true))}${box(3, 'Subtitle', MX, 960000, tw, 420000, para(t.name + (ctx ? '   ·   ' + ctx : ''), 1100, '6E6E73', false))}${tbl}${foot ? box(5, 'Note', MX, H - 560000, tw, 360000, para(foot, 900, '6E6E73', false)) : ''}</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sld>`);
+      slides.push(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?><p:sld ${NS}><p:cSld><p:bg><p:bgPr><a:solidFill><a:srgbClr val="FFFFFF"/></a:solidFill><a:effectLst/></p:bgPr></p:bg><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/>${box(2, 'Title', MX, 380000, tw, 520000, para(x.title + (pages > 1 && pg > 0 ? ' (continued)' : ''), 2800, ink, true))}${box(3, 'Subtitle', MX, 960000, tw, 420000, para(t.name + (ctx ? '   ·   ' + ctx : ''), 1100, '6E6E73', false))}${say(6, deck && deckTableNote(t))}${tbl}${foot ? box(5, 'Note', MX, H - 560000, tw, 360000, para(foot, 900, '6E6E73', false)) : ''}</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sld>`);
     }
   });
   if (deck && notes.length){
@@ -25181,20 +25236,24 @@ function cardToPdf(x, chart, images, accountId){
   });
   if (pics.length) y -= 6;
   x.tables.forEach(t => {
-    if (y < BOT + 70) newPage();   // keep a table's title with its first rows
-    line(t.name, 12, true, 6);
     const n = t.columns.length; const longName = t.rows.some(r => cardCellText(r[0]).length > 14); const first = n > 6 ? (longName ? 140 : 70) : 150; const wNote = t.columns.some(c => c.h === 'Note') ? 210 : 0;
     const rest = (W - 2 * M - first - wNote) / Math.max(1, n - 1 - (wNote ? 1 : 0));
     const widths = t.columns.map((c, i) => i === 0 ? first : (c.h === 'Note' ? wNote : rest));
     const xs = []; widths.reduce((acc, w, i) => { xs[i] = acc; return acc + w; }, M);
-    const drawRow = (cells, bold) => {
-      const size = n > 6 ? 7.5 : 9; const wrapped = cells.map((c, i) => wrap(cardCellText(c), widths[i] - 6, size)); const lines = Math.max(...wrapped.map(a => a.length));
-      if (y < BOT + lines * (size + 2)) newPage();
-      for (let li = 0; li < lines; li++){ wrapped.forEach((w, i) => { if (w[li]) put(w[li], xs[i], size, bold); }); y -= size + 2; }
+    const size = n > 6 ? 7.5 : 9;
+    const layout = cells => { const wrapped = cells.map((c, i) => wrap(cardCellText(c), widths[i] - 6, size)); return { wrapped, lines: Math.max(1, ...wrapped.map(a => a.length)) }; };
+    const head = layout(t.columns.map(c => c.h)), body = t.rows.map(layout);
+    const tall = r => r.lines * (size + 2) + 3;
+    const total = 18 + tall(head) + body.reduce((s, r) => s + tall(r), 0);
+    // Start a new page when the whole table fits on one but not in what is left of this one.
+    if (total <= H - TOP - BOT ? y - total < BOT - size : y - (18 + tall(head) + (body[0] ? tall(body[0]) : 0)) < BOT) newPage();
+    const drawRow = (r, bold) => {
+      for (let li = 0; li < r.lines; li++){ r.wrapped.forEach((w, i) => { if (w[li]) put(w[li], xs[i], size, bold); }); y -= size + 2; }
       y -= 3;
     };
-    drawRow(t.columns.map(c => c.h), true);
-    t.rows.forEach(r => drawRow(r, false));
+    const top = cont => { line(t.name + (cont ? ' (continued)' : ''), 12, true, 6); drawRow(head, true); };
+    top(false);
+    body.forEach(r => { if (y - (r.lines - 1) * (size + 2) < BOT){ newPage(); top(true); } drawRow(r, false); });
     y -= 10;
   });
   x.notes.forEach(nn => wrap(nn, W - 2 * M, 8).forEach(l => line(l, 8, false, 2)));
@@ -52998,7 +53057,7 @@ async function handleRequestInner(req, res) {
         const images = pdfJpegs(b.images);
         if (!x && images.length) x = { title: String(b.title || 'Report').slice(0, 200), fileSlug: 'report', context: [], tables: [], notes: [] };
         if (!x) return sendJson(res, 400, { error: 'There is nothing to put in the presentation yet.' });
-        const deck = Object.assign(reportDeckBrand(accountId), { analysis: String(b.analysis || '').slice(0, 3600), images, link: reportDeckLink(accountId, b.link, String(x.title)) });
+        const deck = Object.assign(reportDeckBrand(accountId), { analysis: String(b.analysis || '').slice(0, 3600), images, link: reportDeckLink(accountId, b.link, String(x.title)), chartColumns: b.chartColumns });
         const buf = await cardToPptx(x, deck);
         res.writeHead(200, { 'Content-Type': 'application/vnd.openxmlformats-officedocument.presentationml.presentation', 'Content-Disposition': `attachment; filename="${x.fileSlug}-${new Date().toISOString().slice(0, 10)}.pptx"` });
         return res.end(Buffer.from(buf));
