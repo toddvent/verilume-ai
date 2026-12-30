@@ -22757,7 +22757,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-sepack-182';
+const BUILD_STAMP = '2026-12-31-sepack-183';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -34546,7 +34546,7 @@ function campaignApprovedCopyText(campaign){
     basis = parts.length ? 'the campaign copy on file' : null;
   }
   // Copy taken from the Ad Library for this campaign counts. A key message or objective is not copy, so nothing is scored from them.
-  if (!parts.length){
+  if (!parts.length && Number(aliasVal(campaign, 'copy_skipped')) !== 1){   // a skipped-copy campaign never picks up Ad Library copy
     try {
       const lib = aliasVal(campaign, 'library_asset_id');
       const row = lib ? db.prepare('SELECT * FROM cx_ad_library WHERE id = ?').get(lib) : null;
