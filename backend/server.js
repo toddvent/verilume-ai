@@ -3237,9 +3237,10 @@ function buildUploadReceipt(accountId, kind, batchId, fileName, fileTotals, peri
   }
   const matched = f ? (diffs.length ? 0 : 1) : null;
   const id = `rcpt_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
-  const note = (opts && opts.notePrefix ? opts.notePrefix + ' ' : '') + (f ? (diffs.length ? diffs.join('; ') : 'Every count in the file matches the database.') : 'The browser sent no file totals, so nothing could be compared.');
+  const warnings = uploadDataWarnings(accountId, kind, periods);
+  const note = (opts && opts.notePrefix ? opts.notePrefix + ' ' : '') + (f ? (diffs.length ? diffs.join('; ') : 'Every count in the file matches the database.') : 'The browser sent no file totals, so nothing could be compared.') + (warnings.length ? ' Please check: ' + warnings.join(' ') : '');
   try { db.prepare('INSERT INTO upload_receipts (id, accountId, kind, "batchId", "fileName", "createdAt", "fileJson", "dbJson", matched, note) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').run(id, accountId, kind, batchId || null, fileName ? String(fileName).slice(0, 300) : null, now, f ? JSON.stringify(f) : null, JSON.stringify(dbT), matched, note); } catch (e){ console.warn('[upload receipt] not stored:', e.message); }
-  return { id, kind, batchId, fileName: fileName || null, createdAt: now, file: f, database: dbT, matched, note, periods: periods.length };
+  return { id, kind, batchId, fileName: fileName || null, createdAt: now, file: f, database: dbT, matched, note, warnings, periods: periods.length };
 }
 function uploadReceiptOut(r){
   const j = v => { try { return v ? JSON.parse(v) : null; } catch (e){ return null; } };
@@ -3267,11 +3268,12 @@ function commitMonthlyUpload(accountId, kind, fileName, stmts, fileMap, readBack
     fileSide.measures.forEach((m, i) => { if (Math.abs(m.v - dbSide.measures[i].v) > 0.01) diffs.push(`${m.label}: file ${m.v.toLocaleString('en-US')}, database ${dbSide.measures[i].v.toLocaleString('en-US')}`); });
   }
   const matched = diffs.length ? 0 : 1;
-  const note = diffs.length ? diffs.join('; ') : `Every row and total in the file matches the database.${skipped ? ' ' + skipped + ' row' + (skipped === 1 ? ' was' : 's were') + ' left out (invalid, or a repeat of another row).' : ''}`;
+  const warnings = accountId === SELFTEST_ACCOUNT ? [] : uploadDataWarnings(accountId, kind);
+  const note = (diffs.length ? diffs.join('; ') : `Every row and total in the file matches the database.${skipped ? ' ' + skipped + ' row' + (skipped === 1 ? ' was' : 's were') + ' left out (invalid, or a repeat of another row).' : ''}`) + (warnings.length ? ' Please check: ' + warnings.join(' ') : '');
   const id = `rcpt_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
   try { db.prepare('INSERT INTO upload_receipts (id, accountId, kind, "batchId", "fileName", "createdAt", "fileJson", "dbJson", matched, note) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').run(id, accountId, kind, null, fileName || null, now, JSON.stringify(fileSide), JSON.stringify(dbSide), matched, note); }
   catch (e){ console.warn(`[${kind}] could not store the receipt:`, e.message); }
-  return { receipt: { id, kind, batchId: null, fileName: fileName || null, createdAt: now, file: fileSide, database: dbSide, matched, note } };
+  return { receipt: { id, kind, batchId: null, fileName: fileName || null, createdAt: now, file: fileSide, database: dbSide, matched, note, warnings } };
 }
 // ---- savedAndVerified (2026-12-04): one all-or-nothing save with a read-back receipt for the smaller uploaders.
 // rows: plain objects carrying the key and measure columns as they were sent. stmts: every delete and upsert, run as ONE transaction.
@@ -20334,7 +20336,7 @@ function buildAccountSignals(accountId, now){
   const NAMES = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
   const month = NAMES[m % 12] + ' ' + Math.floor(m / 12), ymOf = i => Math.floor(i / 12) + '-' + String(i % 12 + 1).padStart(2, '0'), iOf = (y, mo) => Number(y) * 12 + Number(mo) - 1;
   const num = x => Math.round(x).toLocaleString('en-US'), usd = x => '$' + num(x);
-  const items = [];
+  const items = [], measures = {};
   const add = (data, key, v) => { const a = data[key.i] || (data[key.i] = {}); a[key.k] = (a[key.k] || 0) + v; };
   // total: { monthIndex: value }, parts: [{ name, data: { monthIndex: { key: value } } }]
   const check = (area, name, total, parts, o) => {
@@ -20344,6 +20346,7 @@ function buildAccountSignals(accountId, now){
     const avg = base.reduce((s, i) => s + total[i], 0) / base.length; if (!(avg > 0)) return;
     const sd = Math.max(Math.sqrt(base.reduce((s, i) => s + Math.pow(total[i] - avg, 2), 0) / (base.length - 1)), opt.money ? avg * 0.05 : Math.sqrt(avg));
     const diff = total[m] - avg;
+    measures[name] = { value: total[m], usual: avg, money: !!opt.money };
     if (Math.abs(diff) < 2 * sd || Math.abs(diff) / avg < (opt.min || 0.2) || (!opt.money && Math.abs(diff) < 10)) return;
     const up = diff > 0, sign = up ? 1 : -1;
     const points = [];
@@ -20353,7 +20356,7 @@ function buildAccountSignals(accountId, now){
         .filter(x => x.k && x.d * sign >= Math.abs(diff) * 0.15).sort((a, b) => (b.d - a.d) * sign).slice(0, 3);
       if (moved.length) points.push('By ' + p.name + ': ' + moved.map(x => x.k + ' ' + fmt(x.c) + ' against ' + (x.b < 0.5 ? 'none' : 'a usual ' + fmt(x.b))).join('; ') + '.');
     });
-    items.push({ area, name, up, size: Math.abs(diff) / avg, headline: name + (/s$/.test(name) ? ' were ' : ' was ') + fmt(total[m]) + ', ' + (up ? 'up ' : 'down ') + Math.round(Math.abs(diff) / avg * 100) + '% on the usual ' + fmt(avg) + ' a month.', points });
+    items.push({ area, name, up, value: total[m], usual: avg, money: !!opt.money, size: Math.abs(diff) / avg, headline: name + (/s$/.test(name) ? ' were ' : ' was ') + fmt(total[m]) + ', ' + (up ? 'up ' : 'down ') + Math.round(Math.abs(diff) / avg * 100) + '% on the usual ' + fmt(avg) + ' a month.', points });
   };
   const safe = (what, fn) => { try { fn(); } catch (e){ console.warn('[signals] ' + what + ':', e && e.message); } };
 
@@ -20436,7 +20439,136 @@ function buildAccountSignals(accountId, now){
     check('media', 'Paid media spend', sp, [{ name: 'channel', data: chan }, { name: 'publisher', data: pubs }], { money: true });
   });
   items.sort((a, b) => b.size - a.size);
-  return { month, items };
+  return { month, items, measures };
+}
+// ---- Agent recommendations (Todd, 2026-12-29): one playbook set, one approval card (problem, value, difficulty, steps), one record of the
+// decision and the result. Findings come from the change check above, so every agent works from the same numbers. No model call.
+// Approved work goes onto the existing project list. Playbooks are versioned here; a change to them is a new version a person has reviewed.
+const AGENT_PLAYBOOK_VERSION = '2026-12-29.1';
+const AGENT_NAMES = { search: 'Search Everywhere', data: 'Data Scientist' };
+const AGENT_PLAYBOOKS = {
+  search: { agent: 'search', down: { title: 'Win back', difficulty: 3, steps: ['Open Search Everywhere and list the search terms and pages that lost the most clicks.', 'For each page, check that it still loads, is still in Google and still answers the search.', 'Update the top three pages: a clearer title, a direct answer near the top and current details.', 'Check the same terms again in four weeks and record what moved.'] },
+    up: { title: 'Build on', difficulty: 2, steps: ['List the search terms and pages that gained the most clicks.', 'Add a clear next step (call, form or offer) to each of those pages.', 'Write one more page that answers the closest related question.', 'Check the same terms again in four weeks and record what moved.'] } },
+  web: { agent: 'data', down: { title: 'Find the cause of the drop in', difficulty: 2, steps: ['Confirm tracking: open the site, complete one key action and check that it is counted.', 'Compare the sources and campaigns named above with what was running the month before.', 'Note anything that ended, paused or changed, and restart or replace it if it was working.', 'Check the same measure after the next full month.'] },
+    up: { title: 'Repeat what lifted', difficulty: 2, steps: ['Confirm the rise is real people: check the sources named above for spam or internal traffic.', 'Write down what was running: campaign, offer, send date and audience.', 'Plan one repeat with a group held back, so the lift can be measured.', 'Record the result against this month.'] } },
+  bookings: { agent: 'data', down: { title: 'Find the cause of the drop in', difficulty: 2, steps: ['Confirm the transaction upload is complete for the month.', 'Check the channels, offer types and products named above with sales: what ended, sold out or changed price.', 'Compare with the same month last year to rule out a seasonal pattern.', 'Choose one fix, then check the same measure after the next full month.'] },
+    up: { title: 'Repeat what lifted', difficulty: 3, steps: ['Confirm which offer, channel and dates drove the month.', 'Check margin: compare revenue per guest with a usual month.', 'Plan one repeat with a group held back, so the lift can be measured.', 'Record the result against this month.'] } },
+  leads: { agent: 'data', down: { title: 'Restore', difficulty: 2, steps: ['Submit each form named above once and confirm it arrives.', 'Check whether a campaign, offer or page that fed it has ended.', 'Fix or replace the biggest gap first.', 'Check the same measure after the next full month.'] },
+    up: { title: 'Follow up on', difficulty: 1, steps: ['Confirm the new leads are real and not duplicates.', 'Agree with sales who follows up, and by when.', 'Note what produced them so it can be repeated.', 'Check how many became transactions next month.'] } },
+  calls: { agent: 'data', down: { title: 'Find the cause of the drop in', difficulty: 2, steps: ['Call the published numbers and confirm they connect.', 'Check whether a mailing, campaign or listed number changed.', 'Compare with the same month last year.', 'Check the same measure after the next full month.'] },
+    up: { title: 'Staff and learn from', difficulty: 2, steps: ['Confirm call coverage held up: check missed and abandoned calls.', 'Note which mailing, campaign or offer was running.', 'Ask the team what callers asked about.', 'Record it so the same response can be planned again.'] } },
+  media: { agent: 'data', down: { title: 'Confirm the change in', difficulty: 1, steps: ['Confirm the media upload is complete for the month.', 'Check the channels and publishers named above against the plan.', 'If the pause was not planned, restart it.', 'Check the result measures for the same month.'] },
+    up: { title: 'Check the return on', difficulty: 2, steps: ['Confirm the spend against the approved plan.', 'Compare leads and transactions for the same month with a usual month.', 'Keep, cut or test the added spend based on that comparison.', 'Record the decision here.'] } }
+};
+const AGENT_DIFFICULTY = d => d <= 2 ? 'Easy' : d === 3 ? 'Moderate' : 'Hard';
+createTableIfNeeded(`
+  CREATE TABLE IF NOT EXISTS agent_decisions (
+    id TEXT PRIMARY KEY, accountid TEXT NOT NULL, reckey TEXT NOT NULL, agent TEXT, playbook TEXT, month TEXT, measure TEXT, up INTEGER,
+    title TEXT, decision TEXT NOT NULL, reason TEXT, decidedby TEXT, decidedat TEXT NOT NULL, projectid TEXT, value REAL, usual REAL, resulttext TEXT
+  );
+`);
+function agentValueText(it, sig){
+  const money = v => '$' + Math.round(v).toLocaleString('en-US'), gap = Math.abs(it.value - it.usual);
+  if (it.money && it.name === 'Gross revenue') return money(gap) + (it.up ? ' above' : ' below') + ' a usual month in ' + sig.month + '.';
+  if (it.money && it.name === 'Paid media spend') return money(gap) + (it.up ? ' more' : ' less') + ' spend than a usual month in ' + sig.month + '.';
+  const rv = sig.measures['Gross revenue'], tx = sig.measures['Transactions'];
+  if (it.name === 'Transactions' && rv && tx && tx.usual > 0) return 'About ' + money(gap * rv.usual / tx.usual) + (it.up ? ' above' : ' below') + ' a usual month, at the usual revenue per transaction.';
+  return 'No dollar value: your data does not tie this measure to revenue.';
+}
+function agentDecisionRows(accountId){
+  try { return db.prepare('SELECT * FROM agent_decisions WHERE accountid = ? ORDER BY decidedat DESC').all(accountId); } catch (e){ console.warn('[agents]', e && e.message); return []; }
+}
+function agentRecommendations(accountId){
+  const sig = accountSignals(accountId), rows = agentDecisionRows(accountId), now = Date.now();
+  const list = [];
+  (sig.items || []).forEach(it => {
+    const book = AGENT_PLAYBOOKS[it.area]; if (!book || it.value == null) return;
+    const key = sig.month + '|' + it.name + '|' + (it.up ? 'up' : 'down');
+    if (rows.some(r => r.reckey === key)) return;
+    // "Not now" holds the same measure and direction back for 90 days.
+    if (rows.some(r => r.decision === 'notnow' && r.measure === it.name && !!Number(r.up) === !!it.up && now - Date.parse(r.decidedat) < 90 * 86400000)) return;
+    const p = it.up ? book.up : book.down;
+    list.push({ key, agent: AGENT_NAMES[book.agent], title: p.title + ' ' + it.name.charAt(0).toLowerCase() + it.name.slice(1), problem: it.headline, detail: it.points || [], value: agentValueText(it, sig), difficulty: AGENT_DIFFICULTY(p.difficulty), steps: p.steps, _it: it, _agent: book.agent, _difficulty: p.difficulty });
+  });
+  // Results: once the project is marked Done, compare the measure in a later full month.
+  const projects = {}; try { db.prepare('SELECT id, status, updated FROM marketing_projects WHERE accountId = ?').all(accountId).forEach(r => { projects[r.id] = r; }); } catch (e){}
+  const fmt = (v, isMoney) => (isMoney ? '$' : '') + Math.round(v).toLocaleString('en-US');
+  const record = rows.map(r => {
+    const pr = r.projectid ? projects[r.projectid] : null;
+    let result = r.resulttext || '';
+    if (!result && r.decision === 'approved' && pr && pr.status === 'Done'){
+      const cur = (sig.measures || {})[r.measure], seen = Date.parse('1 ' + sig.month + ' UTC'), done = new Date(pr.updated);
+      // only a month that began after the work was finished counts
+      if (cur && sig.month !== r.month && seen > Date.UTC(done.getUTCFullYear(), done.getUTCMonth(), 1)){
+        const isMoney = !!cur.money;
+        result = r.measure + ': ' + fmt(cur.value, isMoney) + ' in ' + sig.month + ', against ' + fmt(Number(r.value), isMoney) + ' in ' + r.month + '. This shows what happened next, not proof the work caused it.';
+        try { db.prepare('UPDATE agent_decisions SET resulttext = ? WHERE id = ? AND accountid = ?').run(result, r.id, accountId); } catch (e){}
+      }
+    }
+    return { key: r.reckey, agent: AGENT_NAMES[r.agent] || r.agent, title: r.title, decision: r.decision === 'approved' ? 'Approved' : 'Not now', reason: r.reason || '', by: r.decidedby || '', at: r.decidedat, status: pr ? pr.status : '', result };
+  });
+  return { month: sig.month, playbook: AGENT_PLAYBOOK_VERSION, list, record };
+}
+function agentDecide(accountId, key, decision, reason, who){
+  const rec = agentRecommendations(accountId).list.find(x => x.key === key);
+  if (!rec) return { error: 'That recommendation is no longer open. Refresh the page.' };
+  const it = rec._it, now = new Date().toISOString();
+  let projectId = null;
+  if (decision === 'approved'){
+    const source = 'agent:' + key, ex = db.prepare('SELECT id FROM marketing_projects WHERE accountId = ? AND sourcekey = ?').get(accountId, source);
+    projectId = ex ? ex.id : generateId('MPJ');
+    if (!ex){
+      const notes = [rec.problem].concat(rec.detail, 'Value: ' + rec.value, 'Difficulty: ' + rec.difficulty).join(' ').slice(0, 1000);
+      db.prepare('INSERT INTO marketing_projects (id, accountId, name, supports, assettypes, delivery, productgroup, creativegroup, impact, effort, urgency, status, owner, notes, createdby, created, updated, area) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+        .run(projectId, accountId, rec.title.slice(0, 120), 'Recommended by the ' + rec.agent + ' agent', '', '', '', '', null, rec._difficulty, null, 'Backlog', '', notes, who || '', now, now, rec._agent === 'search' ? 'search' : 'project');
+      db.prepare('UPDATE marketing_projects SET sourcekey = ? WHERE id = ? AND accountId = ?').run(source, projectId, accountId);
+      rec.steps.forEach((t, i) => db.prepare('INSERT INTO marketing_project_tasks (id, accountId, projectid, title, status, assignee, due, created, updated) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
+        .run(generateId('MPT'), accountId, projectId, t.slice(0, 160), 'To do', '', '', new Date(Date.parse(now) + i).toISOString(), now));
+    }
+  }
+  db.prepare('INSERT INTO agent_decisions (id, accountid, reckey, agent, playbook, month, measure, up, title, decision, reason, decidedby, decidedat, projectid, value, usual) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+    .run(generateId('AGD'), accountId, key, rec._agent, AGENT_PLAYBOOK_VERSION, key.split('|')[0], it.name, it.up ? 1 : 0, rec.title, decision, reason || '', who || '', now, projectId, it.value, it.usual);
+  return { projectId };
+}
+// ---- Upload data checks: the receipt proves the database matches the file; these ask whether the file itself looks right. Warnings only.
+function uploadDataWarnings(accountId, kind, periods){
+  const out = [];
+  const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  const label = i => MON[i % 12] + ' ' + Math.floor(i / 12);
+  const nowI = new Date().getUTCFullYear() * 12 + new Date().getUTCMonth();
+  const median = a => { const x = a.slice().sort((p, q) => p - q), h = Math.floor(x.length / 2); return x.length % 2 ? x[h] : (x[h - 1] + x[h]) / 2; };
+  // byMonth: { monthIndex: number }. Flags the newest three full months against the six before, and months missing inside the series.
+  const series = (byMonth, what, only) => {
+    const have = Object.keys(byMonth).map(Number).filter(i => i < nowI).sort((a, b) => a - b); if (have.length < 2) return;
+    (only || have.slice(-3)).filter(i => byMonth[i] != null && i < nowI).forEach(i => {
+      const prior = have.filter(j => j < i).slice(-6); if (prior.length < 3) return;
+      const md = median(prior.map(j => byMonth[j])); if (!(md >= 10)) return;
+      if (byMonth[i] > md * 3 || byMonth[i] < md / 3) out.push(label(i) + ' has ' + Math.round(byMonth[i]).toLocaleString('en-US') + ' ' + what + ', far from the usual ' + Math.round(md).toLocaleString('en-US') + '.');
+    });
+    for (let i = Math.max(have[0], have[have.length - 1] - 11); i <= have[have.length - 1]; i++) if (byMonth[i] == null) out.push('No ' + what + ' for ' + label(i) + '.');
+  };
+  try {
+    const sum = (rows, val) => rows.reduce((o, r) => { const i = Number(r.year) * 12 + Number(r.month) - 1; if (Number.isFinite(i)) o[i] = (o[i] || 0) + val(r); return o; }, {});
+    if (kind === 'guest_bookings'){
+      _gbCache.delete(accountId);
+      const rows = guestBookingsCached(accountId), codes = {}, seen = new Set();
+      rows.forEach(r => { const i = Number(r.year) * 12 + Number(r.month) - 1, c = i + '|' + aliasVal(r, 'bookingCode'); if (seen.has(c)) return; seen.add(c); codes[i] = (codes[i] || 0) + 1; });
+      const up = (periods || []).map(p => p.year * 12 + p.month - 1).sort((a, b) => a - b);
+      series(codes, 'transactions', up.slice(-6));
+      const inUp = new Set(up), mine = rows.filter(r => inUp.has(Number(r.year) * 12 + Number(r.month) - 1)), other = rows.filter(r => !inUp.has(Number(r.year) * 12 + Number(r.month) - 1));
+      const today = new Date().toISOString().slice(0, 10);
+      const future = mine.filter(r => String(aliasVal(r, 'bookingDate') || '').slice(0, 10) > today).length;
+      if (future) out.push(future.toLocaleString('en-US') + ' rows have a booking date in the future.');
+      [['grossRevenue', 'revenue'], ['bookingDate', 'booking date']].forEach(([col, what]) => { const n = mine.filter(r => { const v = aliasVal(r, col); return v == null || v === ''; }).length; if (mine.length && n / mine.length > 0.01) out.push(n.toLocaleString('en-US') + ' of ' + mine.length.toLocaleString('en-US') + ' rows have no ' + what + '.'); });
+      if (other.length) [['bookingType', 'transaction types'], ['bookingStatus', 'status values']].forEach(([col, what]) => {
+        const old = new Set(other.map(r => String(aliasVal(r, col) || ''))), fresh = [...new Set(mine.map(r => String(aliasVal(r, col) || '')))].filter(v => v && !old.has(v));
+        if (fresh.length) out.push('New ' + what + ' not seen before: ' + fresh.slice(0, 5).join(', ') + (fresh.length > 5 ? ' and ' + (fresh.length - 5) + ' more' : '') + '. Check them in your transaction settings.');
+      });
+    } else if (kind === 'lead_counts') series(sum(db.prepare('SELECT year, month, count FROM account_lead_counts WHERE accountId = ?').all(accountId), r => Number(r.count) || 0), 'leads');
+    else if (kind === 'call_counts') series(sum(db.prepare('SELECT year, month, calls FROM account_call_counts WHERE account_id = ?').all(accountId), r => Number(r.calls) || 0), 'calls');
+    else if (kind === 'digital_performance') series(sum(db.prepare('SELECT year, month, spend FROM account_digital_performance WHERE accountId = ?').all(accountId), r => Number(r.spend) || 0), 'dollars of media spend');
+  } catch (e){ console.warn('[upload-data-check] ' + kind + ':', e && e.message); }
+  return out.slice(0, 8);
 }
 // The changes that relate to what is on screen.
 function signalsFor(accountId, title){
@@ -21812,7 +21944,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-sepack-168';
+const BUILD_STAMP = '2026-12-31-sepack-169';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -26911,6 +27043,7 @@ async function getWelcome(accountId, opts){
 // DATA_CATALOG is version 1 of the data catalog: one entry per data set with its owner dashboard, grain, keywords and status.
 // "Data consumed" is a live view of it, and the forecast, Ask the Brain and voice lookups can route through the same list.
 const DATA_CATALOG = [
+  { key: 'agent_decisions', label: 'Agent recommendation decisions', table: 'agent_decisions', period: null, dashboard: 'Search Projects', grain: 'one per recommendation approved or set aside, with what happened after', kind: 'manual', keywords: ['agent', 'recommendation', 'approval'] },
   { key: 'upload_receipts', label: 'Upload receipts', table: 'upload_receipts', period: null, dashboard: 'Train the Brain', grain: 'one per file upload (customer file, lead counts, digital performance, website engagement, budget import, campaign calendar)', kind: 'manual', keywords: ['upload receipt', 'file vs database', 'row counts', 'data trust', 'integrity'], usedBy: [], status: 'current' },
   { key: 'dq_buckets', label: 'Approved question groups', table: 'account_dq_buckets', period: null, dashboard: 'Train the Brain', grain: 'one approved set of order-size (or lead-time) group edges per account', kind: 'manual', keywords: ['order size groups', 'buckets', 'trip days groups', 'question groups'], usedBy: [], status: 'current' },
   { key: 'upload_mappings', label: 'Upload column mappings', table: 'account_upload_mappings', period: null, dashboard: 'Train the Brain', grain: 'one approved mapping per account and file type', kind: 'manual', keywords: ['column mapping', 'file columns', 'approved mapping', 'upload format'], usedBy: [], status: 'current' },
@@ -65460,6 +65593,22 @@ Submit the rewritten copy with the submit_copy tool.`;
       return sendJson(res, 200, { accountId, saved: rowsIn.length, updatedAt: now });
     }
 
+    // GET/POST /api/accounts/:id/agent-recommendations — open recommendations, and the record of what was decided and what happened.
+    if ((req.method === 'GET' || req.method === 'POST') && parts.length === 4 && parts[0] === 'api' && parts[1] === 'accounts' && parts[3] === 'agent-recommendations'){
+      const accountId = decodeURIComponent(parts[2]);
+      if (!requireAccount(req, res, accountId)) return;
+      const out = () => { const r = agentRecommendations(accountId); r.list = r.list.map(x => { const y = Object.assign({}, x); delete y._it; delete y._agent; delete y._difficulty; return y; }); return r; };
+      try {
+        if (req.method === 'GET') return sendJson(res, 200, out());
+        const b = (await readBody(req)) || {}, decision = String(b.decision || ''), reason = String(b.reason || '').trim().slice(0, 300);
+        if (decision !== 'approved' && decision !== 'notnow') return sendJson(res, 400, { error: 'Choose Approve or Not now.' });
+        if (decision === 'notnow' && !reason) return sendJson(res, 400, { error: 'Say why not now, so the next recommendation is better.' });
+        const actor = planScenarioActor(req, accountId);
+        const done = agentDecide(accountId, String(b.key || '').slice(0, 300), decision, reason, actor ? actor.name : '');
+        if (done.error) return sendJson(res, 404, done);
+        return sendJson(res, 200, Object.assign(out(), done));
+      } catch (e){ console.error('[agents] failed:', e && e.stack || e); return sendJson(res, 500, { error: "We're checking a process. Please check again in a few minutes." }); }
+    }
     // POST /api/accounts/:id/marketing-projects/sync-needs — pull identified Train the Brain and Search Everywhere needs onto the sheet.
     if (req.method === 'POST' && parts.length === 5 && parts[0] === 'api' && parts[1] === 'accounts' && parts[3] === 'marketing-projects' && parts[4] === 'sync-needs'){
       const accountId = decodeURIComponent(parts[2]);
