@@ -20324,6 +20324,123 @@ function vizPlainReadout(f){
   if (f.timeLike && f.n > 2 && f.first){ const d = (f.last - f.first) / Math.abs(f.first) * 100; return `${f.name} moved from ${vizFmtNum(f.first, k)} in ${f.firstL} to ${vizFmtNum(f.last, k)} in ${f.lastL}, ${d >= 0 ? 'up' : 'down'} ${Math.abs(Math.round(d * 10) / 10)}%. The highest point was ${f.top.label} at ${vizFmtNum(f.top.v, k)}.`; }
   return `${f.top.label} leads at ${vizFmtNum(f.top.v, k)}${f.additive && f.top.share != null ? `, ${Math.round(f.top.share * 10) / 10}% of the ${vizFmtNum(f.total, k)} shown` : ''}. ${f.low.label} is lowest at ${vizFmtNum(f.low.v, k)}.`;
 }
+// 2026-12-30 (Todd): one change check for the whole product. It looks at every main measure for the latest complete month, flags what moved
+// beyond normal variation against the six months before, and says what moved with it. Report readouts, the assistant and the Brain Dump all read this.
+function accountSignals(accountId){
+  return gpCached('signals|' + accountId + consSuffix(), 600000, () => buildAccountSignals(accountId));
+}
+function buildAccountSignals(accountId, now){
+  const d = now || new Date(), m = d.getUTCFullYear() * 12 + d.getUTCMonth() - 1;
+  const NAMES = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+  const month = NAMES[m % 12] + ' ' + Math.floor(m / 12), ymOf = i => Math.floor(i / 12) + '-' + String(i % 12 + 1).padStart(2, '0'), iOf = (y, mo) => Number(y) * 12 + Number(mo) - 1;
+  const num = x => Math.round(x).toLocaleString('en-US'), usd = x => '$' + num(x);
+  const items = [];
+  const add = (data, key, v) => { const a = data[key.i] || (data[key.i] = {}); a[key.k] = (a[key.k] || 0) + v; };
+  // total: { monthIndex: value }, parts: [{ name, data: { monthIndex: { key: value } } }]
+  const check = (area, name, total, parts, o) => {
+    const opt = o || {}, fmt = opt.money ? usd : num;
+    const base = []; for (let i = m - 6; i < m; i++) if (total[i] != null) base.push(i);
+    if (total[m] == null || base.length < 4) return;
+    const avg = base.reduce((s, i) => s + total[i], 0) / base.length; if (!(avg > 0)) return;
+    const sd = Math.max(Math.sqrt(base.reduce((s, i) => s + Math.pow(total[i] - avg, 2), 0) / (base.length - 1)), opt.money ? avg * 0.05 : Math.sqrt(avg));
+    const diff = total[m] - avg;
+    if (Math.abs(diff) < 2 * sd || Math.abs(diff) / avg < (opt.min || 0.2) || (!opt.money && Math.abs(diff) < 10)) return;
+    const up = diff > 0, sign = up ? 1 : -1;
+    const points = [];
+    (parts || []).forEach(p => {
+      const keys = new Set(); base.concat(m).forEach(i => Object.keys(p.data[i] || {}).forEach(k => keys.add(k)));
+      const moved = [...keys].map(k => { const c = (p.data[m] || {})[k] || 0, b = base.reduce((s, i) => s + ((p.data[i] || {})[k] || 0), 0) / base.length; return { k, c, b, d: c - b }; })
+        .filter(x => x.k && x.d * sign >= Math.abs(diff) * 0.15).sort((a, b) => (b.d - a.d) * sign).slice(0, 3);
+      if (moved.length) points.push('By ' + p.name + ': ' + moved.map(x => x.k + ' ' + fmt(x.c) + ' against ' + (x.b < 0.5 ? 'none' : 'a usual ' + fmt(x.b))).join('; ') + '.');
+    });
+    items.push({ area, name, up, size: Math.abs(diff) / avg, headline: name + (/s$/.test(name) ? ' were ' : ' was ') + fmt(total[m]) + ', ' + (up ? 'up ' : 'down ') + Math.round(Math.abs(diff) / avg * 100) + '% on the usual ' + fmt(avg) + ' a month.', points });
+  };
+  const safe = (what, fn) => { try { fn(); } catch (e){ console.warn('[signals] ' + what + ':', e && e.message); } };
+
+  safe('bookings', () => {
+    const settings = getTransactionSettings(accountId), rows = guestBookingsCached(accountId).filter(r => rowCounts(r, settings) && !isCharterRow(r));
+    if (!rows.length) return;
+    // Skip the month when the file stops well short of its end.
+    const last = rows.reduce((a, r) => { const s = String(aliasVal(r, 'bookingDate') || '').slice(0, 10); return s > a ? s : a; }, '');
+    const end = new Date(Date.UTC(Math.floor(m / 12), m % 12 + 1, 0)).toISOString().slice(0, 10);
+    if (last && (Date.parse(end) - Date.parse(last)) > 5 * 86400000) return;
+    const tx = {}, rv = {}, guests = {}, ch = {}, offer = {}, dest = {}, seen = new Set(), rCh = {}, rOf = {}, rDe = {};
+    rows.forEach(r => {
+      const i = iOf(r.year, r.month); if (i < m - 6 || i > m) return;
+      const c = String(r.booking_channel || '').trim() || 'Not stated';
+      const of = String(aliasVal(r, 'bookingType') || '').replace(/^[A-Z]{2,3}_/, '').replace(/\s+[CA]\/[SO](\s+Free)?$/i, '').trim() || 'Not stated';
+      const de = String(aliasVal(r, 'creativeFocus') || aliasVal(r, 'productGroup') || '').trim().toLowerCase().replace(/\b\w/g, x => x.toUpperCase()) || 'Not stated';
+      const v = Number(aliasVal(r, 'grossRevenue')) || 0, code = i + '|' + aliasVal(r, 'bookingCode');
+      rv[i] = (rv[i] || 0) + v; guests[i] = (guests[i] || 0) + 1; add(rCh, { i, k: c }, v); add(rOf, { i, k: of }, v); add(rDe, { i, k: de }, v);
+      if (seen.has(code)) return; seen.add(code);
+      tx[i] = (tx[i] || 0) + 1; add(ch, { i, k: c }, 1); add(offer, { i, k: of }, 1); add(dest, { i, k: de }, 1);
+    });
+    const per = {}; Object.keys(rv).forEach(i => { per[i] = rv[i] / guests[i]; });
+    check('bookings', 'Transactions', tx, [{ name: 'booking channel', data: ch }, { name: 'booking type', data: offer }, { name: 'destination', data: dest }]);
+    check('bookings', 'Gross revenue', rv, [{ name: 'booking channel', data: rCh }, { name: 'booking type', data: rOf }, { name: 'destination', data: rDe }], { money: true });
+    check('bookings', 'Average gross revenue per guest', per, [], { money: true, min: 0.1 });
+  });
+  safe('direct share', () => {
+    const rep = buildDirectTransactionsReport(accountId, ymOf(m - 11) + '-01', ymOf(m) + '-28', d);
+    const short = month.slice(0, 3) + ' ' + Math.floor(m / 12);
+    (rep.drivers || []).filter(x => x.month === short).forEach(x => items.push({ area: 'bookings', name: 'Direct transactions', up: x.up, size: 1, headline: x.headline.replace(/^[A-Za-z]{3} \d{4}: d/, 'D'), points: x.points }));
+  });
+  safe('leads', () => {
+    const tot = {}, parts = {};
+    db.prepare('SELECT * FROM account_lead_counts WHERE accountId = ?').all(accountId).forEach(r => {
+      const i = iOf(r.year, r.month); if (i < m - 6 || i > m) return;
+      const cat = String(aliasVal(r, 'leadType') || '').trim() || 'Uncategorized', n = Number(r.count) || 0;
+      (tot[cat] || (tot[cat] = {}))[i] = (tot[cat][i] || 0) + n;
+      add(parts[cat] || (parts[cat] = {}), { i, k: String(aliasVal(r, 'formName') || r.source || '').trim() }, n);
+    });
+    Object.keys(tot).forEach(cat => check('leads', cat + ' leads', tot[cat], [{ name: 'form or source', data: parts[cat] }]));
+  });
+  safe('calls', () => {
+    const tot = {};
+    db.prepare("SELECT * FROM account_call_counts WHERE account_id = ? AND provider = 'ringcentral'").all(accountId).forEach(r => {
+      if ((r.channel_class || callChannelClass(r.skill)) !== 'dtc') return; const i = iOf(r.year, r.month); tot[i] = (tot[i] || 0) + (Number(r.calls) || 0);
+    });
+    check('calls', 'Direct calls', tot, []);
+  });
+  safe('web', () => {
+    const ke = {}, ses = {}, kS = {}, kC = {}, sS = {}, days = {};
+    db.prepare('SELECT substr(day, 1, 7) AS ym, sourcemedium AS s, campaign AS c, SUM(sessions) AS n, SUM(keyevents) AS k, MAX(day) AS last FROM account_ga4_daily WHERE accountid = ? AND day >= ? AND day <= ? GROUP BY substr(day, 1, 7), sourcemedium, campaign').all(accountId, ymOf(m - 6) + '-01', ymOf(m) + '-31').forEach(r => {
+      const ym = String(aliasVal(r, 'ym')), i = iOf(ym.slice(0, 4), ym.slice(5, 7)), k = Number(r.k) || 0, n = Number(r.n) || 0;
+      ke[i] = (ke[i] || 0) + k; ses[i] = (ses[i] || 0) + n; add(kS, { i, k: String(r.s || '') }, k); add(sS, { i, k: String(r.s || '') }, n);
+      const c = String(r.c || ''); if (!/^\(/.test(c)) add(kC, { i, k: c }, k);
+      if (String(r.last || '') > (days[i] || '')) days[i] = String(r.last || '');
+    });
+    if (!days[m] || Number(days[m].slice(8, 10)) < 25) return;
+    check('web', 'Website key events', ke, [{ name: 'source', data: kS }, { name: 'campaign', data: kC }]);
+    check('web', 'Website sessions', ses, [{ name: 'source', data: sS }]);
+  });
+  safe('media', () => {
+    const sp = {}, chan = {}, pubs = {};
+    db.prepare('SELECT * FROM account_digital_performance WHERE accountId = ?').all(accountId).forEach(r => {
+      const i = iOf(r.year, r.month); if (i < m - 6 || i > m) return; const v = Number(r.spend) || 0;
+      sp[i] = (sp[i] || 0) + v; add(chan, { i, k: String(r.channel || '') }, v); add(pubs, { i, k: String(r.publisher || '') }, v);
+    });
+    check('media', 'Paid media spend', sp, [{ name: 'channel', data: chan }, { name: 'publisher', data: pubs }], { money: true });
+  });
+  items.sort((a, b) => b.size - a.size);
+  return { month, items };
+}
+// The changes that relate to what is on screen.
+function signalsFor(accountId, title){
+  let s; try { s = accountSignals(accountId); } catch (e){ console.warn('[signals] failed:', e && e.message); return { month: '', items: [] }; }
+  const t = String(title || '').toLowerCase(), want = [];
+  if (/book|transaction|revenue|sales|direct|destination|product|guest|consorti|customer|market|geograph/.test(t)) want.push('bookings');
+  if (/lead|audience/.test(t)) want.push('leads');
+  if (/call/.test(t)) want.push('calls', 'leads');
+  if (/web|traffic|session|organic|engagement|search|click/.test(t)) want.push('web');
+  if (/spend|budget|media|campaign|paid|impression|roas|cost|meta|channel|creative/.test(t)) want.push('media', 'web');
+  if (/direct/.test(t)) want.push('calls', 'leads');
+  if (/scorecard|executive|plan|forecast|kpi|performance|growth/.test(t) || !want.length) want.push('bookings', 'leads', 'calls', 'web', 'media');
+  return { month: s.month, items: s.items.filter(x => want.indexOf(x.area) >= 0).slice(0, 5) };
+}
+function signalsText(s, n){
+  return (s.items || []).slice(0, n || 6).map(x => '- ' + x.headline + ' ' + x.points.join(' ')).join('\n');
+}
 async function vizReadout(accountId, b){
   const f = vizReadoutFacts(b.data); const plain = vizPlainReadout(f);
   const cardText = String(b.text || '').replace(/\s+/g, ' ').trim().slice(0, 2500);
@@ -20340,6 +20457,7 @@ async function vizReadout(accountId, b){
   let text = f ? plain : '', ai = false, why = '';
   try {
     const rows = f ? (b.data.labels || []).slice(0, 14).map((l, i) => `${l}: ${vizFmtNum(Number(b.data.series[0].values[i]) || 0, f.kind)}`).join('; ') : cardText;
+    try { const sg = signalsFor(accountId, b.title); if (sg.items.length) ctx += 'Significant changes across this account in ' + sg.month + ' (tested against the six months before; use them to explain why, only where they relate to this chart, and do not claim cause beyond timing):\n' + signalsText(sg, 4) + '\n'; } catch (e){}
     const prompt = `You are a marketing analyst writing a short readout under a chart for a busy marketing leader.\nChart: ${String(b.title || '').slice(0, 120)}${b.period ? ' (' + String(b.period).slice(0, 60) + ')' : ''}.\nThe numbers shown on the report at its default time frame (use only these, do not invent any): ${rows}.\n${ctx ? 'Other headline numbers for this account that you may tie in only if they genuinely help explain the story:\n' + ctx : ''}\nWrite 2 to 4 plain sentences: lead with the one thing that matters, say what it means for the plan or budget, and end with what to look at next. No headings, no bullets, no hype. Never state a number that is not given above.`;
     const r = await Promise.race([callClaudeForJSON({ model: ANTHROPIC_STANDARD_MODEL, maxTokens: 420, timeoutMs: 12000, content: prompt, toolName: 'write_readout', toolDescription: 'Write the analyst readout.', schema: { type: 'object', properties: { text: { type: 'string' } }, required: ['text'] } }), new Promise((_, rej) => setTimeout(() => rej(new Error('the AI did not answer within 18 seconds')), 18000))]);  // answer within 18s with the real reason instead of retrying for a minute
     if (!(r && r.text && String(r.text).length > 30)) why = 'the AI answered with too little text';
@@ -21667,7 +21785,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-sepack-166';
+const BUILD_STAMP = '2026-12-31-sepack-167';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -26456,6 +26574,7 @@ function buildBrainDumpFacts(accountId, now, prevFacts){
     BRAIN_DUMP_SECTIONS.forEach(k => { const cur = F[k] && F[k].metric, prev = prevFacts && prevFacts[k] && prevFacts[k].metric; if (cur && prev && typeof cur.value === 'number' && typeof prev.value === 'number' && cur.value !== prev.value){ const d = Math.round((cur.value - prev.value) * 10) / 10; ch.push(`${cur.label} moved from ${prev.value} to ${cur.value} (${d > 0 ? '+' : ''}${d}) since the last edition.`); } });
     F._changes = ch;
   } catch (e) { F._changes = []; }
+  try { const sg = buildAccountSignals(accountId, now); if (F.strategy && F.strategy.lines) sg.items.slice(0, 3).forEach(x => F.strategy.lines.push(sg.month + ': ' + x.headline + (x.points[0] ? ' ' + x.points[0] : ''))); } catch (e){ console.warn('[brain-dump] signals:', e && e.message); }
   return F;
 }
 // The Brain writes the prose; a paragraph is kept only when every number in it comes from the facts.
@@ -28267,6 +28386,7 @@ function voiceContextBundle(accountId, opts){
   blocks.push(`CAMPAIGNS BY STATUS: ${all.length ? all.map(x => `${x.status || 'unset'}=${x.n}`).join(', ') : 'none on file'}.`);
   blocks.push(`MOST URGENT (soonest assets due first):\n${urgent.length ? urgent.map(u => `- ${u.name} [${u.campaignCode || u.campaignId}] assets due ${u.assetsDue || '—'}, start ${u.startDate || '—'}, end ${u.endDate || '—'}, status ${u.status}, creative ${u.creativeDisposition || 'undecided'}`).join('\n') : '(no campaigns with due dates)'}`);
   try { blocks.push(buildAccountMonthlyKpiContextForPrompt(accountId).promptBlock); } catch (e){ blocks.push('(monthly KPI report unavailable)'); }
+  try { const sg = accountSignals(accountId); if (sg.items.length) blocks.push('SIGNIFICANT CHANGES IN ' + sg.month.toUpperCase() + ' (against the six months before). Use these when asked how performance is going or why something moved; matching by timing does not prove cause:\n' + signalsText(sg, 8)); } catch (e){ console.warn('[voice/ask] change signals failed:', e.message); }
   try { blocks.push(buildConnectedMediaContextForPrompt(accountId).promptBlock); } catch (e){ console.warn('[voice/ask] connected media context failed:', e.message); }
   try { const tb2 = voiceTestsBlock(accountId, o.question); if (tb2) blocks.push(tb2); } catch (e){ console.warn('[voice/ask] tests context failed:', e.message); }
   try { const ab2 = voiceAudienceBlock(accountId, o.question); if (ab2) blocks.push(ab2); } catch (e){ console.warn('[voice/ask] audience context failed:', e.message); }
@@ -52531,6 +52651,11 @@ Submit your response via the campaign_intake_turn tool.`;
       let available = [];
       try { available = db.prepare('SELECT channelgroup AS g, SUM(sessions) AS sessions FROM account_ga4_daily WHERE accountid = ? GROUP BY channelgroup ORDER BY SUM(sessions) DESC').all(accountId).map(r => ({ group: r.g, sessions: Math.round(Number(r.sessions) || 0), paidByDefault: R1_PAID_GROUPS.test(String(r.g || '')) })); } catch (e){ available = []; }
       return sendJson(res, 200, { chosen: !!choice, groups: choice ? choice.groups : available.filter(a => a.paidByDefault).map(a => a.group), available, updatedAt: choice ? choice.updatedAt : null });
+    }
+    if (parts.length === 4 && parts[0] === 'api' && parts[1] === 'accounts' && parts[3] === 'change-signals' && req.method === 'GET'){
+      const accountId = decodeURIComponent(parts[2]);
+      if (!requireAccount(req, res, accountId)) return;
+      return sendJson(res, 200, signalsFor(accountId, new URL(req.url, 'http://x').searchParams.get('title')));
     }
     if (parts.length === 4 && parts[0] === 'api' && parts[1] === 'accounts' && parts[3] === 'direct-transactions-report' && req.method === 'GET'){
       const accountId = decodeURIComponent(parts[2]);
