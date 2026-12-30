@@ -20735,7 +20735,16 @@ function agentRecommendations(accountId){
     }
     return { key: r.reckey, agent: AGENT_NAMES[r.agent] || r.agent, title: r.title, decision: r.decision === 'approved' ? 'Approved' : 'Not now', reason: r.reason || '', by: r.decidedby || '', at: r.decidedat, status: pr ? pr.status : '', result, projectId: r.projectid || '', copy: !!r.projectid && !String(r.reckey).startsWith('release|') && (r.agent === 'pr' ? true : r.agent === 'social' ? /creative/.test(r.reckey) : AGENT_COPY_AREAS.includes(agentAreaOf(String(r.measure || '')))) };
   });
-  return { month: sig.month, playbook: version, list, record };
+  // Decision order for every view: largest dollar gap first, then falls and open problems, then the easier work.
+  const amount = r => { const m = String(r.value || '').match(/\$([\d,]+)/); return m ? Number(m[1].replace(/,/g, '')) : 0; };
+  const falling = r => r._it && !r._it.up ? 1 : 0;
+  let ads = { list: [], record: [], settings: null };
+  try { ads = adList(accountId); } catch (e){ console.warn('[agents] paid media:', e && e.message); }
+  list.push(...ads.list); record.push(...ads.record);
+  record.sort((a, b) => String(b.at || '').localeCompare(String(a.at || '')));
+  // Changes Verilume can make come first.
+  list.sort((a, b) => (b.changes ? 1 : 0) - (a.changes ? 1 : 0) || amount(b) - amount(a) || falling(b) - falling(a) || (a._difficulty || 3) - (b._difficulty || 3));
+  return { month: sig.month, playbook: version, list, record, ads: ads.settings };
 }
 function agentDecide(accountId, key, decision, reason, who){
   const rec = agentRecommendations(accountId).list.find(x => x.key === key);
@@ -20769,6 +20778,325 @@ function agentDecide(accountId, key, decision, reason, who){
   return { projectId };
 }
 // ---- Agent report and voice (Todd, 2026-12-30): one read of the recommendations, the decisions and the subtasks on the approved work.
+// ---- Paid media execution (2026-12-30). An exact change is proposed from the account's own results; a person approves; Verilume
+// makes it in Meta or Google Ads, reads it back, and can undo it. Off unless ADS_WRITE_ENABLED=1 AND the account turns it on.
+createTableIfNeeded(`
+  CREATE TABLE IF NOT EXISTS ad_actions (
+    id TEXT PRIMARY KEY, accountid TEXT NOT NULL, platform TEXT NOT NULL, kind TEXT NOT NULL, title TEXT, why TEXT, evidencejson TEXT,
+    changesjson TEXT NOT NULL, status TEXT NOT NULL, createdat TEXT NOT NULL, decidedby TEXT, decidedat TEXT, executedat TEXT,
+    error TEXT, reason TEXT, undoneby TEXT, undoneat TEXT, baselinejson TEXT, resulttext TEXT
+  );
+`);
+createTableIfNeeded(`
+  CREATE TABLE IF NOT EXISTS ad_write_settings (
+    accountid TEXT PRIMARY KEY, metaon INTEGER DEFAULT 0, googleon INTEGER DEFAULT 0, maxpct REAL DEFAULT 20, updatedby TEXT, updatedat TEXT
+  );
+`);
+const AD_WINDOW_DAYS = 28, AD_LAG_DAYS = 3, AD_COOLDOWN_DAYS = 14, AD_MAX_OPEN = 5;
+const AD_NAME = { meta: 'Meta', google: 'Google Ads' };
+const adServerOn = () => String(process.env.ADS_WRITE_ENABLED || '') === '1';
+const adMoney = v => '$' + Number(v).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const adUser = m => { const e = new Error(m); e.adUser = true; return e; };
+function adSettings(accountId){
+  const r = db.prepare('SELECT * FROM ad_write_settings WHERE accountid = ?').get(accountId) || {};
+  return { meta: !!Number(r.metaon), google: !!Number(r.googleon), maxPct: Math.min(30, Math.max(5, Number(r.maxpct) || 20)) };
+}
+function adConnection(accountId, platform){
+  if (platform === 'meta'){
+    let c = null; try { c = db.prepare('SELECT * FROM account_meta_connections WHERE accountid = ?').get(accountId); } catch (e){}
+    return c && c.adaccountid ? c : null;
+  }
+  const c = googleConn(accountId, 'ads');
+  return c && c.resourceid ? c : null;
+}
+// ---- live read and write, one object and one field at a time
+async function adToken(accountId, platform){
+  const conn = adConnection(accountId, platform);
+  if (!conn) throw adUser('No ' + AD_NAME[platform] + ' account is connected.');
+  if (conn.currency && String(conn.currency).toUpperCase() !== 'USD') throw adUser('Changes are supported for US dollar ad accounts only.');
+  if (platform === 'google') return { conn, token: await googleAccessToken(conn) };
+  const t = metaTokenFor(conn);
+  if (!t.token) throw adUser('The Meta sign-in has expired. Reconnect Meta.');
+  return { conn, token: t.token };
+}
+async function adRead(a, platform, ch){
+  if (platform === 'meta'){
+    if (!/^\d+$/.test(String(ch.objectId))) throw adUser('This item has no valid Meta ID.');
+    const d = await metaGraph(ch.objectId, { fields: ch.objectType === 'ad' ? 'status,name' : 'status,name,daily_budget' }, a.token);
+    if (ch.field === 'status') return String(d.status || '');
+    return d.daily_budget ? Number(d.daily_budget) / 100 : null;
+  }
+  if (!/^\d+$/.test(String(ch.objectId))) throw adUser('This item has no valid Google Ads ID.');
+  const rows = await googleAdsSearch(a.conn.resourceid, a.token, 'SELECT campaign.id, campaign.status, campaign_budget.amount_micros, campaign_budget.explicitly_shared FROM campaign WHERE campaign.id = ' + ch.objectId, a.conn.loginid);
+  const r = rows[0]; if (!r) return null;
+  if (ch.field === 'status') return String(r.campaign.status || '');
+  if (r.campaignBudget && r.campaignBudget.explicitlyShared) return null;
+  return r.campaignBudget && r.campaignBudget.amountMicros ? Number(r.campaignBudget.amountMicros) / 1e6 : null;
+}
+async function adWrite(a, platform, ch, value){
+  if (platform === 'meta'){
+    const form = ch.field === 'status' ? { status: String(value) } : { daily_budget: String(Math.round(Number(value) * 100)) };
+    const resp = await fetch('https://graph.facebook.com/' + META_GRAPH_VERSION + '/' + ch.objectId, { method: 'POST', headers: { 'Authorization': 'Bearer ' + a.token, 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams(form).toString() });
+    const d = await resp.json().catch(() => ({}));
+    if (!resp.ok || d.error){
+      const code = d.error && d.error.code;
+      if (code === 200 || code === 10 || code === 190 || code === 3) throw adUser('Meta refused the change: this connection does not have permission to manage ads. Reconnect Meta with permission to manage.');
+      throw adUser('Meta refused the change: ' + String((d.error && d.error.message) || ('HTTP ' + resp.status)).slice(0, 200));
+    }
+    return;
+  }
+  const base = 'https://googleads.googleapis.com/' + GOOGLE_ADS_API_VERSION + '/customers/' + a.conn.resourceid + '/';
+  let path, update, mask;
+  if (ch.field === 'status'){ path = 'campaigns:mutate'; update = { resourceName: 'customers/' + a.conn.resourceid + '/campaigns/' + ch.objectId, status: String(value) }; mask = 'status'; }
+  else {
+    if (!/^customers\/\d+\/campaignBudgets\/\d+$/.test(String(ch.budgetName || ''))) throw adUser('This campaign has no budget that can be changed here.');
+    path = 'campaignBudgets:mutate'; update = { resourceName: ch.budgetName, amountMicros: String(Math.round(Number(value) * 100) * 10000) }; mask = 'amount_micros';
+  }
+  try { await googleCall('POST', base + path, a.token, { operations: [{ update, updateMask: mask }] }, googleAdsHeaders(a.conn.loginid)); }
+  catch (e){ throw adUser('Google Ads refused the change: ' + String(e.message).slice(0, 200)); }
+}
+const adSame = (x, y) => typeof y === 'number' ? Math.abs(Number(x) - y) < 0.005 : String(x) === String(y);
+// Applies every change or none. 'from' and 'to' name the keys, so undo is the same code run backwards.
+async function adApply(accountId, platform, changes, from, to){
+  const a = await adToken(accountId, platform);
+  for (const ch of changes){
+    const live = await adRead(a, platform, ch);
+    if (!adSame(live, ch[from])) { const d = adUser(ch.name + ' has changed in ' + AD_NAME[platform] + ' since this was prepared, so nothing was changed. Check the ad accounts again.'); d.adDrift = true; throw d; }
+  }
+  // Reductions go first, so the total daily budget is never above where it started.
+  const ordered = changes.slice().sort((p, q) => (p.field === 'dailyBudget' ? p[to] - p[from] : 0) - (q.field === 'dailyBudget' ? q[to] - q[from] : 0));
+  const done = [];
+  try {
+    for (const ch of ordered){
+      done.push(ch);
+      await adWrite(a, platform, ch, ch[to]);
+      if (!adSame(await adRead(a, platform, ch), ch[to])) throw adUser(AD_NAME[platform] + ' did not confirm the change to ' + ch.name + '.');
+    }
+  } catch (e){
+    const stuck = [];
+    for (const ch of done.reverse()){
+      try {
+        if (!adSame(await adRead(a, platform, ch), ch[from])){
+          await adWrite(a, platform, ch, ch[from]);
+          if (!adSame(await adRead(a, platform, ch), ch[from])) stuck.push(ch.name);
+        }
+      } catch (x){ stuck.push(ch.name); }
+    }
+    if (stuck.length){ const u = adUser(e.message + ' Check these in ' + AD_NAME[platform] + ' now: ' + stuck.join(', ') + '.'); u.adUnknown = true; throw u; }
+    throw e;
+  }
+}
+// ---- proposals
+function adDays(){ const to = pdAddDays(pdToday(), -AD_LAG_DAYS); return { to, from: pdAddDays(to, -(AD_WINDOW_DAYS - 1)) }; }
+function adRecentIds(accountId){
+  const cut = new Date(Date.now() - AD_COOLDOWN_DAYS * 86400000).toISOString(), ids = new Set();
+  db.prepare("SELECT * FROM ad_actions WHERE accountid = ? AND status <> 'expired' AND status <> 'failed'").all(accountId).forEach(r => {
+    const at = r.executedat || r.decidedat || r.createdat;
+    if (['proposed', 'executing', 'unknown'].indexOf(r.status) >= 0 || String(at) > cut) JSON.parse(r.changesjson).forEach(c => ids.add(r.platform + '|' + c.objectId));
+  });
+  return ids;
+}
+function adBrandTest(accountId){
+  let first = ''; try { const a = db.prepare('SELECT * FROM accounts WHERE accountId = ?').get(accountId); first = String(aliasVal(a || {}, 'companyName') || aliasVal(a || {}, 'name') || '').split(/\s+/)[0].toLowerCase(); } catch (e){}
+  return name => { const n = String(name || '').toLowerCase(); if (/non[\s_-]?brand|generic/.test(n)) return false; return /brand|retarget|remarket/.test(n) || (first.length > 3 && n.indexOf(first) >= 0); };
+}
+function adStep(a, b, maxPct){ return Math.floor(Math.min(a, b) * maxPct / 100); }
+async function adMetaIdeas(accountId, maxPct){
+  const w = adDays(), ads = metaAdMap(accountId), rows = db.prepare('SELECT * FROM account_meta_daily WHERE accountid = ? AND day >= ? AND day <= ?').all(accountId, w.from, w.to);
+  const sets = {}, out = [];
+  rows.forEach(r => {
+    const ad = ads[r.adid]; if (!ad || !r.adsetid) return;
+    if (['LEAD_GENERATION', 'QUALITY_LEAD', 'OFFSITE_CONVERSIONS', 'VALUE'].indexOf(String(ad.optgoal || '').toUpperCase()) < 0) return;
+    const s = sets[r.adsetid] || (sets[r.adsetid] = { id: r.adsetid, name: r.adsetname || r.adsetid, goal: String(ad.optgoal).toUpperCase() + '|' + String(ad.customevent || ''), spend: 0, results: 0, label: '', ads: {} });
+    const res = metaResultOf(r, ad), x = s.ads[r.adid] || (s.ads[r.adid] = { id: r.adid, name: r.adname || r.adid, spend: 0, results: 0, live: String(ad.status) === 'active' });
+    s.spend += Number(r.spend) || 0; s.results += res.n; s.label = res.label || s.label; x.spend += Number(r.spend) || 0; x.results += res.n;
+  });
+  const list = Object.keys(sets).map(k => sets[k]).filter(s => s.results >= 10 && s.spend > 0);
+  const span = 'the ' + AD_WINDOW_DAYS + ' days to ' + w.to;
+  // 1. Pause one weak ad, keeping at least two running.
+  list.forEach(s => {
+    const live = Object.keys(s.ads).map(k => s.ads[k]).filter(x => x.live); if (live.length < 3) return;
+    const cpr = s.spend / s.results;
+    const bad = live.filter(x => (x.results === 0 && x.spend >= 3 * cpr) || (x.results >= 3 && x.spend / x.results >= 2 * cpr)).sort((p, q) => q.spend - p.spend)[0];
+    if (!bad) return;
+    out.push({ platform: 'meta', kind: 'pause_ad', weight: bad.spend, title: 'Pause the ad "' + bad.name + '"',
+      why: bad.results ? 'It cost ' + adMoney(bad.spend / bad.results) + ' per result, against ' + adMoney(cpr) + ' for its ad set.' : 'It spent ' + adMoney(bad.spend) + ' with no results. Its ad set pays ' + adMoney(cpr) + ' a result.',
+      evidence: ['Ad set: ' + s.name + '. Measured over ' + span + '.', 'Ad: ' + adMoney(bad.spend) + ' spent, ' + bad.results + ' results. Ad set: ' + adMoney(s.spend) + ' spent, ' + s.results + ' results (' + s.label + ').', (live.length - 1) + ' ads stay running.'],
+      changes: [{ objectType: 'ad', objectId: bad.id, name: bad.name, field: 'status', from: 'ACTIVE', to: 'PAUSED' }] });
+  });
+  // 2. Move budget between two ad sets that chase the same result. Total spend stays the same.
+  const groups = {}; list.filter(s => !/retarget|remarket/i.test(s.name)).forEach(s => (groups[s.goal] || (groups[s.goal] = [])).push(s));
+  for (const g of Object.keys(groups)){
+    const c = groups[g].sort((p, q) => p.spend / p.results - q.spend / q.results); if (c.length < 2) continue;
+    const good = c[0], bad = c[c.length - 1], cg = good.spend / good.results, cb = bad.spend / bad.results;
+    if (cb < 1.5 * cg) continue;
+    const a = await adToken(accountId, 'meta');
+    const lg = await metaGraph(good.id, { fields: 'status,daily_budget' }, a.token), lb = await metaGraph(bad.id, { fields: 'status,daily_budget' }, a.token);
+    if (lg.status !== 'ACTIVE' || lb.status !== 'ACTIVE' || !lg.daily_budget || !lb.daily_budget) continue;
+    const fg = Number(lg.daily_budget) / 100, fb = Number(lb.daily_budget) / 100, step = adStep(fg, fb, maxPct); if (step < 1) continue;
+    out.push({ platform: 'meta', kind: 'move_budget', weight: step * 30, title: 'Move ' + adMoney(step) + ' a day from "' + bad.name + '" to "' + good.name + '"',
+      why: '"' + good.name + '" pays ' + adMoney(cg) + ' a result and "' + bad.name + '" pays ' + adMoney(cb) + '.',
+      evidence: ['Measured over ' + span + '. Both optimize for the same result.', good.name + ': ' + adMoney(good.spend) + ', ' + good.results + ' results. ' + bad.name + ': ' + adMoney(bad.spend) + ', ' + bad.results + ' results.', 'Total daily budget does not change. Results are leads or conversions, not bookings.'],
+      changes: [{ objectType: 'adset', objectId: bad.id, name: bad.name, field: 'dailyBudget', from: fb, to: Math.round((fb - step) * 100) / 100 }, { objectType: 'adset', objectId: good.id, name: good.name, field: 'dailyBudget', from: fg, to: Math.round((fg + step) * 100) / 100 }] });
+  }
+  return out;
+}
+async function adGoogleIdeas(accountId, maxPct){
+  const w = adDays(), by = {}, out = [], brand = adBrandTest(accountId);
+  db.prepare('SELECT * FROM account_gads_daily WHERE accountid = ? AND day >= ? AND day <= ?').all(accountId, w.from, w.to).forEach(r => {
+    const c = by[r.campaignid] || (by[r.campaignid] = { id: r.campaignid, name: r.campaignname || r.campaignid, spend: 0, conv: 0 });
+    c.spend += Number(r.spend) || 0; c.conv += Number(r.conversions) || 0;
+  });
+  const all = Object.keys(by).map(k => by[k]).filter(c => c.spend > 0); if (!all.length) return out;
+  const a = await adToken(accountId, 'google');
+  const live = {};
+  (await googleAdsSearch(a.conn.resourceid, a.token, "SELECT campaign.id, campaign.status, campaign.advertising_channel_type, campaign_budget.resource_name, campaign_budget.amount_micros, campaign_budget.explicitly_shared FROM campaign WHERE campaign.status = 'ENABLED'", a.conn.loginid))
+    .forEach(r => { live[String(r.campaign.id)] = { type: r.campaign.advertisingChannelType, budgetName: r.campaignBudget && r.campaignBudget.resourceName, budget: r.campaignBudget && !r.campaignBudget.explicitlyShared ? Number(r.campaignBudget.amountMicros) / 1e6 : null }; });
+  // Upper-funnel campaign types are not judged on conversions, and brand or retargeting campaigns always look cheap.
+  const judged = all.filter(c => live[c.id] && ['SEARCH', 'PERFORMANCE_MAX', 'SHOPPING'].indexOf(live[c.id].type) >= 0 && !brand(c.name));
+  const totSpend = judged.reduce((n, c) => n + c.spend, 0), totConv = judged.reduce((n, c) => n + c.conv, 0), span = 'the ' + AD_WINDOW_DAYS + ' days to ' + w.to;
+  if (totConv >= 10){
+    const cpa = totSpend / totConv;
+    judged.filter(c => c.conv === 0 && c.spend >= 3 * cpa).sort((p, q) => q.spend - p.spend).slice(0, 2).forEach(c => {
+      out.push({ platform: 'google', kind: 'pause_campaign', weight: c.spend, title: 'Pause the campaign "' + c.name + '"',
+        why: 'It spent ' + adMoney(c.spend) + ' with no conversions. Comparable campaigns pay ' + adMoney(cpa) + ' a conversion.',
+        evidence: ['Measured over ' + span + '.', 'Brand, retargeting and awareness campaigns are left out of the comparison.', 'Conversions are what Google Ads records, not bookings.'],
+        changes: [{ objectType: 'campaign', objectId: c.id, name: c.name, field: 'status', from: 'ENABLED', to: 'PAUSED' }] });
+    });
+  }
+  const types = {}; judged.filter(c => c.conv >= 10 && live[c.id].budget).forEach(c => (types[live[c.id].type] || (types[live[c.id].type] = [])).push(c));
+  Object.keys(types).forEach(t => {
+    const c = types[t].sort((p, q) => p.spend / p.conv - q.spend / q.conv); if (c.length < 2) return;
+    const good = c[0], bad = c[c.length - 1], cg = good.spend / good.conv, cb = bad.spend / bad.conv; if (cb < 1.5 * cg) return;
+    const fg = live[good.id].budget, fb = live[bad.id].budget, step = adStep(fg, fb, maxPct); if (step < 1) return;
+    out.push({ platform: 'google', kind: 'move_budget', weight: step * 30, title: 'Move ' + adMoney(step) + ' a day from "' + bad.name + '" to "' + good.name + '"',
+      why: '"' + good.name + '" pays ' + adMoney(cg) + ' a conversion and "' + bad.name + '" pays ' + adMoney(cb) + '.',
+      evidence: ['Measured over ' + span + '. Same campaign type.', good.name + ': ' + adMoney(good.spend) + ', ' + Math.round(good.conv) + ' conversions. ' + bad.name + ': ' + adMoney(bad.spend) + ', ' + Math.round(bad.conv) + ' conversions.', 'Total daily budget does not change. Extra budget only helps if the better campaign has searches left to win.'],
+      changes: [{ objectType: 'campaign', objectId: bad.id, name: bad.name, field: 'dailyBudget', budgetName: live[bad.id].budgetName, from: fb, to: Math.round((fb - step) * 100) / 100 }, { objectType: 'campaign', objectId: good.id, name: good.name, field: 'dailyBudget', budgetName: live[good.id].budgetName, from: fg, to: Math.round((fg + step) * 100) / 100 }] });
+  });
+  return out;
+}
+const adBuilding = new Set();
+async function adBuildProposals(accountId){
+  if (adBuilding.has(accountId)) return { added: 0, notes: ['A check is already running.'] };
+  adBuilding.add(accountId);
+  const notes = []; let added = 0;
+  try {
+    const set = adSettings(accountId), now = new Date().toISOString();
+    // Anything not decided in a week is stale.
+    db.prepare("UPDATE ad_actions SET status = 'expired' WHERE accountid = ? AND status = 'proposed' AND createdat < ?").run(accountId, new Date(Date.now() - 7 * 86400000).toISOString());
+    for (const platform of ['meta', 'google']){
+      if (!adConnection(accountId, platform)){ notes.push(AD_NAME[platform] + ': not connected.'); continue; }
+      const table = platform === 'meta' ? 'account_meta_daily' : 'account_gads_daily';
+      const last = db.prepare('SELECT MAX(day) AS d FROM ' + table + ' WHERE accountid = ?').get(accountId);
+      if (!last || !last.d || String(last.d) < pdAddDays(pdToday(), -(AD_LAG_DAYS + 2))){ notes.push(AD_NAME[platform] + ': the data is not current, so nothing was proposed.'); continue; }
+      try {
+        const ideas = (await (platform === 'meta' ? adMetaIdeas : adGoogleIdeas)(accountId, set.maxPct)).sort((p, q) => q.weight - p.weight);
+        const used = adRecentIds(accountId);
+        let open = db.prepare("SELECT id FROM ad_actions WHERE accountid = ? AND platform = ? AND status = 'proposed'").all(accountId, platform).length, n = 0;
+        ideas.forEach(i => {
+          if (open >= AD_MAX_OPEN || i.changes.some(c => used.has(platform + '|' + c.objectId))) return;
+          i.changes.forEach(c => used.add(platform + '|' + c.objectId));
+          db.prepare("INSERT INTO ad_actions (id, accountid, platform, kind, title, why, evidencejson, changesjson, status, createdat) VALUES (?,?,?,?,?,?,?,?,'proposed',?)").run(crypto.randomUUID(), accountId, platform, i.kind, i.title, i.why, JSON.stringify(i.evidence), JSON.stringify(i.changes), now);
+          open++; n++; added++;
+        });
+        notes.push(AD_NAME[platform] + ': ' + (n ? n + (n === 1 ? ' new change to review.' : ' new changes to review.') : 'no new change meets the rules.'));
+      } catch (e){ console.warn('[ad-actions]', platform, e && e.message); notes.push(AD_NAME[platform] + ': ' + (e.adUser ? e.message : 'the account could not be checked.')); }
+    }
+  } finally { adBuilding.delete(accountId); }
+  return { added, notes };
+}
+// ---- what the cards, report and voice read
+function adResultText(r){
+  if (r.resulttext || r.status !== 'done' || !r.executedat) return r.resulttext || '';
+  const since = String(r.executedat).slice(0, 10), until = pdAddDays(since, AD_COOLDOWN_DAYS);
+  if (until > pdAddDays(pdToday(), -AD_LAG_DAYS)) return 'Result is read after ' + until + '.';
+  const changes = JSON.parse(r.changesjson), meta = r.platform === 'meta';
+  const sum = (from, to) => {
+    let spend = 0, res = 0; const ads = meta ? metaAdMap(r.accountid) : null;
+    changes.forEach(c => {
+      // A paused item is judged on its group: the ad set for a Meta ad, the account for a Google campaign.
+      let rows;
+      if (meta){ const set = c.objectType === 'adset' ? c.objectId : (ads[c.objectId] || {}).adsetid; rows = db.prepare('SELECT * FROM account_meta_daily WHERE accountid = ? AND adsetid = ? AND day >= ? AND day <= ?').all(r.accountid, set || '', from, to); rows.forEach(x => { spend += Number(x.spend) || 0; res += metaResultOf(x, ads[x.adid]).n; }); }
+      else { rows = c.field === 'status' ? db.prepare('SELECT * FROM account_gads_daily WHERE accountid = ? AND day >= ? AND day <= ?').all(r.accountid, from, to) : db.prepare('SELECT * FROM account_gads_daily WHERE accountid = ? AND campaignid = ? AND day >= ? AND day <= ?').all(r.accountid, c.objectId, from, to); rows.forEach(x => { spend += Number(x.spend) || 0; res += Number(x.conversions) || 0; }); }
+    });
+    return { spend, res };
+  };
+  const b = sum(pdAddDays(since, -AD_COOLDOWN_DAYS), pdAddDays(since, -1)), a = sum(pdAddDays(since, 1), until);
+  const cpr = x => x.res > 0 ? adMoney(x.spend / x.res) + ' a result (' + Math.round(x.res) + ' results)' : 'no results';
+  const text = '14 days after: ' + cpr(a) + '. 14 days before: ' + cpr(b) + '. This shows what happened next, not proof the change caused it.';
+  try { db.prepare('UPDATE ad_actions SET resulttext = ? WHERE id = ? AND accountid = ?').run(text, r.id, r.accountid); } catch (e){}
+  return text;
+}
+function adChangeText(c){ return c.name + ': ' + (c.field === 'status' ? 'running to paused' : adMoney(c.from) + ' to ' + adMoney(c.to) + ' a day'); }
+function adList(accountId){
+  const set = adSettings(accountId), server = adServerOn(), list = [], record = [];
+  // A change interrupted by a restart must not sit as "in progress": someone has to look.
+  db.prepare("UPDATE ad_actions SET status = 'unknown', error = 'Interrupted while being made.' WHERE accountid = ? AND status = 'executing' AND decidedat < ?").run(accountId, new Date(Date.now() - 10 * 60000).toISOString());
+  db.prepare("SELECT * FROM ad_actions WHERE accountid = ? AND status <> 'expired' ORDER BY createdat DESC").all(accountId).forEach(r => {
+    const changes = JSON.parse(r.changesjson), agent = 'Paid Media';
+    if (r.status === 'proposed'){
+      const ready = server && set[r.platform];
+      list.push({ key: 'ads|' + r.id, agent, platform: r.platform, title: r.title, problem: r.why, detail: JSON.parse(r.evidencejson || '[]'), changes: changes.map(adChangeText), ready,
+        blocked: ready ? '' : !server ? 'Making changes is not switched on for this platform yet.' : 'Turn on changes for ' + AD_NAME[r.platform] + ' to approve this.',
+        value: r.kind === 'move_budget' ? 'Same total spend, moved to the lower cost per result.' : 'Stops spend that is not producing results.', difficulty: 'Easy',
+        sure: 'From ' + AD_WINDOW_DAYS + ' days of platform results. Bookings are not in this test.', steps: ['Approve. Verilume makes the change in ' + AD_NAME[r.platform] + ' and checks it.', 'Undo is available on this list.'], copy: false, test: false, testNote: '' });
+      return;
+    }
+    const label = { done: 'Approved', undone: 'Undone', notnow: 'Not now', failed: 'Not made', unknown: 'Check in ' + AD_NAME[r.platform], executing: 'In progress' }[r.status] || r.status;
+    record.push({ key: 'ads|' + r.id, agent, title: r.title, decision: label, reason: r.reason || r.error || '', by: r.undoneby || r.decidedby || '', at: r.undoneat || r.decidedat || r.createdat,
+      status: r.status === 'done' ? 'Made in ' + AD_NAME[r.platform] : '', result: adResultText(r), projectId: '', copy: false, ad: true, canUndo: server && r.status === 'done' });
+  });
+  return { list, record, settings: Object.assign({ server, canChange: false, connected: { meta: !!adConnection(accountId, 'meta'), google: !!adConnection(accountId, 'google') } }, set) };
+}
+async function adDecide(accountId, id, decision, reason, who){
+  const r = db.prepare('SELECT * FROM ad_actions WHERE id = ? AND accountid = ?').get(id, accountId);
+  if (!r) throw adUser('That change is no longer on the list.');
+  const now = new Date().toISOString(), changes = JSON.parse(r.changesjson);
+  if (decision === 'notnow'){
+    if (r.status !== 'proposed') throw adUser('That change has already been decided.');
+    db.prepare("UPDATE ad_actions SET status = 'notnow', reason = ?, decidedby = ?, decidedat = ? WHERE id = ? AND accountid = ? AND status = 'proposed'").run(reason, who, now, id, accountId);
+    return;
+  }
+  const undo = decision === 'undo', need = undo ? 'done' : 'proposed';
+  if (!adServerOn()) throw adUser('Making changes is not switched on for this platform yet.');
+  if (!undo && !adSettings(accountId)[r.platform]) throw adUser('Turn on changes for ' + AD_NAME[r.platform] + ' first.');
+  if (!undo && Date.parse(r.createdat) < Date.now() - 7 * 86400000) throw adUser('This change is more than a week old. Check the ad accounts again.');
+  if (r.status === 'executing') throw adUser('That change is already being made.');
+  if (r.status !== need) throw adUser('That change has already been decided.');
+  // Claim the row first, so two clicks or two people cannot run it twice.
+  const claim = db.prepare("UPDATE ad_actions SET status = 'executing', decidedat = ? WHERE id = ? AND accountid = ? AND status = ?").run(now, id, accountId, need);
+  if (claim && claim.changes === 0) throw adUser('That change is already being made.');
+  try {
+    await adApply(accountId, r.platform, changes, undo ? 'to' : 'from', undo ? 'from' : 'to');
+    if (undo) db.prepare("UPDATE ad_actions SET status = 'undone', undoneby = ?, undoneat = ?, error = NULL WHERE id = ? AND accountid = ?").run(who, now, id, accountId);
+    else db.prepare("UPDATE ad_actions SET status = 'done', decidedby = ?, decidedat = ?, executedat = ?, error = NULL WHERE id = ? AND accountid = ?").run(who, now, new Date().toISOString(), id, accountId);
+  } catch (e){
+    const msg = e.adUser ? e.message : 'The change could not be completed. Check ' + AD_NAME[r.platform] + ' before trying again.';
+    if (!e.adUser) console.warn('[ad-actions] apply:', e && e.message);
+    // Out of date: drop it so the next check can propose it again from the current figures.
+    const status = e.adUnknown || !e.adUser ? 'unknown' : undo ? 'done' : e.adDrift ? 'expired' : 'failed';
+    db.prepare('UPDATE ad_actions SET status = ?, error = ?, decidedby = ?, decidedat = ? WHERE id = ? AND accountid = ?').run(status, msg.slice(0, 500), who, now, id, accountId);
+    throw adUser(msg);
+  }
+}
+
+// Approved work that is not finished: who has it, the next subtask, and what needs attention.
+function agentWork(accountId, record){
+  const projects = {}, tasks = {}, today = new Date().toISOString().slice(0, 10);
+  db.prepare('SELECT id, status, owner FROM marketing_projects WHERE accountId = ?').all(accountId).forEach(r => { projects[r.id] = r; });
+  db.prepare('SELECT projectid, title, status, assignee, due, created FROM marketing_project_tasks WHERE accountId = ? ORDER BY created').all(accountId).forEach(r => { (tasks[r.projectid] || (tasks[r.projectid] = [])).push({ title: r.title, status: r.status || 'To do', assignee: r.assignee || '', due: r.due || '' }); });
+  return record.filter(r => r.decision === 'Approved' && projects[r.projectId] && projects[r.projectId].status !== 'Done').map(r => {
+    const t = tasks[r.projectId] || [], left = t.filter(x => x.status !== 'Done'), pr = projects[r.projectId];
+    const late = left.filter(x => x.due && String(x.due).slice(0, 10) < today).length, flags = [];
+    if (late) flags.push(late + (late === 1 ? ' subtask is past due' : ' subtasks are past due'));
+    if (!pr.owner) flags.push('no owner');
+    if (left.length && !left.some(x => x.due)) flags.push('no due dates');
+    if (t.length && !left.length) flags.push('all subtasks done, project not marked Done');
+    const next = left[0] || {};
+    return { title: r.title, agent: r.agent, owner: pr.owner || '', status: pr.status || '', tasks: t.length, tasksDone: t.length - left.length, next: next.title || '', who: next.assignee || '', due: next.due || '', flag: flags.join(', ') };
+  });
+}
 function agentOverview(accountId){
   const rec = agentRecommendations(accountId);
   const projects = {}, tasks = {};
@@ -20778,9 +21106,9 @@ function agentOverview(accountId){
     const t = tasks[r.projectId] || [], pr = projects[r.projectId] || {};
     return Object.assign({}, r, { owner: pr.owner || '', tasks: t, tasksDone: t.filter(x => x.status === 'Done').length });
   });
-  return { month: rec.month, open: rec.list, decided };
+  return { month: rec.month, open: rec.list, decided, work: agentWork(accountId, rec.record) };
 }
-const AGENT_ORDER = ['Search Everywhere', 'Data Scientist', 'Social', 'PR & Reputation'];
+const AGENT_ORDER = ['Paid Media', 'Search Everywhere', 'Data Scientist', 'Social', 'PR & Reputation'];
 function buildAgentReport(accountId, from, to){
   const o = agentOverview(accountId);
   const inRange = r => { const d = String(r.at || '').slice(0, 10); return (!from || d >= from) && (!to || d <= to); };
@@ -20788,11 +21116,12 @@ function buildAgentReport(accountId, from, to){
   const names = AGENT_ORDER.concat(Array.from(new Set(o.open.concat(decided).map(r => r.agent))).filter(n => AGENT_ORDER.indexOf(n) < 0));
   const agents = names.map(agent => {
     const d = decided.filter(r => r.agent === agent), ok = d.filter(r => r.decision === 'Approved');
-    return { agent, open: o.open.filter(r => r.agent === agent).length, approved: ok.length, notNow: d.length - ok.length, done: ok.filter(r => r.status === 'Done').length,
+    return { agent, open: o.open.filter(r => r.agent === agent).length, approved: ok.length, notNow: d.filter(r => r.decision === 'Not now').length, done: ok.filter(r => r.status === 'Done').length,
       tasks: ok.reduce((n, r) => n + r.tasks.length, 0), tasksDone: ok.reduce((n, r) => n + r.tasksDone, 0), measured: ok.filter(r => r.result && !/^(Mark it|Marked as)/.test(r.result)).length };
   });
   return { month: o.month, agents,
-    open: o.open.map(r => ({ agent: r.agent, title: r.title, problem: r.problem, value: r.value, difficulty: r.difficulty })),
+    open: o.open.map(r => ({ agent: r.agent, title: r.title, problem: r.problem, value: r.value, difficulty: r.difficulty, changes: r.changes || [], steps: r.steps || [], detail: r.detail || [], sure: r.sure || '', testNote: r.testNote || '' })),
+    work: o.work,
     decided: decided.map(r => ({ at: String(r.at || '').slice(0, 10), agent: r.agent, title: r.title, decision: r.decision, reason: r.reason, by: r.by, owner: r.owner, status: r.status, tasksDone: r.tasksDone, tasks: r.tasks.length, result: r.result })),
     notes: ['Open items are as of today. Decisions are those made in the selected dates.', 'A result shows what happened after the work, not proof the work caused it.'] };
 }
@@ -20801,10 +21130,13 @@ function agentContextBlock(accountId, question){
   const o = sotCached(accountId, 'agentOverview', 60000, () => agentOverview(accountId));
   if (!o.open.length && !o.decided.length) return 'AGENT RECOMMENDATIONS: none open and none decided yet.';
   const asked = !question || /\b(agent|recommend|approv|task|to ?do|next|priorit|project|brief|stand ?up|brain dump|what should|waiting|decision|decide|step|result|press|release|reputation|social|test)/i.test(question);
-  const count = 'AGENT RECOMMENDATIONS: ' + o.open.length + ' waiting for approval, ' + o.decided.filter(r => r.decision === 'Approved').length + ' approved, ' + o.decided.filter(r => r.decision !== 'Approved').length + ' set to not now.';
+  const count = 'AGENT RECOMMENDATIONS: ' + o.open.length + ' waiting for approval, ' + o.decided.filter(r => r.decision === 'Approved').length + ' approved, ' + o.decided.filter(r => r.decision === 'Not now').length + ' set to not now.';
   if (!asked) return count + ' Ask about recommendations, approvals or tasks to see details.';
-  const L = [count, 'You may explain these, but you cannot approve or decline one: the person does that with the buttons above the project list (Recommended for approval).'];
-  if (o.open.length) L.push('WAITING FOR APPROVAL:\n' + o.open.slice(0, 8).map(r => '- ' + r.agent + ' agent: ' + r.title + '. Problem: ' + r.problem + ' Value: ' + r.value + ' Difficulty: ' + r.difficulty + '.' + (r.testNote ? ' ' + r.testNote : '') + ' Steps: ' + r.steps.map((x, i) => (i + 1) + ') ' + x).join(' ')).join('\n'));
+  const L = [count, 'You may explain these, but you cannot approve or decline one: the person does that with the buttons above the project list (Recommended for approval).',
+    'THREE VIEWS of the same facts. For an executive: what to decide, its value, and what needs attention. For a marketer: the steps and the next subtask with owner and date. For an analyst: the evidence, how sure, and the test size. If the person does not say, answer as for an executive. Open items are listed in decision order.'];
+  const stuck = o.work.filter(w => w.flag);
+  if (stuck.length) L.push('NEEDS ATTENTION:\n' + stuck.slice(0, 8).map(w => '- ' + w.title + ': ' + w.flag + '.').join('\n'));
+  if (o.open.length) L.push('WAITING FOR APPROVAL:\n' + o.open.slice(0, 8).map(r => '- ' + r.agent + ' agent: ' + r.title + '. Problem: ' + r.problem + ' Value: ' + r.value + ' Difficulty: ' + r.difficulty + '.' + (r.changes ? ' Exact change Verilume makes on approval: ' + r.changes.join('; ') + '.' + (r.blocked ? ' ' + r.blocked : '') : '') + ((r.detail || []).length ? ' Evidence: ' + r.detail.join(' ') : '') + (r.sure ? ' How sure: ' + r.sure : '') + (r.testNote ? ' ' + r.testNote : '') + ' Steps: ' + r.steps.map((x, i) => (i + 1) + ') ' + x).join(' ')).join('\n'));
   if (o.decided.length) L.push('DECIDED, NEWEST FIRST:\n' + o.decided.slice(0, 8).map(r => {
     const left = r.tasks.filter(x => x.status !== 'Done');
     return '- ' + r.title + ' (' + r.agent + ' agent): ' + r.decision + (r.reason ? ' because ' + r.reason : '') + (r.status ? ', project ' + r.status : '') + (r.tasks.length ? ', ' + r.tasksDone + ' of ' + r.tasks.length + ' subtasks done' : '') + (left.length ? '. Next subtask: ' + left[0].title + (left[0].assignee ? ' (' + left[0].assignee + ')' : '') + (left[0].due ? ', due ' + left[0].due : '') : '') + (r.result ? '. Result: ' + r.result : '');
@@ -22226,7 +22558,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-sepack-176';
+const BUILD_STAMP = '2026-12-31-sepack-178';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -28528,7 +28860,7 @@ function adCopyContextBlock(accountId, question){
 // AI Thoughts is an extension of voice: the same how-to text the portal drawer shows is available to the voice agent, so a spoken
 // "how do I confirm a test result?" gets the same answer as the thought bubble. Keep in step with PU_THOUGHTS in portal.html.
 const PRODUCT_GUIDE = [
-  { letter: "AY", label: "Agent recommendations: how you and the agents work together", keywords: ["agent", "recommendation", "approve", "not now", "subtask", "who does what", "playbook"], text: "Agents look for changes and open items, then recommend work. The Search Everywhere, Data Scientist, Social and PR and Reputation agents each show the problem, the value, the difficulty and the steps. Nothing changes until you approve. Find them above the project list under Recommended for approval. Approve and add project creates the project with its steps as subtasks. Approve and draft copy also asks the Copywriter for a draft. Not now needs a reason. After the project is Done and a full month passes, the record shows what happened next. The Data Visualizer report Agent recommendations and results shows the whole picture." },
+  { letter: "AY", label: "Agent recommendations: how you and the agents work together", keywords: ["agent", "recommendation", "approve", "not now", "subtask", "who does what", "playbook"], text: "Agents look for changes and open items, then recommend work. The Search Everywhere, Data Scientist, Social and PR and Reputation agents each show the problem, the value, the difficulty and the steps. Nothing changes until you approve. The Paid Media agent can also make approved changes itself in Meta and Google Ads: pausing an ad or campaign that produces no results and moving budget between ad sets or campaigns. That is off until it is switched on for the platform and for your account, only the account admin, CMO or a Director can approve it, total daily budget never rises, and each change can be undone. Find them above the project list under Recommended for approval. Approve and add project creates the project with its steps as subtasks. Approve and draft copy also asks the Copywriter for a draft. Not now needs a reason. After the project is Done and a full month passes, the record shows what happened next. The Data Visualizer report Agent recommendations and results shows the whole picture. Both have three views of the same facts: Executive (what to decide and what needs attention), Marketer (what to do, who has it and when) and Analyst (the evidence, how sure and the test size)." },
   { letter: "AO", label: "Truth Lab: getting started", keywords: ["truth lab", "test registry", "new test", "a/b", "variant", "lift", "p-value", "significance", "kpi", "hypothesis", "media science test"], text: "The Truth Lab holds every test in one place: creative elements, offer, audience, frequency, channel, timing, landing page and market tests. To start an A/B test, describe the test you want in your own words at the top of the page and Verilume drafts it, or asks what it still needs; you then check the draft and save it. You can also choose + New test by hand, pick what you are testing, name it, choose one KPI and the smallest lift worth detecting. Enter impressions and conversions for each variant, or import a results CSV, and the readout shows each variant’s lift, its p-value and whether there is enough volume to call it. Link the test to a campaign if it belongs to one. A test only teaches the Brain after a person confirms it at the bottom of the test (see Confirming a result)." },
   { letter: "AP", label: "Match market tracking", keywords: ["match market", "test market", "control market", "holdout", "weekly", "difference", "pre period", "post period", "geo test", "media start"], text: "Plan the test in Geographic Optimization, then choose Save this plan to the Truth Lab. That creates a draft with the test and control markets, channel, weeks and planned spend. When media starts, enter the start date, the spend in the test markets, and weekly bookings for all test markets added together and all control markets added together. You can type them or import a CSV with the columns week, test and control. You need at least 3 weeks before and 3 after the start date; 8 or more before is better. The readout compares the test-to-control ratio after media started with the ratio before, so season and market size cancel out. It shows the lift, its 95% range, extra bookings and cost per extra booking. A lift is only called clear when even the low end of the range is above zero." },
   { letter: "AQ", label: "Confirming a result and teaching the Brain", keywords: ["confirm", "confirmed", "teach the brain", "lesson", "ship", "kill", "iterate", "plan change", "accept", "dismiss", "campaign results"], text: "Confirming is a person’s decision, never automatic. Choose ship, kill or iterate, edit the lesson in your own words, and confirm. Verilume then saves the result with the linked campaign (or with the account when no campaign is linked), adds a Brain lesson, and proposes plan changes. An admin’s lesson is active at once; a lesson from anyone else waits for an admin to approve it. Proposed changes can be rolling the channel out to similar markets with an estimated cost, retesting, extending the test or adding markets, keeping it in the test markets, or stopping. Nothing in the plan changes until a person accepts each one. Accepted changes appear on the annual plan recommendation and in what Ask Verilume says, and every confirmed result stays on its campaign as history." },
@@ -32340,6 +32672,7 @@ async function metaTick(){
     const running = db.prepare("SELECT 1 FROM meta_pull_runs WHERE accountid = ? AND status = 'running' AND startedat > ?").get(c.accountid, new Date(Date.now() - 30 * 60 * 1000).toISOString());
     if (running) continue;
     try { await metaPullAccount(c.accountid, false); } catch (e){ console.error('[meta-daily]', c.accountid, e && e.message); }
+    try { await adBuildProposals(c.accountid); } catch (e){ console.error('[ad-actions]', c.accountid, e && e.message); }
   }
 }
 let metaTimer = null;
@@ -32773,7 +33106,7 @@ function metaOptimizePlan(accountId){
   items.sort((a, b) => ({ proposed: 0, approved: 1, applied: 2, closed: 3, dismissed: 4 }[a.status] - { proposed: 0, approved: 1, applied: 2, closed: 3, dismissed: 4 }[b.status]) || ((order[a.kind] != null ? order[a.kind] : 9) - (order[b.kind] != null ? order[b.kind] : 9)));
   return { generatedAt: new Date().toISOString(), window: { from: from90, to },
     readiness: { setupPulled, adsPulled: adCount > 0, ageDeliveryPulled: ageTotal > 0, regionDeliveryPulled: regTotal > 0, audienceModel: ep.has, leadQuality: lq.meta.leads > 0, markets: markets.length > 0,
-      writeAccess: false, writeNote: 'The Meta connection is read-only. Verilume prepares each change and records your approval; you make it in Ads Manager (about two minutes each), mark it done, and Verilume measures what happened. Automatic changes would need a separate write permission from Meta, which is your decision and the client\'s.' },
+      writeAccess: false, writeNote: 'The changes on this list are made by hand (pauses and budget moves that Verilume can make for you are under Recommended for approval). Verilume prepares each change and records your approval; you make it in Ads Manager (about two minutes each), mark it done, and Verilume measures what happened. Automatic changes would need a separate write permission from Meta, which is your decision and the client\'s.' },
     setup, evidence, gaps, items, regionRows: divRows, relevance: rel };
 }
 function metaDraftTest(accountId, item, who, source){
@@ -33009,6 +33342,7 @@ async function googleAdsTick(){
     const running = db.prepare("SELECT 1 FROM gads_pull_runs WHERE accountid = ? AND status = 'running' AND startedat > ?").get(c.accountid, new Date(Date.now() - 30 * 60 * 1000).toISOString());
     if (running) continue;
     try { await googleAdsPull(c.accountid, false); } catch (e){ console.error('[gads-daily]', c.accountid, e && e.message); }
+    try { await adBuildProposals(c.accountid); } catch (e){ console.error('[ad-actions]', c.accountid, e && e.message); }
   }
 }
 let gadsTimer = null;
@@ -52788,7 +53122,7 @@ Submit your response via the campaign_intake_turn tool.`;
       if (!metaOauthReady()) return sendJson(res, 503, { error: 'Meta connections are being set up for your account. Verilume will let you know when you can connect.' });
       const existing = db.prepare('SELECT status FROM account_meta_connections WHERE accountid = ?').get(accountId);
       if (existing && existing.status === 'demo' && !metaReviewOpen(accountId)) return sendJson(res, 400, { error: 'This demo account uses sample Meta data.' });
-      const url = 'https://www.facebook.com/' + META_GRAPH_VERSION + '/dialog/oauth?' + new URLSearchParams({ client_id: META_APP_ID, redirect_uri: metaRedirectUri(), state: metaStateSign(accountId), response_type: 'code', ...(META_LOGIN_CONFIG_ID ? { config_id: META_LOGIN_CONFIG_ID, override_default_response_type: 'true' } : { scope: 'ads_read' }) }).toString();
+      const url = 'https://www.facebook.com/' + META_GRAPH_VERSION + '/dialog/oauth?' + new URLSearchParams({ client_id: META_APP_ID, redirect_uri: metaRedirectUri(), state: metaStateSign(accountId), response_type: 'code', ...(META_LOGIN_CONFIG_ID ? { config_id: META_LOGIN_CONFIG_ID, override_default_response_type: 'true' } : { scope: adServerOn() ? 'ads_read,ads_management' : 'ads_read' }) }).toString();
       return sendJson(res, 200, { url });
     }
     if (parts.length === 4 && parts[0] === 'api' && parts[1] === 'meta' && parts[2] === 'oauth' && parts[3] === 'callback' && req.method === 'GET'){
@@ -53108,6 +53442,25 @@ Submit your response via the campaign_intake_turn tool.`;
       const title = new URL(req.url, 'http://x').searchParams.get('title');
       try { return sendJson(res, 200, /^campaign results/i.test(String(title || '')) ? campaignSignals(accountId) : signalsFor(accountId, title)); }
       catch (e){ console.warn('[change-signals] failed:', e && e.message); return sendJson(res, 200, { month: '', items: [] }); }
+    }
+    if (parts.length === 4 && parts[0] === 'api' && parts[1] === 'accounts' && parts[3] === 'ad-actions' && req.method === 'POST'){
+      const accountId = decodeURIComponent(parts[2]);
+      if (!requireAccount(req, res, accountId)) return;
+      try {
+        const b = (await readBody(req)) || {}, who = planScenarioActor(req, accountId);
+        if (b.op === 'settings'){
+          if (!who || !who.canActivate) return sendJson(res, 403, { error: 'Only the account admin or the CMO can change this setting.' });
+          const cur = adSettings(accountId), pct = Math.min(30, Math.max(5, Math.round(Number(b.maxPct) || cur.maxPct)));
+          const meta = b.meta == null ? cur.meta : !!b.meta, google = b.google == null ? cur.google : !!b.google;
+          db.prepare('INSERT INTO ad_write_settings (accountid, metaon, googleon, maxpct, updatedby, updatedat) VALUES (?,?,?,?,?,?) ON CONFLICT(accountid) DO UPDATE SET metaon = excluded.metaon, googleon = excluded.googleon, maxpct = excluded.maxpct, updatedby = excluded.updatedby, updatedat = excluded.updatedat').run(accountId, meta ? 1 : 0, google ? 1 : 0, pct, who.name, new Date().toISOString());
+          return sendJson(res, 200, { settings: adSettings(accountId) });
+        }
+        if (b.op === 'check'){
+          if (!who || !(who.canActivate || who.isDirector)) return sendJson(res, 403, { error: 'Only the account admin, the CMO or a Director can check the ad accounts.' });
+          return sendJson(res, 200, await adBuildProposals(accountId));
+        }
+        return sendJson(res, 400, { error: 'Unknown request.' });
+      } catch (e){ console.warn('[ad-actions] route:', e && e.message); return sendJson(res, 500, { error: "We're checking a process. Please check again in a few minutes." }); }
     }
     if (parts.length === 4 && parts[0] === 'api' && parts[1] === 'accounts' && parts[3] === 'agent-report' && req.method === 'GET'){
       const accountId = decodeURIComponent(parts[2]);
@@ -65896,10 +66249,19 @@ Submit the rewritten copy with the submit_copy tool.`;
     if ((req.method === 'GET' || req.method === 'POST') && parts.length === 4 && parts[0] === 'api' && parts[1] === 'accounts' && parts[3] === 'agent-recommendations'){
       const accountId = decodeURIComponent(parts[2]);
       if (!requireAccount(req, res, accountId)) return;
-      const out = () => { const r = agentRecommendations(accountId); r.list = r.list.map(x => { const y = Object.assign({}, x); y.test = !!y.test; delete y._it; delete y._meta; delete y._agent; delete y._difficulty; return y; }); return r; };
+      const out = () => { const r = agentRecommendations(accountId); r.work = agentWork(accountId, r.record); const actor = planScenarioActor(req, accountId); if (r.ads){ r.ads.canChange = !!(actor && actor.canActivate); r.ads.canDecide = !!(actor && (actor.canActivate || actor.isDirector)); } r.list = r.list.map(x => { const y = Object.assign({}, x); y.test = !!y.test; delete y._it; delete y._meta; delete y._agent; delete y._difficulty; return y; }); return r; };
       try {
         if (req.method === 'GET') return sendJson(res, 200, out());
         const b = (await readBody(req)) || {}, decision = String(b.decision || ''), reason = String(b.reason || '').trim().slice(0, 300);
+        if (String(b.key || '').startsWith('ads|')){
+          if (['approved', 'notnow', 'undo'].indexOf(decision) < 0) return sendJson(res, 400, { error: 'Choose Approve or Not now.' });
+          if (decision === 'notnow' && !reason) return sendJson(res, 400, { error: 'Say why not now, so the next recommendation is better.' });
+          const who = planScenarioActor(req, accountId);
+          if (!who || !(who.canActivate || who.isDirector)) return sendJson(res, 403, { error: 'Only the account admin, the CMO or a Director can change the ad accounts.' });
+          try { await adDecide(accountId, String(b.key).slice(4), decision, reason, who.name); }
+          catch (e){ if (!e.adUser) throw e; return sendJson(res, 409, Object.assign(out(), { error: e.message })); }
+          return sendJson(res, 200, out());
+        }
         if (decision !== 'approved' && decision !== 'notnow') return sendJson(res, 400, { error: 'Choose Approve or Not now.' });
         if (decision === 'notnow' && !reason) return sendJson(res, 400, { error: 'Say why not now, so the next recommendation is better.' });
         const actor = planScenarioActor(req, accountId);
