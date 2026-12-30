@@ -20465,6 +20465,106 @@ const AGENT_PLAYBOOKS = {
   media: { agent: 'data', down: { title: 'Confirm the change in', difficulty: 1, steps: ['Confirm the media upload is complete for the month.', 'Check the channels and publishers named above against the plan.', 'If the pause was not planned, restart it.', 'Check the result measures for the same month.'] },
     up: { title: 'Check the return on', difficulty: 2, steps: ['Confirm the spend against the approved plan.', 'Compare leads and transactions for the same month with a usual month.', 'Keep, cut or test the added spend based on that comparison.', 'Record the decision here.'] } }
 };
+// ---- Playbooks improve (2026-12-30): each week one playbook is checked against trusted public sources. A change is only a proposal
+// until Todd approves it from the emailed link; approved steps replace the built-in ones and raise the playbook version.
+const AGENT_SOURCE_RULES = {
+  search: { label: 'Search Everywhere, unpaid Google results', domains: ['developers.google.com', 'support.google.com', 'www.bing.com'] },
+  web: { label: 'Website results (sessions and key actions)', domains: ['support.google.com', 'developers.google.com', 'www.nngroup.com'] },
+  bookings: { label: 'Transactions and revenue', domains: ['hbr.org', 'www.nngroup.com', 'www.ana.net'] },
+  leads: { label: 'Lead volume', domains: ['www.nngroup.com', 'support.google.com', 'www.ana.net'] },
+  calls: { label: 'Inbound calls', domains: ['support.google.com', 'www.ana.net', 'hbr.org'] },
+  media: { label: 'Paid media spend', domains: ['support.google.com', 'www.iab.com', 'www.ana.net'] }
+};
+const AGENT_RULE_KEYS = Object.keys(AGENT_SOURCE_RULES).flatMap(a => [a + '.down', a + '.up']);
+let agentTableReady = false, agentTimer = null;
+function agentChangeTable(){
+  if (agentTableReady) return;
+  createTableIfNeeded(`CREATE TABLE IF NOT EXISTS agent_playbook_changes (id TEXT PRIMARY KEY, rulekey TEXT NOT NULL, status TEXT NOT NULL, stepsjson TEXT, reason TEXT, sourceurl TEXT, token TEXT, createdat TEXT NOT NULL, decidedat TEXT)`);
+  agentTableReady = true;
+}
+function agentChanges(){ try { agentChangeTable(); return db.prepare('SELECT * FROM agent_playbook_changes ORDER BY createdat').all(); } catch (e){ console.warn('[agents] changes:', e && e.message); return []; } }
+function agentApproved(){ return agentChanges().filter(c => c.status === 'approved'); }
+function agentVersion(approved){ return AGENT_PLAYBOOK_VERSION + (approved.length ? '+' + approved.length : ''); }
+function agentSteps(rulekey, approved){
+  const [area, dir] = rulekey.split('.');
+  let steps = AGENT_PLAYBOOKS[area][dir].steps;
+  approved.filter(c => c.rulekey === rulekey).sort((a, b) => String(a.decidedat).localeCompare(String(b.decidedat))).forEach(c => { try { steps = JSON.parse(c.stepsjson); } catch (e){} });
+  return steps;
+}
+// A proposal is kept only if it cites a page the search actually returned from a trusted site and reads like a short checklist.
+function agentCheckProposal(got, seen, domains, current){
+  if (!got || got.change !== true) return null;
+  const url = String(got.source || ''); let host = ''; try { const u = new URL(url); if (u.protocol !== 'https:') return null; host = u.hostname; } catch (e){ return null; }
+  if (!seen.has(url) || !domains.some(d => host === d || host.endsWith('.' + d))) return null;
+  const steps = Array.isArray(got.steps) ? got.steps.map(x => String(x || '').replace(/[\u2013\u2014]/g, ',').trim()) : [];
+  const reason = String(got.reason || '').trim().slice(0, 400);
+  if (steps.length < 3 || steps.length > 5 || steps.some(x => x.length < 12 || x.length > 200 || /https?:|<|>/.test(x)) || reason.length < 20) return null;
+  if (JSON.stringify(steps) === JSON.stringify(current)) return null;
+  return { steps, reason, source: url };
+}
+async function agentReviewRule(rulekey){
+  if (!process.env.ANTHROPIC_API_KEY) return { status: 'not_configured' };
+  const [area, dir] = rulekey.split('.'), rule = AGENT_SOURCE_RULES[area], current = agentSteps(rulekey, agentApproved());
+  const prompt = 'You maintain a short marketing checklist used by many different businesses. Topic: ' + rule.label + ', when the measure ' + (dir === 'up' ? 'rose' : 'fell') + ' well outside its normal range.\nCurrent steps:\n' + current.map((x, i) => (i + 1) + '. ' + x).join('\n') +
+    '\nSearch the trusted sources for current published guidance. Propose a change only if a source clearly supports a better or missing step. Keep 3 to 5 plain steps a person with no expertise can follow, no company or platform promotion, no numbers the source does not state. Reply with JSON only: {"change": true or false, "steps": ["..."], "reason": "what changes and why, one or two sentences", "source": "the exact page address you relied on"}';
+  const resp = await fetchWithTimeout('https://api.anthropic.com/v1/messages', { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-api-key': process.env.ANTHROPIC_API_KEY, 'anthropic-version': '2023-06-01' },
+    body: JSON.stringify({ model: ANTHROPIC_STANDARD_MODEL, max_tokens: 1200, tools: [{ type: 'web_search_20250305', name: 'web_search', max_uses: 3, allowed_domains: rule.domains }], messages: [{ role: 'user', content: prompt }] }) }, 120000);
+  if (!resp.ok) throw new Error('HTTP ' + resp.status);
+  const data = await resp.json(); let text = ''; const seen = new Set();
+  (Array.isArray(data.content) ? data.content : []).forEach(b => {
+    if (b && b.type === 'text') text += b.text || '';
+    if (b && b.type === 'web_search_tool_result' && Array.isArray(b.content)) b.content.forEach(r => { if (r && r.url) seen.add(r.url); });
+  });
+  const m = text.match(/\{[\s\S]*\}/); if (!m) throw new Error('no answer');
+  const p = agentCheckProposal(JSON.parse(m[0]), seen, rule.domains, current);
+  return p ? Object.assign({ status: 'proposed' }, p) : { status: 'unchanged' };
+}
+async function agentRunReview(rulekey){
+  agentChangeTable();
+  const now = new Date().toISOString(), id = generateId('APC'), token = crypto.randomBytes(24).toString('hex');
+  let r; try { r = await agentReviewRule(rulekey); } catch (e){ console.warn('[agents] review ' + rulekey + ':', e && e.message); r = { status: 'failed' }; }
+  if (r.status === 'not_configured') return r;
+  db.prepare('INSERT INTO agent_playbook_changes (id, rulekey, status, stepsjson, reason, sourceurl, token, createdat) VALUES (?,?,?,?,?,?,?,?)')
+    .run(id, rulekey, r.status, r.steps ? JSON.stringify(r.steps) : null, r.reason || null, r.source || null, r.status === 'proposed' ? token : null, now);
+  if (r.status === 'proposed'){
+    const link = (process.env.PUBLIC_BASE_URL || 'https://verilume.ai').replace(/\/+$/, '') + '/api/agent-playbook/review?id=' + encodeURIComponent(id) + '&t=' + token;
+    const text = 'A change to an agent playbook is waiting for you.\n\n' + AGENT_SOURCE_RULES[rulekey.split('.')[0]].label + '\n\nWhy: ' + r.reason + '\nSource: ' + r.source + '\n\nReview, then approve or reject (link works for 14 days):\n' + link + '\n\nNothing changes until you approve.';
+    await sendTransactionalEmail({ to: ALERT_EMAIL, subject: 'Verilume: approve a playbook change', textBody: text, htmlBody: '<div style="white-space:pre-wrap;font-family:sans-serif;">' + agentEsc(text) + '</div>' });
+  }
+  return Object.assign({ id, token }, r);
+}
+// One playbook a week, the one checked longest ago. Runs Monday after 6am Eastern.
+async function agentTick(){
+  try {
+    const part = o => new Intl.DateTimeFormat('en-US', Object.assign({ timeZone: PD_TZ }, o)).format(new Date());
+    if (part({ weekday: 'short' }) !== 'Mon' || Number(part({ hour: '2-digit', hour12: false })) < 6) return;
+    const rows = agentChanges();
+    if (rows.some(r => Date.now() - Date.parse(r.createdat) < 5 * 86400000)) return;
+    const last = k => rows.filter(r => r.rulekey === k).reduce((a, r) => r.createdat > a ? r.createdat : a, '');
+    await agentRunReview(AGENT_RULE_KEYS.slice().sort((a, b) => last(a).localeCompare(last(b)))[0]);
+  } catch (e){ console.warn('[agents] weekly review:', e && e.message); }
+}
+function startAgentReview(){ if (agentTimer) return; setTimeout(agentTick, 11 * 60 * 1000); agentTimer = setInterval(agentTick, 60 * 60 * 1000); }
+function agentEsc(v){ return String(v == null ? '' : v).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
+// The emailed link: GET shows the change, the button (POST) decides it. Opening the link alone never changes anything.
+function agentReviewPage(req, res){
+  const q = new URL(req.url, 'http://x').searchParams, id = String(q.get('id') || ''), token = String(q.get('t') || ''), d = String(q.get('d') || '');
+  const send = (code, body) => { res.writeHead(code, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'X-Robots-Tag': 'noindex, nofollow', 'Referrer-Policy': 'no-referrer' });
+    res.end('<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Playbook change</title><body style="font-family:Poppins,Arial,sans-serif;background:#F6F4EE;color:#14213D;max-width:640px;margin:32px auto;padding:0 16px;line-height:1.5;">' + body); };
+  let c = null; try { agentChangeTable(); c = db.prepare('SELECT * FROM agent_playbook_changes WHERE id = ?').get(id); } catch (e){ console.warn('[agents] review page:', e && e.message); }
+  const ok = c && c.token && token.length === c.token.length && crypto.timingSafeEqual(Buffer.from(token), Buffer.from(c.token));
+  if (!ok || Date.now() - Date.parse(c.createdat) > 14 * 86400000) return send(404, '<p>This link is no longer valid.</p>');
+  if (c.status !== 'proposed') return send(200, '<p>This change was already ' + agentEsc(c.status) + '.</p>');
+  if (req.method === 'POST'){
+    if (d !== 'approved' && d !== 'rejected') return send(400, '<p>Choose Approve or Reject.</p>');
+    db.prepare("UPDATE agent_playbook_changes SET status = ?, decidedat = ? WHERE id = ? AND status = 'proposed'").run(d, new Date().toISOString(), id);
+    return send(200, '<p><b>' + (d === 'approved' ? 'Approved. New recommendations use these steps.' : 'Rejected. Nothing changed.') + '</b></p>');
+  }
+  const list = a => '<ol>' + a.map(x => '<li>' + agentEsc(x) + '</li>').join('') + '</ol>';
+  let next = []; try { next = JSON.parse(c.stepsjson); } catch (e){}
+  const btn = (v, label, bg, fg) => '<form method="post" action="review?id=' + encodeURIComponent(id) + '&amp;t=' + encodeURIComponent(token) + '&amp;d=' + v + '" style="display:inline-block;margin-right:12px;"><button style="padding:10px 22px;border-radius:999px;border:1px solid #14213D;background:' + bg + ';color:' + fg + ';font:inherit;cursor:pointer;">' + label + '</button></form>';
+  return send(200, '<h2>' + agentEsc(AGENT_SOURCE_RULES[c.rulekey.split('.')[0]].label) + ', when it ' + (c.rulekey.endsWith('.up') ? 'rises' : 'falls') + '</h2><p><b>Why:</b> ' + agentEsc(c.reason) + '</p><p><b>Source:</b> <a rel="noreferrer noopener" href="' + agentEsc(c.sourceurl) + '">' + agentEsc(c.sourceurl) + '</a></p><h3>Today</h3>' + list(agentSteps(c.rulekey, agentApproved())) + '<h3>Proposed</h3>' + list(next) + btn('approved', 'Approve', '#14213D', '#FFFFFF') + btn('rejected', 'Reject', '#FFFFFF', '#14213D'));
+}
 function agentAreaOf(measure){
   if (/^Unpaid Google/.test(measure)) return 'search';
   if (/leads$/.test(measure)) return 'leads';
@@ -20491,15 +20591,17 @@ function agentDecisionRows(accountId){
 }
 function agentRecommendations(accountId){
   const sig = accountSignals(accountId), rows = agentDecisionRows(accountId), now = Date.now();
-  const list = [];
+  const list = [], approved = agentApproved(), version = agentVersion(approved);
   (sig.items || []).forEach(it => {
     const book = AGENT_PLAYBOOKS[it.area]; if (!book || it.value == null) return;
     const key = sig.month + '|' + it.name + '|' + (it.up ? 'up' : 'down');
     if (rows.some(r => r.reckey === key)) return;
     // "Not now" holds the same measure and direction back for 90 days.
     if (rows.some(r => r.decision === 'notnow' && r.measure === it.name && !!Number(r.up) === !!it.up && now - Date.parse(r.decidedat) < 90 * 86400000)) return;
-    const p = it.up ? book.up : book.down;
-    list.push({ key, agent: AGENT_NAMES[book.agent], title: p.title + ' ' + it.name.charAt(0).toLowerCase() + it.name.slice(1), problem: it.headline, detail: it.points || [], value: agentValueText(it, sig), difficulty: AGENT_DIFFICULTY(p.difficulty), steps: p.steps, sure: it.sure || '', copy: AGENT_COPY_AREAS.includes(it.area), test: it.up && ['bookings', 'leads', 'calls', 'web'].includes(it.area) ? { testType: 'other', name: 'Repeat and measure: ' + it.name, hypothesis: it.headline + ' If what drove it is repeated with a group held back, the group reached will beat the group held back.', primaryKpi: it.name, variants: [{ key: 'repeat', label: 'Repeat it' }, { key: 'holdout', label: 'Held back' }] } : null, _it: it, _agent: book.agent, _difficulty: p.difficulty });
+    const p = it.up ? book.up : book.down, steps = agentSteps(it.area + (it.up ? '.up' : '.down'), approved);
+    // what happened the last time this account approved the same kind of work
+    const past = rows.find(r => r.decision === 'approved' && r.measure === it.name && !!Number(r.up) === !!it.up && r.resulttext);
+    list.push({ key, agent: AGENT_NAMES[book.agent], title: p.title + ' ' + it.name.charAt(0).toLowerCase() + it.name.slice(1), problem: it.headline, detail: it.points || [], value: agentValueText(it, sig), difficulty: AGENT_DIFFICULTY(p.difficulty), steps, sure: (it.sure || '') + (past ? ' Last time you approved this: ' + past.resulttext : ''), copy: AGENT_COPY_AREAS.includes(it.area), test: it.up && ['bookings', 'leads', 'calls', 'web'].includes(it.area) ? { testType: 'other', name: 'Repeat and measure: ' + it.name, hypothesis: it.headline + ' If what drove it is repeated with a group held back, the group reached will beat the group held back.', primaryKpi: it.name, variants: [{ key: 'repeat', label: 'Repeat it' }, { key: 'holdout', label: 'Held back' }] } : null, _it: it, _agent: book.agent, _difficulty: p.difficulty });
   });
   // Social: the open items on the Meta plan, so there is one decision whether it is made here or on that page.
   const meta = {};
@@ -20553,7 +20655,7 @@ function agentRecommendations(accountId){
     }
     return { key: r.reckey, agent: AGENT_NAMES[r.agent] || r.agent, title: r.title, decision: r.decision === 'approved' ? 'Approved' : 'Not now', reason: r.reason || '', by: r.decidedby || '', at: r.decidedat, status: pr ? pr.status : '', result, projectId: r.projectid || '', copy: !!r.projectid && (r.agent === 'pr' ? true : r.agent === 'social' ? /creative/.test(r.reckey) : AGENT_COPY_AREAS.includes(agentAreaOf(String(r.measure || '')))) };
   });
-  return { month: sig.month, playbook: AGENT_PLAYBOOK_VERSION, list, record };
+  return { month: sig.month, playbook: version, list, record };
 }
 function agentDecide(accountId, key, decision, reason, who){
   const rec = agentRecommendations(accountId).list.find(x => x.key === key);
@@ -20583,7 +20685,7 @@ function agentDecide(accountId, key, decision, reason, who){
   // Data Scientist: an approved rise gets a draft test in the Test Registry, so the repeat is measured against a held-back group.
   if (decision === 'approved' && rec.test) metaDraftTest(accountId, { test: rec.test, steps: rec.steps }, who, 'agents');
   db.prepare('INSERT INTO agent_decisions (id, accountid, reckey, agent, playbook, month, measure, up, title, decision, reason, decidedby, decidedat, projectid, value, usual) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
-    .run(generateId('AGD'), accountId, key, rec._agent, AGENT_PLAYBOOK_VERSION, key.split('|')[0], it.name, it.up ? 1 : 0, rec.title, decision, reason || '', who || '', now, projectId, it.value, it.usual);
+    .run(generateId('AGD'), accountId, key, rec._agent, agentVersion(agentApproved()), key.split('|')[0], it.name, it.up ? 1 : 0, rec.title, decision, reason || '', who || '', now, projectId, it.value, it.usual);
   return { projectId };
 }
 // ---- Upload data checks: the receipt proves the database matches the file; these ask whether the file itself looks right. Warnings only.
@@ -22000,7 +22102,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-sepack-171';
+const BUILD_STAMP = '2026-12-31-sepack-172';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -65651,6 +65753,8 @@ Submit the rewritten copy with the submit_copy tool.`;
       return sendJson(res, 200, { accountId, saved: rowsIn.length, updatedAt: now });
     }
 
+    // The link in the playbook change email. The long random token in it is the permission.
+    if ((req.method === 'GET' || req.method === 'POST') && parts.length === 3 && parts[0] === 'api' && parts[1] === 'agent-playbook' && parts[2] === 'review') return agentReviewPage(req, res);
     // GET/POST /api/accounts/:id/agent-recommendations — open recommendations, and the record of what was decided and what happened.
     if ((req.method === 'GET' || req.method === 'POST') && parts.length === 4 && parts[0] === 'api' && parts[1] === 'accounts' && parts[3] === 'agent-recommendations'){
       const accountId = decodeURIComponent(parts[2]);
@@ -70335,6 +70439,7 @@ if (require.main === module) {
   if (VL_ROLE !== 'api') try { startGa4Worker(); startGa4DailySchedule(); } catch (e){ console.error('[ga4-daily] could not start:', e && e.message); }
   if (VL_ROLE !== 'api') try { startMetaDailySchedule(); } catch (e){ console.error('[meta-daily] could not start:', e && e.message); }
   try { startProjectSync(); } catch (e){ console.error('[project-sync] could not start:', e && e.message); }
+  if (VL_ROLE !== 'worker') try { startAgentReview(); } catch (e){ console.error('[agents] could not start:', e && e.message); }
   if (VL_ROLE !== 'worker') try { startBenchSchedule(); } catch (e){ console.error('[benchmarks] could not start:', e && e.message); }
   if (VL_ROLE !== 'worker') try { startWeeklyJobs(); } catch (e){ console.error('[weekly-jobs] could not start:', e && e.message); }
   if (VL_ROLE !== 'worker') try { startJobWatch(); } catch (e){ console.error('[job-watch] could not start:', e && e.message); }
@@ -70677,7 +70782,7 @@ function vlStartBackground(){
   if (VL_ROLE !== 'worker'){
     run('model-watch', startModelWatch); run('website-monitor', startWebsiteMonitor); run('warehouse-sync', startWarehouseSync);
     run('price-quarterly', startPriceQuarterly); run('competitor-events', startCompetitorEventsWatch); run('aic-weekly', startAicWeekly); run('site-readiness', startSiteReadinessWeekly);
-    run('job-watch', startJobWatch); run('upload-checks', startUploadChecks); run('mmm-schedule', startMmmSchedule); run('benchmarks', startBenchSchedule);
+    run('job-watch', startJobWatch); run('upload-checks', startUploadChecks); run('mmm-schedule', startMmmSchedule); run('benchmarks', startBenchSchedule); run('agent-review', startAgentReview);
     run('weekly-jobs', startWeeklyJobs); run('credential-reminders', startCredentialReminders);
   }
   if (VL_ROLE !== 'api'){
