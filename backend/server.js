@@ -8988,6 +8988,9 @@ ensureColumn('accounts', 'copyapprovaloff', 'INTEGER DEFAULT 0');
 createTableIfNeeded(`CREATE TABLE IF NOT EXISTS team_note_files (
   id TEXT PRIMARY KEY, accountid TEXT NOT NULL, campaignid TEXT NOT NULL, name TEXT NOT NULL, mime TEXT NOT NULL, size INTEGER, data TEXT NOT NULL, createdat TEXT
 )`);
+createTableIfNeeded(`CREATE TABLE IF NOT EXISTS team_general_notes (
+  id TEXT PRIMARY KEY, accountid TEXT NOT NULL, memberid TEXT, author TEXT, body TEXT NOT NULL, detail TEXT, createdat TEXT
+)`);
 const TEAM_FILE_TYPES = { pdf: 'application/pdf', png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', csv: 'text/csv', txt: 'text/plain', docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation' };
 function approvalSettings(accountId){
   try { const a = db.prepare('SELECT budgetapprovaloff, copyapprovaloff FROM accounts WHERE accountId = ?').get(accountId) || {};
@@ -22761,7 +22764,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-sepack-185';
+const BUILD_STAMP = '2026-12-31-sepack-186';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -28002,7 +28005,7 @@ function brainLessonActor(req, accountId){
 }
 const BRAIN_LEDGER_LABELS = { voice_guide: ['Brand voice guide', 'Customer Experiences'], website_scan: ['Website scan', 'Train the Brain'], website_profile: ['Website profile', 'Train the Brain'], competitive_positioning: ['Competitive positioning', 'Strategy'], brand_writing_sample_style: ['Writing samples', 'Customer Experiences'], training_digest: ['Training digest', 'Train the Brain'], model_readout_finding: ['Analysis readout', 'Media Science'], video_analysis: ['Video analysis', 'Customer Experiences'], forecast_calibration: ['Forecast calibration', 'Strategy'] };
 // Tables that hold an accountId but are not data sets the Brain consumes (settings, sessions, logs, decisions, caches).
-const CATALOG_EXEMPT = new Set(['team_note_files', 'account_market_facts', 'member_session_tasks', 'account_card_pins', 'account_charts', 'account_notifications', 'account_chart_requests', 'account_pr_profile', 'account_ga4_meta', 'account_plan_scenarios', 'plan_scenario_events', 'mix_benchmark_cpm', 'account_lead_source_channel', 'plan_baseline_drafts', 'plan_scenario_lines', 'scenario_plan_lines', 'account_rate_card_minimums', 'marketing_projects', 'marketing_project_tasks', 'account_learned_cpm', 'reco_generation_log', 'account_channel_product_inputs', 'onboarding_assignments', 'media_tests', 'export_fetch_log', 'creative_handoffs', 'creative_guest_campaigns', 'creative_job_notes', 'gsc_uploads', 'search_brand_terms', 'search_priorities', 'search_group_matches', 'search_reads', 'brain_facts', 'search_questions', 'search_brand_checks', 'search_brand_words', 'brain_fact_changes', 'account_guest_bookings_staging', 'brain_dump_welcome', 'short_links', 'user_preferences', 'creative_brief_requests', 'accounts', 'sessions', 'team_members', 'legal_acceptances', 'trusted_devices', 'voice_tokens', 'password_resets', 'phone_verifications', 'score_history', 'content_score_history', 'self_ratings', 'invoices', 'account_data_access_log', 'ai_brain_contributions', 'ai_brain_contribution_log', 'brain_lessons', 'ai_brain_transparency_items', 'ai_brain_context_cache', 'assessment_ai_calls', 'brain_dump_weeks', 'brain_dump_comments', 'creative_job_decisions', 'pr_corp_comm_decisions', 'mmm_adstock_lag_decisions', 'mmm_adstock_lag_decision_log', 'campaign_recommendation_comments', 'campaign_allocation_draws', 'campaign_mbu_draws', 'account_voice_interviews', 'campaign_copy_interviews', 'pr_copy_interviews', 'creative_job_interviews', 'contest_rankings', 'uploaded_files', 'account_transaction_settings', 'account_lead_form_settings', 'account_taxonomies', 'account_taxonomy_mappings', 'account_category_mapping_memory', 'account_channel_timing_overrides', 'account_active_channels', 'account_priority_models', 'print_specs_custom', 'partner_capability_requests', 'channel_planning_upload_batches', 'account_store_sets', 'market_customer_rows', 'marketing_budget_uploads', 'marketing_budget_category_overrides', 'marketing_budget_category_splits', 'mmm_category_mappings', 'search_optimizations', 'website_audits', 'news_feed_hidden', 'reputation_mentions', 'reputation_sweeps', 'financial_audit_log', 'budget_approval_requests', 'search_guide_ratings', 'search_guide_history', 'coach_needs', 'coach_career', 'coach_plan_items', 'coach_tasks', 'coach_dumps', 'coach_sessions', 'coach_sharing']);
+const CATALOG_EXEMPT = new Set(['team_general_notes', 'team_note_files', 'account_market_facts', 'member_session_tasks', 'account_card_pins', 'account_charts', 'account_notifications', 'account_chart_requests', 'account_pr_profile', 'account_ga4_meta', 'account_plan_scenarios', 'plan_scenario_events', 'mix_benchmark_cpm', 'account_lead_source_channel', 'plan_baseline_drafts', 'plan_scenario_lines', 'scenario_plan_lines', 'account_rate_card_minimums', 'marketing_projects', 'marketing_project_tasks', 'account_learned_cpm', 'reco_generation_log', 'account_channel_product_inputs', 'onboarding_assignments', 'media_tests', 'export_fetch_log', 'creative_handoffs', 'creative_guest_campaigns', 'creative_job_notes', 'gsc_uploads', 'search_brand_terms', 'search_priorities', 'search_group_matches', 'search_reads', 'brain_facts', 'search_questions', 'search_brand_checks', 'search_brand_words', 'brain_fact_changes', 'account_guest_bookings_staging', 'brain_dump_welcome', 'short_links', 'user_preferences', 'creative_brief_requests', 'accounts', 'sessions', 'team_members', 'legal_acceptances', 'trusted_devices', 'voice_tokens', 'password_resets', 'phone_verifications', 'score_history', 'content_score_history', 'self_ratings', 'invoices', 'account_data_access_log', 'ai_brain_contributions', 'ai_brain_contribution_log', 'brain_lessons', 'ai_brain_transparency_items', 'ai_brain_context_cache', 'assessment_ai_calls', 'brain_dump_weeks', 'brain_dump_comments', 'creative_job_decisions', 'pr_corp_comm_decisions', 'mmm_adstock_lag_decisions', 'mmm_adstock_lag_decision_log', 'campaign_recommendation_comments', 'campaign_allocation_draws', 'campaign_mbu_draws', 'account_voice_interviews', 'campaign_copy_interviews', 'pr_copy_interviews', 'creative_job_interviews', 'contest_rankings', 'uploaded_files', 'account_transaction_settings', 'account_lead_form_settings', 'account_taxonomies', 'account_taxonomy_mappings', 'account_category_mapping_memory', 'account_channel_timing_overrides', 'account_active_channels', 'account_priority_models', 'print_specs_custom', 'partner_capability_requests', 'channel_planning_upload_batches', 'account_store_sets', 'market_customer_rows', 'marketing_budget_uploads', 'marketing_budget_category_overrides', 'marketing_budget_category_splits', 'mmm_category_mappings', 'search_optimizations', 'website_audits', 'news_feed_hidden', 'reputation_mentions', 'reputation_sweeps', 'financial_audit_log', 'budget_approval_requests', 'search_guide_ratings', 'search_guide_history', 'coach_needs', 'coach_career', 'coach_plan_items', 'coach_tasks', 'coach_dumps', 'coach_sessions', 'coach_sharing']);
 // Lists every table that carries an accountId and is neither in the catalog nor exempt, so a new data set cannot go unnoticed.
 function catalogCoverage(){
   let tables = [];
@@ -54312,10 +54315,38 @@ Submit your response via the campaign_intake_turn tool.`;
     // clarification, this round only rebuilds the Landing Page & Tracking
     // component — the separate Creative & Messaging component (Press
     // Release/Social/Email project validation) is untouched here.
+    // Team messages that are not about one campaign (2026-12-31).
+    if (parts[0] === 'api' && parts[1] === 'accounts' && parts[3] === 'team-notes' && (parts.length === 4 || parts.length === 5)){
+      const accountId = decodeURIComponent(parts[2]);
+      if (!requireAccount(req, res, accountId)) return;
+      const me = (planScenarioActor(req, accountId) || {}).id || null;
+      if (req.method === 'GET' && parts.length === 4){
+        const rows = db.prepare('SELECT id, author, body, detail, createdat FROM team_general_notes WHERE accountid = ? ORDER BY createdat DESC LIMIT 200').all(accountId);
+        return sendJson(res, 200, { notes: rows.map(r => { let d = null; try { d = r.detail ? JSON.parse(r.detail) : null; } catch (e){} return { id: r.id, author: r.author, text: r.body, detail: d, ts: Date.parse(r.createdat), tab: 'team' }; }) });
+      }
+      if (req.method === 'POST' && parts.length === 4){
+        const body = (await readBody(req, 100000)) || {};
+        const text = String(body.text || '').trim().slice(0, 2000);
+        if (!text) return sendJson(res, 400, { error: 'Write a message first.' });
+        const id = generateId('TMN'), createdAt = new Date().toISOString(), author = String(body.author || 'Team member').slice(0, 120);
+        const detail = body.detail ? JSON.stringify(body.detail).slice(0, 8000) : null;
+        db.prepare('INSERT INTO team_general_notes (id, accountid, memberid, author, body, detail, createdat) VALUES (?,?,?,?,?,?,?)').run(id, accountId, me, author, text, detail, createdAt);
+        return sendJson(res, 200, { note: { id, author, text, detail: body.detail || null, ts: Date.parse(createdAt), tab: 'team' } });
+      }
+      if (req.method === 'DELETE' && parts.length === 5){
+        const id = decodeURIComponent(parts[4]);
+        const row = db.prepare('SELECT memberid FROM team_general_notes WHERE accountid = ? AND id = ?').get(accountId, id);
+        if (row && row.memberid && row.memberid !== me) return sendJson(res, 403, { error: 'Only the person who wrote a message can delete it.' });
+        db.prepare('DELETE FROM team_general_notes WHERE accountid = ? AND id = ?').run(accountId, id);
+        return sendJson(res, 200, { deleted: true });
+      }
+    }
+
     // Small files attached to a campaign's Team notes (2026-12-31). Account-scoped; always served as a download.
     if (parts[0] === 'api' && parts[1] === 'campaigns' && parts[3] === 'team-files' && ((req.method === 'POST' && parts.length === 4) || ((req.method === 'GET' || req.method === 'DELETE') && parts.length === 5))){
       const campaignId = decodeURIComponent(parts[2]);
-      const campaign = db.prepare('SELECT id, accountId FROM campaigns WHERE id = ?').get(campaignId);
+      // "general:<accountId>" holds files on team messages that are not about one campaign.
+      const campaign = campaignId.startsWith('general:') ? { accountId: campaignId.slice(8) } : db.prepare('SELECT id, accountId FROM campaigns WHERE id = ?').get(campaignId);
       if (!campaign) return sendJson(res, 404, { error: 'campaign not found' });
       const accountId = aliasVal(campaign, 'accountId');
       if (!requireAccount(req, res, accountId)) return;
