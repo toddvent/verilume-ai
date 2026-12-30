@@ -20414,6 +20414,19 @@ function buildAccountSignals(accountId, now){
     check('web', 'Website key events', ke, [{ name: 'source', data: kS }, { name: 'campaign', data: kC }]);
     check('web', 'Website sessions', ses, [{ name: 'source', data: sS }]);
   });
+  safe('search', () => {
+    const clicks = {}, imps = {}, last = {}, byQ = {}, byP = {};
+    db.prepare("SELECT substr(day, 1, 7) AS ym, SUM(clicks) AS c, SUM(impressions) AS n, MAX(day) AS last FROM gsc_daily WHERE accountId = ? AND series = 'web' AND day >= ? AND day <= ? GROUP BY substr(day, 1, 7)").all(accountId, ymOf(m - 6) + '-01', ymOf(m) + '-31').forEach(r => {
+      const ym = String(aliasVal(r, 'ym')), i = iOf(ym.slice(0, 4), ym.slice(5, 7)); clicks[i] = Number(r.c) || 0; imps[i] = Number(r.n) || 0; last[i] = String(r.last || '');
+    });
+    if (!last[m] || Number(last[m].slice(8, 10)) < 25) return;
+    db.prepare("SELECT month, kind, \"dimKey\" AS k, SUM(clicks) AS c FROM gsc_monthly WHERE accountId = ? AND kind IN ('queries', 'pages') AND month >= ? AND month <= ? AND clicks >= 5 GROUP BY month, kind, \"dimKey\"").all(accountId, ymOf(m - 6), ymOf(m)).forEach(r => {
+      const i = iOf(String(r.month).slice(0, 4), String(r.month).slice(5, 7));
+      add(r.kind === 'pages' ? byP : byQ, { i, k: String(aliasVal(r, 'k') || '').replace(/^https?:\/\/[^/]+/, '') || '/' }, Number(r.c) || 0);
+    });
+    check('search', 'Unpaid Google clicks', clicks, [{ name: 'search term', data: byQ }, { name: 'page', data: byP }]);
+    check('search', 'Unpaid Google impressions', imps, []);
+  });
   safe('media', () => {
     const sp = {}, chan = {}, pubs = {};
     db.prepare('SELECT * FROM account_digital_performance WHERE accountId = ?').all(accountId).forEach(r => {
@@ -20432,11 +20445,25 @@ function signalsFor(accountId, title){
   if (/book|transaction|revenue|sales|direct|destination|product|guest|consorti|customer|market|geograph/.test(t)) want.push('bookings');
   if (/lead|audience/.test(t)) want.push('leads');
   if (/call/.test(t)) want.push('calls', 'leads');
-  if (/web|traffic|session|organic|engagement|search|click/.test(t)) want.push('web');
+  if (/web|traffic|session|organic|engagement|search|click|seo|answer|visib/.test(t)) want.push('web', 'search');
   if (/spend|budget|media|campaign|paid|impression|roas|cost|meta|channel|creative/.test(t)) want.push('media', 'web');
   if (/direct/.test(t)) want.push('calls', 'leads');
-  if (/scorecard|executive|plan|forecast|kpi|performance|growth/.test(t) || !want.length) want.push('bookings', 'leads', 'calls', 'web', 'media');
+  if (/scorecard|executive|plan|forecast|kpi|performance|growth/.test(t) || !want.length) want.push('bookings', 'leads', 'calls', 'web', 'search', 'media');
   return { month: s.month, items: s.items.filter(x => want.indexOf(x.area) >= 0).slice(0, 5) };
+}
+// Campaign results: what changed across the account in the months campaigns ended. Campaigns have no history of their own yet, so no verdict on a campaign.
+function campaignSignals(accountId){
+  const now = new Date(), cur = now.getUTCFullYear() * 12 + now.getUTCMonth(), by = {};
+  db.prepare('SELECT * FROM campaigns WHERE accountId = ? AND COALESCE(cancelled,0) = 0 AND COALESCE(isAdHoc,0) = 0').all(accountId).forEach(c => {
+    const e = String(aliasVal(c, 'endDate') || ''); if (!/^\d{4}-\d{2}/.test(e)) return;
+    const i = Number(e.slice(0, 4)) * 12 + Number(e.slice(5, 7)) - 1; if (i >= cur) return;
+    (by[i] || (by[i] = [])).push(String(c.name || 'Unnamed campaign'));
+  });
+  const groups = Object.keys(by).map(Number).sort((a, b) => b - a).slice(0, 3).map(i => {
+    const s = gpCached('signals|' + accountId + consSuffix() + '|' + i, 600000, () => buildAccountSignals(accountId, new Date(Date.UTC(Math.floor((i + 1) / 12), (i + 1) % 12, 15))));
+    return { month: s.month, note: 'Campaigns that ended this month: ' + by[i].slice(0, 6).join(', ') + (by[i].length > 6 ? ' and ' + (by[i].length - 6) + ' more' : '') + '.', items: s.items.slice(0, 4) };
+  }).filter(g => g.items.length);
+  return { groups };
 }
 function signalsText(s, n){
   return (s.items || []).slice(0, n || 6).map(x => '- ' + x.headline + ' ' + x.points.join(' ')).join('\n');
@@ -21785,7 +21812,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-sepack-167';
+const BUILD_STAMP = '2026-12-31-sepack-168';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -52655,7 +52682,9 @@ Submit your response via the campaign_intake_turn tool.`;
     if (parts.length === 4 && parts[0] === 'api' && parts[1] === 'accounts' && parts[3] === 'change-signals' && req.method === 'GET'){
       const accountId = decodeURIComponent(parts[2]);
       if (!requireAccount(req, res, accountId)) return;
-      return sendJson(res, 200, signalsFor(accountId, new URL(req.url, 'http://x').searchParams.get('title')));
+      const title = new URL(req.url, 'http://x').searchParams.get('title');
+      try { return sendJson(res, 200, /^campaign results/i.test(String(title || '')) ? campaignSignals(accountId) : signalsFor(accountId, title)); }
+      catch (e){ console.warn('[change-signals] failed:', e && e.message); return sendJson(res, 200, { month: '', items: [] }); }
     }
     if (parts.length === 4 && parts[0] === 'api' && parts[1] === 'accounts' && parts[3] === 'direct-transactions-report' && req.method === 'GET'){
       const accountId = decodeURIComponent(parts[2]);
