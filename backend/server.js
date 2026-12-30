@@ -22558,7 +22558,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-sepack-178';
+const BUILD_STAMP = '2026-12-31-sepack-179';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -22650,7 +22650,11 @@ function pjSyncMarkAll(){
   } catch (e){ console.warn('[project-sync] could not queue all accounts:', e.message); }
 }
 // graceMs: how long overdue a change must be before this process takes it.
+function pjWorkerAlive(){
+  try { const r = db.prepare("SELECT untilms FROM vl_leader WHERE id = 'bg-worker'").get(); return !!r && Number(r.untilms) > Date.now(); } catch (e){ return false; }
+}
 function pjSyncTick(graceMs){
+  if (graceMs && pjWorkerAlive()) return false;
   try {
     pjSyncTable();
     const row = db.prepare("SELECT accountid, dueat FROM project_sync_due WHERE accountid <> '__release__' AND dueat <= ? ORDER BY dueat LIMIT 1").get(new Date(Date.now() - (graceMs || 0)).toISOString());
@@ -27213,7 +27217,7 @@ function buildBrainDumpFacts(accountId, now, prevFacts){
   // Organic growth: what changed this week in unpaid search, AI answers, reputation and the website.
   try {
     const account = db.prepare('SELECT * FROM accounts WHERE accountId = ?').get(accountId);
-    const v = seDashboard({ url: '/', headers: {} }, accountId, account);
+    const v = seDashSaved(accountId, account);
     const w = seWeeklyOrganic(v, prevFacts && prevFacts.organic && prevFacts.organic.snapshot);
     const c = v.page && v.page.cards && v.page.cards.clicks;
     const lines = w.bullets.slice(); if (w.open) lines.push(`${w.open} organic growth plan${w.open === 1 ? ' is' : 's are'} waiting for approval.`);
@@ -28693,12 +28697,17 @@ function voiceResolveCampaign(accountId, ref){
 
 // ---- Search Everywhere context for Ask Verilume and the voice assistant ----
 const GSC_ASK_RE = /\b(search|seo|aeo|geo|organic|impression|impressions|click|clicks|ranking|rank|position|keyword|keywords|quer(?:y|ies)|google|search console|brand search|brand demand|demand|indexed|indexing|faq|faqs|priorit\w*|ai overview|ai answers?|click rate|ctr)\b/i;
-function gscContextBlock(accountId, question){
+function gscContextBlock(accountId, question, page){
   const has = db.prepare('SELECT COUNT(*) AS n FROM gsc_rows WHERE accountId = ?').get(accountId).n + db.prepare('SELECT COUNT(*) AS n FROM gsc_daily WHERE accountId = ?').get(accountId).n;
   if (!has) return 'SEARCH EVERYWHERE: no Search Console data has been uploaded for this account.';
   if (question && !GSC_ASK_RE.test(question)) return 'SEARCH EVERYWHERE: Search Console data is on file (organic clicks and impressions, brand and non-brand demand, product groups, priorities). Ask about search to see it.';
   const account = db.prepare('SELECT * FROM accounts WHERE accountId = ?').get(accountId) || {};
-  const d = gscPayload({ url: '/' }, accountId, account, true); const L = [];
+  if (VL_ROLE === 'api' && !page){
+    const s = seSavedContext(accountId);
+    if (!s) return 'SEARCH EVERYWHERE: the search summary is being prepared. Ask again in a few minutes.';
+    return question && s.caseText ? s.caseText + '\n' + s.text : s.text;
+  }
+  const d = page || gscPayload({ url: '/' }, accountId, account, true); const L = [];
   const f = n => Math.round(Number(n) || 0).toLocaleString('en-US');
   if (question){ const sc = seSearchCaseBlock(accountId); if (sc) L.push(sc); }
   try { if (d.range && d.range.dataThrough){ const t = seProjectOutlookText(seProjectOutlook(accountId, seLostRevenue(accountId, d.range.dataThrough))); if (t) L.push(t); } } catch (e){ console.warn('[se-outlook]', e && e.message); }
@@ -28741,7 +28750,7 @@ function sgServerState(accountId, account){
   ratings.single = merged;
   const sig = {};
   try {
-    const d = gscPayload({ url: '/' }, accountId, account || {}, true);
+    const d = VL_ROLE === 'api' ? seSavedPage(accountId) : gscPayload({ url: '/' }, accountId, account || {}, true);
     if (d && !d.empty){
       sig.seo_gsc = { r: 'done', note: 'Search Console data is loaded' };
       const h = d.health; if (h && h.indexed != null){ const tot = (h.indexed || 0) + (h.notIndexed || 0); if (tot){ const pct = h.indexed / tot * 100; const fix = (h.issues || []).filter(i => i.tier === 'fix').length; sig.seo_health = { r: pct >= 90 && !fix ? 'done' : pct >= 60 ? 'started' : 'none', note: Math.round(pct) + '% of checked pages indexed' + (fix ? ', ' + fix + ' to fix' : '') }; } }
@@ -38427,6 +38436,7 @@ function seSearchCase(accountId){
   return out;
 }
 function seSearchCaseBlock(accountId){
+  if (VL_ROLE === 'api'){ const s = seSavedContext(accountId); return s && s.caseText || ''; }
   try {
     const c = seSearchCase(accountId); if (!c) return '';
     let t = 'SEARCH INVESTMENT CASE (say this whenever you assess or recommend SEO, AEO or GEO work, and do not recommend spending that loses money. It compares Search Everywhere with Traditional Search, at a 10% yearly market decline with category volume held flat: the AEO Opportunity is a quarter of lost SEO revenue, and the GEO Opportunity is AI assistant revenue growth of 45% a year with Search Everywhere (flat with Traditional Search). Use the names Traditional Search, Search Everywhere, AEO Opportunity and GEO Opportunity. These are planning targets, not a forecast. Phone bookings are left out): ' + c.text;
@@ -39072,7 +39082,7 @@ function seCopyDrafts(accountId){
 function sePlanFor(req, accountId, account, kind){
   if (kind === 'redditplan') return { key: 'redditplan', name: 'Reddit reputation response', plan: seReddit(accountId, account).plan };
   if (kind === 'answersplan'){ let opp = null; try { opp = aicOpportunity(accountId, account); } catch (e){} return { key: 'answersplan', name: 'Get cited in AI answers', plan: seAnswerValue(accountId, seAnswerPlan(account, opp)) }; }
-  if (kind.startsWith('fix_')){ const k = kind.slice(4); const d = seDashboard(req, accountId, account); const p = d.fixPlans && d.fixPlans[k]; return { key: 'fix:' + k, name: p ? p.name : '', plan: p }; }
+  if (kind.startsWith('fix_')){ const k = kind.slice(4); const d = seDashSaved(accountId, account); const p = d.fixPlans && d.fixPlans[k]; return { key: 'fix:' + k, name: p ? p.name : '', plan: p }; }
   return { plan: null };
 }
 // What each kind of draft has to deliver on top of the shared page fields.
@@ -39297,7 +39307,7 @@ function seFixPlans(accountId, account, d){
   return out;
 }
 function seFixApprove(req, accountId, account, actor, key){
-  const d = seDashboard(req, accountId, account); const p = d.fixPlans && d.fixPlans[key];
+  const d = seDashSaved(accountId, account); const p = d.fixPlans && d.fixPlans[key];
   return sePlanApprove(accountId, actor, 'fix:' + key, p, p ? p.name : '', p ? p.description + ' Step-by-step instructions: Search Everywhere, Prioritize Execution. Impact and effort are estimates.' : '');
 }
 function seRedditApprove(accountId, account, actor){
@@ -40863,7 +40873,7 @@ function seThemes(accountId){
 // Search Everywhere card downloads (share icon): Excel, CSV and PDF built from the same payload the page shows.
 function gscCardExport(req, accountId, card){
   const account = db.prepare('SELECT * FROM accounts WHERE accountId = ?').get(accountId);
-  const d = account ? gscPayload(req, accountId, account, true) : null;
+  const d = account ? ((VL_ROLE === 'api' && seSavedPage(accountId, seDashSpec(req, accountId))) || gscPayload(req, accountId, account, true)) : null;
   if (!d || d.empty || !d.range) return null;
   const pc = (v, n) => v == null ? '' : (v * 100).toFixed(n == null ? 2 : n) + '%';
   const ctx = [['Account', accountId], ['Period', d.range.label], ['Compared with', d.range.compLabel], ['Source', 'Google Search Console'], ['Generated', new Date().toISOString().slice(0, 10)]];
@@ -45663,11 +45673,39 @@ function seWeeklyOrganic(v, prev){
   if (!bullets.length) bullets.push(ex.scorecard.length ? 'No material change in organic growth since the last edition.' : 'There is not enough data yet to report on organic growth. Connect Search Console and web analytics in Train the Brain.');
   return { bullets: bullets.slice(0, 6), snapshot: snap, open: ex.decisions.filter(d => !d.approved).length };
 }
+// sepack-179: building the search dashboard or page holds a process for 20 to 60 seconds. The web service (role api) reads what
+// verilume-ai saved instead of working it out again; a single-service setup (role all) behaves as before.
+const SE_CTX_KEY = 'last|ctx|se';
+function seSavedJson(accountId, key){
+  try {
+    const r = db.prepare('SELECT valuejson FROM report_cache WHERE accountid = ? AND cachekey LIKE ? ORDER BY builtat DESC LIMIT 1').get(accountId, key);
+    return r ? JSON.parse(aliasVal(r, 'valuejson')) : null;
+  } catch (e){ return null; }
+}
+function seSavedPage(accountId, spec){
+  if (spec !== undefined) return seSavedJson(accountId, SE_PAGE_KEY + JSON.stringify(spec));
+  const d = seSavedJson(accountId, SE_PAGE_KEY + '%'); if (d) return d;
+  const v = seSavedJson(accountId, SE_DASH_KEY + '%'); return v && v.page || null;
+}
+// The search text the AI Brain and voice use. If nothing is saved yet, verilume-ai is asked to build it.
+function seSavedContext(accountId){
+  const c = seSavedJson(accountId, SE_CTX_KEY);
+  if (!c && !seBuilderProblem()) seAskBuilder(accountId, 'se', null, 1).catch(() => {});
+  return c;
+}
+// The dashboard as last saved, with live project statuses. Built only when none has ever been saved.
+function seDashSaved(accountId, account){
+  return VL_ROLE === 'api' ? seDashServe({ url: '/', headers: {}, vlSpec: null }, accountId, account) : seDashboard({ url: '/', headers: {} }, accountId, account);
+}
 function seDashBuild(accountId, account, spec){
   const v = seDashboard({ url: '/', headers: {}, vlSpec: spec }, accountId, account);
   v.savedAt = new Date().toISOString(); v.updating = false;
   // Built during a check: saved too, marked for the background pass to redo once the check ends.
   if (!v.pageFailed) rcSet(accountId, SE_DASH_KEY + JSON.stringify(spec), seBusy(accountId) ? 'busy' : BUILD_STAMP, JSON.stringify(v));
+  if (!v.pageFailed && VL_ROLE !== 'api' && v.page && !v.page.empty && (!spec || spec.preset !== 'custom')){
+    try { rcSet(accountId, SE_CTX_KEY, BUILD_STAMP, JSON.stringify({ text: gscContextBlock(accountId, null, v.page), caseText: seSearchCaseBlock(accountId) })); }
+    catch (e){ console.warn('[se-context]', e && e.message); }
+  }
   return v;
 }
 // SEO, AEO and GEO card scores, worked out here with the saved dashboard so a visit never recalculates them.
@@ -45757,7 +45795,7 @@ function seDashServe(req, accountId, account){
       try {
         let row = db.prepare('SELECT url, valuejson, builtat FROM report_cache WHERE accountid = ? AND cachekey = ?').get(accountId, SE_DASH_KEY + JSON.stringify(spec));
         let windowed = false;
-        if (!row && spec){ row = db.prepare('SELECT url, valuejson, builtat FROM report_cache WHERE accountid = ? AND cachekey LIKE ? ORDER BY builtat DESC LIMIT 1').get(accountId, SE_DASH_KEY + '%'); windowed = !!row; }
+        if (!row){ row = db.prepare('SELECT url, valuejson, builtat FROM report_cache WHERE accountid = ? AND cachekey LIKE ? ORDER BY builtat DESC LIMIT 1').get(accountId, SE_DASH_KEY + '%'); windowed = !!row; }
         let v = row ? JSON.parse(aliasVal(row, 'valuejson')) : null;
         if (windowed && !seWindowPage(req, accountId, account, v, spec)) v = null;
         if (v){
@@ -45781,13 +45819,28 @@ function seDashServe(req, accountId, account){
   });
 }
 const seDashFailed = new Map();
+// One saved copy per account is kept current (the year view if there is one); other date ranges are served from it. A copy that is out of
+// date because data changed is rebuilt at most once every 30 minutes; a new release or a build made during a check is redone at once.
+const SE_REBUILD_GAP_MS = 30 * 60 * 1000;
+function seDashRank(key){
+  let spec = null; try { spec = JSON.parse(key.slice(SE_DASH_KEY.length)); } catch (e){}
+  return !spec ? 1 : spec.preset === 'year' ? 0 : spec.preset === 'custom' ? 3 : 2;
+}
 function seDashTick(){
   try {
     const old = new Date(Date.now() - 7 * 86400000).toISOString();
     db.prepare("DELETE FROM report_cache WHERE cachekey LIKE 'last|%' AND builtat < ?").run(old);
-    const rows = db.prepare("SELECT accountid, cachekey FROM report_cache WHERE cachekey LIKE 'last|se|%' AND url <> ? ORDER BY builtat DESC LIMIT 20").all(BUILD_STAMP);
+    const rows = db.prepare("SELECT accountid, cachekey, url, builtat FROM report_cache WHERE cachekey LIKE 'last|se|%' ORDER BY builtat DESC").all()
+      .map(r => ({ accountId: aliasVal(r, 'accountid'), key: aliasVal(r, 'cachekey'), url: r.url, builtAt: aliasVal(r, 'builtat') }));
+    const keep = new Map();
+    rows.forEach(r => { const k = keep.get(r.accountId); if (!k || seDashRank(r.key) < seDashRank(k.key)) keep.set(r.accountId, r); });
     for (const r of rows){
-      const accountId = aliasVal(r, 'accountid'), key = aliasVal(r, 'cachekey');
+      const main = keep.get(r.accountId);
+      if (r !== main && r.url !== BUILD_STAMP) db.prepare('DELETE FROM report_cache WHERE accountid = ? AND cachekey = ?').run(r.accountId, r.key);
+    }
+    for (const r of keep.values()){
+      const { accountId, key } = r;
+      if (r.url === BUILD_STAMP || (r.url === 'stale' && Date.now() - Date.parse(r.builtAt) < SE_REBUILD_GAP_MS)) continue;
       if (Date.now() - (seDashFailed.get(accountId + key) || 0) < 3600000 || seBusy(accountId)) continue;
       try {
         const account = db.prepare('SELECT * FROM accounts WHERE accountId = ?').get(accountId);
