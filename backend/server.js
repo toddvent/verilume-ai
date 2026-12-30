@@ -21667,7 +21667,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-sepack-164';
+const BUILD_STAMP = '2026-12-31-sepack-165';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -27382,10 +27382,10 @@ function buildDirectTransactionsReport(accountId, from, to, now){
   guestBookingsCached(accountId).forEach(r => {
     if (!rowCounts(r, settings) || isCharterRow(r)) return;
     const i = Number(r.year) * 12 + Number(r.month) - 1; const code = aliasVal(r, 'bookingCode');
-    const a = tx[i] || (tx[i] = { all: new Set(), direct: new Set(), rv: 0, drv: 0 });
+    const a = tx[i] || (tx[i] = { all: new Set(), direct: new Set(), rv: 0, drv: 0, dg: 0 });
     const ch = String(r.booking_channel || '').trim(); if (ch) anyChannel = true;
     const rv = Number(aliasVal(r, 'grossRevenue')) || 0; a.all.add(code); a.rv += rv;
-    if (/^direct\b/i.test(ch)){ a.direct.add(code); a.drv += rv; }
+    if (/^direct\b/i.test(ch)){ a.direct.add(code); a.drv += rv; a.dg += 1; }
   });
   const leads = {}, cats = new Set();
   db.prepare('SELECT * FROM account_lead_counts WHERE accountId = ?').all(accountId).forEach(r => {
@@ -27407,7 +27407,7 @@ function buildDirectTransactionsReport(accountId, from, to, now){
     const a = tx[i], l = leads[i] || {};
     months.push({ key: i, label: label(i), toDate: i === nowI, direct: a ? a.direct.size : null, all: a ? a.all.size : null,
       share: a && a.all.size && anyChannel ? a.direct.size / a.all.size : null,
-      leads: categories.reduce((o, c) => { o[c] = l[c] ? l[c].leads : null; return o; }, {}) , calls: calls[i] == null ? null : calls[i] });
+      leads: categories.reduce((o, c) => { o[c] = l[c] ? l[c].leads : null; return o; }, {}) , calls: calls[i] == null ? null : calls[i], perGuest: a && a.dg && anyChannel ? a.drv / a.dg : null });
   }
   // Comparisons use complete months only, against the same months a year earlier.
   const done = months.filter(m => m.key < nowI);
