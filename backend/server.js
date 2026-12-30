@@ -21667,7 +21667,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-sepack-163';
+const BUILD_STAMP = '2026-12-31-sepack-164';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -27396,12 +27396,18 @@ function buildDirectTransactionsReport(accountId, from, to, now){
   });
   const rank = c => { const k = ['high value', 'growth', 'prospect', 'registration'].indexOf(c.toLowerCase()); return k < 0 ? 9 : k; };
   const categories = [...cats].sort((a, b) => rank(a) - rank(b) || a.localeCompare(b));
+  // 2026-12-30: direct consumer calls by month, stacked with the leads.
+  const calls = {};
+  try { db.prepare("SELECT * FROM account_call_counts WHERE account_id = ? AND provider = 'ringcentral'").all(accountId).forEach(r => {
+    if ((r.channel_class || callChannelClass(r.skill)) !== 'dtc') return;
+    const i = Number(r.year) * 12 + Number(r.month) - 1; calls[i] = (calls[i] || 0) + (Number(r.calls) || 0);
+  }); } catch (e){ console.warn('[direct-transactions-report] calls:', e && e.message); }
   const months = [];
   for (let i = lo; i <= hi; i++){
     const a = tx[i], l = leads[i] || {};
     months.push({ key: i, label: label(i), toDate: i === nowI, direct: a ? a.direct.size : null, all: a ? a.all.size : null,
       share: a && a.all.size && anyChannel ? a.direct.size / a.all.size : null,
-      leads: categories.reduce((o, c) => { o[c] = l[c] ? l[c].leads : null; return o; }, {}) });
+      leads: categories.reduce((o, c) => { o[c] = l[c] ? l[c].leads : null; return o; }, {}) , calls: calls[i] == null ? null : calls[i] });
   }
   // Comparisons use complete months only, against the same months a year earlier.
   const done = months.filter(m => m.key < nowI);
@@ -27452,6 +27458,7 @@ function buildDirectTransactionsReport(accountId, from, to, now){
   if (months.some(m => m.toDate)) notes.push(label(nowI) + ' is month to date and is left out of the comparisons.');
   notes.push('Transactions are counted by booking month. Charter and unticked bookings are left out.');
   notes.push('Leads are all leads by category, not only those that booked direct. Recent leads have had less time to book.');
+  notes.push('Direct calls are direct consumer reservation calls from the call center file. Trade, group and existing reservation calls are left out.' + (months.some(m => m.calls == null) ? ' Months with no call file loaded show Not loaded.' : ''));
   return { months, categories, categoryRows, findings, notes, hasChannel: anyChannel, total: sumTx(months.map(m => m.key).filter(i => tx[i])) };
 }
 function buildCampaignResultsReport(accountId, from, to){
