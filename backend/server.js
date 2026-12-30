@@ -20019,9 +20019,20 @@ function buildStoryDemand(accountId, opts){
   const S = buildForecastSeries(accountId);
   const win = storyMonthKeys(asOf, months);
   const prevWin = win.map(k => storyShiftYear(k, -1)); // same months a year earlier: matching time frame
+  // Spend for ROAS and CAC follows the report rule (Todd, 2026-12-30). S itself is left alone for forecasting and pacing.
+  let RD = null; const ruled = {};
+  try {
+    RD = r1Data(accountId, { spendOnly: true });
+    Array.from(new Set(win.concat(prevWin))).forEach(k => {
+      const y = Number(k.slice(0, 4)), m = Number(k.slice(5, 7));
+      const v = r1Window(RD, k + '-01', k + '-' + String(r1Dim(y, m)).padStart(2, '0')).actual.budget;
+      if (v != null) ruled[k] = v;
+    });
+  } catch (e){ console.warn('[story-demand] report spend rule:', e.message); RD = null; }
+  const R = RD ? Object.assign({}, S, { spend: ruled }) : S;
   const sum = (obj, keys) => { let n = 0, any = false; keys.forEach(k => { if (obj[k] != null){ n += Number(obj[k]) || 0; any = true; } }); return any ? n : null; };
   const pack = keys => {
-    const spend = sum(S.spend, keys), rev = sum(S.revenue, keys), txn = sum(S.transactions, keys), imp = sum(S.impressions, keys);
+    const spend = sum(R.spend, keys), rev = sum(S.revenue, keys), txn = sum(S.transactions, keys), imp = sum(S.impressions, keys);
     return { spend, revenue: rev, transactions: txn, impressions: imp,
       roas: (rev != null && spend) ? Math.round((rev / spend) * 100) / 100 : null,
       cacTransaction: (spend != null && txn) ? Math.round(spend / txn) : null };
@@ -20032,7 +20043,7 @@ function buildStoryDemand(accountId, opts){
   // 12-month window is never set against a prior year that only has a few months.
   const delta = {}; const deltaMonths = {};
   const cmpOver = (f, need) => {
-    const idx = win.map((k, i) => i).filter(i => need.every(n => S[n][win[i]] != null && S[n][prevWin[i]] != null));
+    const idx = win.map((k, i) => i).filter(i => need.every(n => R[n][win[i]] != null && R[n][prevWin[i]] != null));
     deltaMonths[f] = idx.length; if (idx.length < 3){ delta[f] = null; return; }
     const a = pack(idx.map(i => win[i])), b = pack(idx.map(i => prevWin[i]));
     delta[f] = storyPct(a[f], b[f]);
@@ -20040,6 +20051,13 @@ function buildStoryDemand(accountId, opts){
   cmpOver('spend', ['spend']); cmpOver('revenue', ['revenue']); cmpOver('transactions', ['transactions']); cmpOver('impressions', ['impressions']);
   cmpOver('roas', ['spend', 'revenue']); cmpOver('cacTransaction', ['spend', 'transactions']);
   if (RG){ cur = RG.cur; prev = RG.prev; Object.keys(delta).forEach(k => delete delta[k]); Object.assign(delta, RG.delta); Object.keys(deltaMonths).forEach(k => delete deltaMonths[k]); Object.assign(deltaMonths, RG.deltaMonths); }
+  if (RG && RD){
+    // Selected dates: the same rule, then ROAS, CAC and their changes are worked out again from that spend.
+    const re = (p, from, to) => { const v = r1Window(RD, from, to).actual.budget; return Object.assign({}, p, { spend: v == null ? null : Math.round(v),
+      roas: (p.revenue != null && v) ? Math.round((p.revenue / v) * 100) / 100 : null, cacTransaction: (v != null && p.transactions) ? Math.round(v / p.transactions) : null }); };
+    cur = re(cur, opts.range.from, opts.range.through); prev = re(prev, opts.range.compFrom, opts.range.compThrough);
+    ['spend', 'roas', 'cacTransaction'].forEach(f => { delta[f] = storyPct(cur[f], prev[f]); });
+  }
   const year = asOf.getUTCFullYear();
   const { target: targetRow, baseline: baselineRow } = storyPlanRows(accountId, year);
   const tR = storyRatios(targetRow), bR = storyRatios(baselineRow);
@@ -20056,7 +20074,7 @@ function buildStoryDemand(accountId, opts){
     const yr = db.prepare('SELECT * FROM account_year_results WHERE accountId = ? AND grossRevenue > 0 ORDER BY year DESC').all(accountId)[0];
     if (yr){
       const ykeys = []; for (let m = 1; m <= 12; m++) ykeys.push(`${yr.year}-${String(m).padStart(2, '0')}`);
-      const sp = sum(S.spend, ykeys); const rev = Number(yr.grossRevenue), tx = yr.transactions != null ? Number(yr.transactions) : null;
+      let sp = null; try { sp = r1Window(RD, yr.year + '-01-01', yr.year + '-12-31').actual.budget; } catch (e) { sp = sum(S.spend, ykeys); } const rev = Number(yr.grossRevenue), tx = yr.transactions != null ? Number(yr.transactions) : null;
       outcomes = { basis: 'annual_results', outsideRange: !!RG, basisLabel: `Closed-year results, ${yr.year}`, spend: sp, revenue: rev, transactions: tx, roas: sp ? Math.round((rev / sp) * 100) / 100 : null, cac: (sp && tx) ? Math.round(sp / tx) : null, deltaPct: {}, comparedTo: null };
     }
   }
@@ -20476,7 +20494,21 @@ const AGENT_SOURCE_RULES = {
   calls: { label: 'Inbound calls', domains: ['support.google.com', 'www.ana.net', 'hbr.org'] },
   media: { label: 'Paid media spend', domains: ['support.google.com', 'www.iab.com', 'www.ana.net'] }
 };
-const AGENT_RULE_KEYS = Object.keys(AGENT_SOURCE_RULES).flatMap(a => [a + '.down', a + '.up']);
+// Social and PR (2026-12-30): their checklists are reviewed the same way. Social checks are added to whatever the Meta plan item asks for.
+const AGENT_EXTRA_RULES = {
+  'social.check': { label: 'Changes to Meta (Facebook and Instagram) campaigns', when: 'before and after a change', domains: ['www.facebook.com', 'developers.facebook.com', 'www.iab.com'],
+    steps: ['Write down the current cost per result before you change anything.', 'Change one thing at a time, so you know what made the difference.', 'Compare the same number of days before and after the change.'] },
+  'pr.respond': { label: 'Responding to a public mention', when: 'when a mention needs a reply', domains: ['www.prsa.org', 'instituteforpr.org', 'support.google.com'],
+    steps: ['Open the mention and check the facts with the team involved.', 'Draft a short reply: acknowledge, state what is true, say what happens next.', 'Have the person who owns public replies approve it.', 'Post it where the mention appeared, or contact the author directly.', 'Look again in a week and record any follow-up.'] },
+  'pr.release': { label: 'Press releases, ready to be found', when: 'before a release is sent', domains: ['developers.google.com', 'www.prsa.org', 'instituteforpr.org'],
+    steps: ['Confirm every name, date and figure with the person who owns it.', 'Have the approver read the final version.', 'After it goes out, add the published web address so results can be tracked.'] }
+};
+const AGENT_RULE_KEYS = Object.keys(AGENT_SOURCE_RULES).flatMap(a => [a + '.down', a + '.up']).concat(Object.keys(AGENT_EXTRA_RULES));
+function agentRule(rulekey){
+  if (AGENT_EXTRA_RULES[rulekey]) return AGENT_EXTRA_RULES[rulekey];
+  const [area, dir] = rulekey.split('.');
+  return Object.assign({ when: 'when the measure ' + (dir === 'up' ? 'rises' : 'falls') + ' well outside its normal range' }, AGENT_SOURCE_RULES[area]);
+}
 let agentTableReady = false, agentTimer = null;
 function agentChangeTable(){
   if (agentTableReady) return;
@@ -20488,7 +20520,7 @@ function agentApproved(){ return agentChanges().filter(c => c.status === 'approv
 function agentVersion(approved){ return AGENT_PLAYBOOK_VERSION + (approved.length ? '+' + approved.length : ''); }
 function agentSteps(rulekey, approved){
   const [area, dir] = rulekey.split('.');
-  let steps = AGENT_PLAYBOOKS[area][dir].steps;
+  let steps = AGENT_EXTRA_RULES[rulekey] ? AGENT_EXTRA_RULES[rulekey].steps : AGENT_PLAYBOOKS[area][dir].steps;
   approved.filter(c => c.rulekey === rulekey).sort((a, b) => String(a.decidedat).localeCompare(String(b.decidedat))).forEach(c => { try { steps = JSON.parse(c.stepsjson); } catch (e){} });
   return steps;
 }
@@ -20505,8 +20537,8 @@ function agentCheckProposal(got, seen, domains, current){
 }
 async function agentReviewRule(rulekey){
   if (!process.env.ANTHROPIC_API_KEY) return { status: 'not_configured' };
-  const [area, dir] = rulekey.split('.'), rule = AGENT_SOURCE_RULES[area], current = agentSteps(rulekey, agentApproved());
-  const prompt = 'You maintain a short marketing checklist used by many different businesses. Topic: ' + rule.label + ', when the measure ' + (dir === 'up' ? 'rose' : 'fell') + ' well outside its normal range.\nCurrent steps:\n' + current.map((x, i) => (i + 1) + '. ' + x).join('\n') +
+  const rule = agentRule(rulekey), current = agentSteps(rulekey, agentApproved());
+  const prompt = 'You maintain a short marketing checklist used by many different businesses. Topic: ' + rule.label + ', ' + rule.when + '.\nCurrent steps:\n' + current.map((x, i) => (i + 1) + '. ' + x).join('\n') +
     '\nSearch the trusted sources for current published guidance. Propose a change only if a source clearly supports a better or missing step. Keep 3 to 5 plain steps a person with no expertise can follow, no company or platform promotion, no numbers the source does not state. Reply with JSON only: {"change": true or false, "steps": ["..."], "reason": "what changes and why, one or two sentences", "source": "the exact page address you relied on"}';
   const resp = await fetchWithTimeout('https://api.anthropic.com/v1/messages', { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-api-key': process.env.ANTHROPIC_API_KEY, 'anthropic-version': '2023-06-01' },
     body: JSON.stringify({ model: ANTHROPIC_STANDARD_MODEL, max_tokens: 1200, tools: [{ type: 'web_search_20250305', name: 'web_search', max_uses: 3, allowed_domains: rule.domains }], messages: [{ role: 'user', content: prompt }] }) }, 120000);
@@ -20529,7 +20561,7 @@ async function agentRunReview(rulekey){
     .run(id, rulekey, r.status, r.steps ? JSON.stringify(r.steps) : null, r.reason || null, r.source || null, r.status === 'proposed' ? token : null, now);
   if (r.status === 'proposed'){
     const link = (process.env.PUBLIC_BASE_URL || 'https://verilume.ai').replace(/\/+$/, '') + '/api/agent-playbook/review?id=' + encodeURIComponent(id) + '&t=' + token;
-    const text = 'A change to an agent playbook is waiting for you.\n\n' + AGENT_SOURCE_RULES[rulekey.split('.')[0]].label + '\n\nWhy: ' + r.reason + '\nSource: ' + r.source + '\n\nReview, then approve or reject (link works for 14 days):\n' + link + '\n\nNothing changes until you approve.';
+    const text = 'A change to an agent playbook is waiting for you.\n\n' + agentRule(rulekey).label + '\n\nWhy: ' + r.reason + '\nSource: ' + r.source + '\n\nReview, then approve or reject (link works for 14 days):\n' + link + '\n\nNothing changes until you approve.';
     await sendTransactionalEmail({ to: ALERT_EMAIL, subject: 'Verilume: approve a playbook change', textBody: text, htmlBody: '<div style="white-space:pre-wrap;font-family:sans-serif;">' + agentEsc(text) + '</div>' });
   }
   return Object.assign({ id, token }, r);
@@ -20564,13 +20596,25 @@ function agentReviewPage(req, res){
   const list = a => '<ol>' + a.map(x => '<li>' + agentEsc(x) + '</li>').join('') + '</ol>';
   let next = []; try { next = JSON.parse(c.stepsjson); } catch (e){}
   const btn = (v, label, bg, fg) => '<form method="post" action="review?id=' + encodeURIComponent(id) + '&amp;t=' + encodeURIComponent(token) + '&amp;d=' + v + '" style="display:inline-block;margin-right:12px;"><button style="padding:10px 22px;border-radius:999px;border:1px solid #14213D;background:' + bg + ';color:' + fg + ';font:inherit;cursor:pointer;">' + label + '</button></form>';
-  return send(200, '<h2>' + agentEsc(AGENT_SOURCE_RULES[c.rulekey.split('.')[0]].label) + ', when it ' + (c.rulekey.endsWith('.up') ? 'rises' : 'falls') + '</h2><p><b>Why:</b> ' + agentEsc(c.reason) + '</p><p><b>Source:</b> <a rel="noreferrer noopener" href="' + agentEsc(c.sourceurl) + '">' + agentEsc(c.sourceurl) + '</a></p><h3>Today</h3>' + list(agentSteps(c.rulekey, agentApproved())) + '<h3>Proposed</h3>' + list(next) + btn('approved', 'Approve', '#14213D', '#FFFFFF') + btn('rejected', 'Reject', '#FFFFFF', '#14213D'));
+  return send(200, '<h2>' + agentEsc(agentRule(c.rulekey).label) + ', ' + agentEsc(agentRule(c.rulekey).when) + '</h2><p><b>Why:</b> ' + agentEsc(c.reason) + '</p><p><b>Source:</b> <a rel="noreferrer noopener" href="' + agentEsc(c.sourceurl) + '">' + agentEsc(c.sourceurl) + '</a></p><h3>Today</h3>' + list(agentSteps(c.rulekey, agentApproved())) + '<h3>Proposed</h3>' + list(next) + btn('approved', 'Approve', '#14213D', '#FFFFFF') + btn('rejected', 'Reject', '#FFFFFF', '#14213D'));
 }
 function agentAreaOf(measure){
   if (/^Unpaid Google/.test(measure)) return 'search';
   if (/leads$/.test(measure)) return 'leads';
   if (/^(Transactions|Gross revenue|Average gross revenue per guest|Direct transactions)$/.test(measure)) return 'bookings';
   return measure === 'Direct calls' ? 'calls' : '';
+}
+// Test sizing, same method as the market tests (95% confidence, 80% power, x2 allowance for the baseline), with the audience split half and half.
+// Only for counts: dollars, averages and website sessions cannot be sized this way.
+function agentTestSize(usualMonthly, unit){
+  const w = Number(usualMonthly) / 4.345 / 2; if (!(w > 0)) return null;
+  const Z = 2.8, DESIGN = 2;
+  const per = lift => Math.ceil(DESIGN * 2 * Math.pow(Z / lift, 2)), weeks = lift => Math.ceil(per(lift) / w);
+  const mde8 = Math.round(Z * Math.sqrt(DESIGN * 2 / (w * 8)) * 1000) / 10;
+  const n = v => Math.round(v).toLocaleString('en-US'), wk = v => v > 104 ? 'more than two years' : 'about ' + v + (v === 1 ? ' week' : ' weeks');
+  let note = 'Test size: to read a 10% lift, each group needs about ' + n(per(0.1)) + ' ' + unit + ', ' + wk(weeks(0.1)) + ' at your usual ' + n(usualMonthly) + ' a month split half and half. A 20% lift needs about ' + n(per(0.2)) + ' a group, ' + wk(weeks(0.2)) + '.';
+  if (weeks(0.2) > 26) note += ' This volume is too small to read a 20% lift within six months, so treat a repeat as a rough check.';
+  return { note, mdePct: mde8, weeks10: weeks(0.1), weeks20: weeks(0.2) };
 }
 const AGENT_DIFFICULTY = d => d <= 2 ? 'Easy' : d === 3 ? 'Moderate' : 'Hard';
 createTableIfNeeded(`
@@ -20590,6 +20634,22 @@ function agentValueText(it, sig){
 function agentDecisionRows(accountId){
   try { return db.prepare('SELECT * FROM agent_decisions WHERE accountid = ? ORDER BY decidedat DESC').all(accountId); } catch (e){ console.warn('[agents]', e && e.message); return []; }
 }
+function agentReleaseFixes(title, copy, seed){
+  const text = String(copy || '').replace(/<\/(p|div|h[1-6]|li)>|<br\s*\/?>/gi, '\n\n').replace(/<[^>]+>/g, ' ').replace(/&nbsp;/g, ' ').trim();
+  if (text.length < 200) return [];   // not written yet
+  const head = String(title || '').trim();
+  const paras = text.split(/\n\s*\n/).map(x => x.trim()).filter(Boolean);
+  const lead = paras.find(x => x.split(/\s+/).length >= 12 && !/^for immediate release/i.test(x)) || paras[0] || '';
+  const out = [];
+  if (head.length > 100) out.push('Shorten the headline to 100 characters or fewer. It is ' + head.length + ' now.');
+  const terms = (seed && seed.terms) || [], hay = (head + ' ' + lead).toLowerCase();
+  if (terms.length && !terms.some(t => hay.includes(String(t).toLowerCase()))) out.push(('Work one search term into the headline or first paragraph, where it reads naturally: ' + terms.slice(0, 3).join(', ') + '.').slice(0, 200));
+  const words = lead.split(/\s+/).filter(Boolean).length;
+  if (words > 60) out.push('Cut the first paragraph to 60 words or fewer: who, what and why it matters. It is ' + words + ' now.');
+  if (!/https?:\/\/|www\.|\b[a-z0-9-]+\.(com|org|net)\b/i.test(text)) out.push('Add one link to a page where the reader can act.');
+  if (!/["\u201C\u201D]/.test(text)) out.push('Add a short quote from a named person.');
+  return out;
+}
 function agentRecommendations(accountId){
   const sig = accountSignals(accountId), rows = agentDecisionRows(accountId), now = Date.now();
   const list = [], approved = agentApproved(), version = agentVersion(approved);
@@ -20602,7 +20662,11 @@ function agentRecommendations(accountId){
     const p = it.up ? book.up : book.down, steps = agentSteps(it.area + (it.up ? '.up' : '.down'), approved);
     // what happened the last time this account approved the same kind of work
     const past = rows.find(r => r.decision === 'approved' && r.measure === it.name && !!Number(r.up) === !!it.up && r.resulttext);
-    list.push({ key, agent: AGENT_NAMES[book.agent], title: p.title + ' ' + it.name.charAt(0).toLowerCase() + it.name.slice(1), problem: it.headline, detail: it.points || [], value: agentValueText(it, sig), difficulty: AGENT_DIFFICULTY(p.difficulty), steps, sure: (it.sure || '') + (past ? ' Last time you approved this: ' + past.resulttext : ''), copy: AGENT_COPY_AREAS.includes(it.area), test: it.up && ['bookings', 'leads', 'calls', 'web'].includes(it.area) ? { testType: 'other', name: 'Repeat and measure: ' + it.name, hypothesis: it.headline + ' If what drove it is repeated with a group held back, the group reached will beat the group held back.', primaryKpi: it.name, variants: [{ key: 'repeat', label: 'Repeat it' }, { key: 'holdout', label: 'Held back' }] } : null, _it: it, _agent: book.agent, _difficulty: p.difficulty });
+      const sizing = !it.up ? null : it.area === 'web' ? { note: 'Test size: website sessions cannot be sized. Size the test on a key action, such as a form or a call.' }
+        : (() => { const tx = sig.measures['Transactions'];
+            if (it.money) return it.area === 'bookings' && tx ? agentTestSize(tx.usual, 'transactions') : null;
+            return /Average/.test(it.name) ? null : agentTestSize(it.usual, it.name.toLowerCase()); })();
+    list.push({ testNote: sizing ? sizing.note : '', _mde: sizing && sizing.mdePct || null, key, agent: AGENT_NAMES[book.agent], title: p.title + ' ' + it.name.charAt(0).toLowerCase() + it.name.slice(1), problem: it.headline, detail: it.points || [], value: agentValueText(it, sig), difficulty: AGENT_DIFFICULTY(p.difficulty), steps, sure: (it.sure || '') + (past ? ' Last time you approved this: ' + past.resulttext : ''), copy: AGENT_COPY_AREAS.includes(it.area), test: it.up && ['bookings', 'leads', 'calls', 'web'].includes(it.area) ? { testType: 'other', name: 'Repeat and measure: ' + it.name, hypothesis: it.headline + ' If what drove it is repeated with a group held back, the group reached will beat the group held back.', primaryKpi: it.name, variants: [{ key: 'repeat', label: 'Repeat it' }, { key: 'holdout', label: 'Held back' }] } : null, _it: it, _agent: book.agent, _difficulty: p.difficulty });
   });
   // Social: the open items on the Meta plan, so there is one decision whether it is made here or on that page.
   const meta = {};
@@ -20615,7 +20679,7 @@ function agentRecommendations(accountId){
         if (m.status !== 'proposed' || n >= 3 || rows.some(r => r.reckey === key)) return;
         n++;
         const d = m.effort === 'Low' ? 2 : m.effort === 'High' ? 4 : 3;
-        list.push({ key, agent: AGENT_NAMES.social, title: m.title, problem: m.why, detail: m.risk ? ['Risk: ' + m.risk] : [], value: 'No dollar estimate. ' + (m.expect || ''), difficulty: AGENT_DIFFICULTY(d), steps: m.steps, copy: m.kind === 'creative', _meta: m, _agent: 'social', _difficulty: d });
+        list.push({ key, agent: AGENT_NAMES.social, title: m.title, problem: m.why, detail: m.risk ? ['Risk: ' + m.risk] : [], value: 'No dollar estimate. ' + (m.expect || ''), difficulty: AGENT_DIFFICULTY(d), steps: m.steps.concat(agentSteps('social.check', approved)), copy: m.kind === 'creative', _meta: m, _agent: 'social', _difficulty: d });
       });
     }
   } catch (e){ console.warn('[agents] social:', e && e.message); }
@@ -20632,10 +20696,25 @@ function agentRecommendations(accountId){
         const title = 'Respond to: ' + String(r.title || '').slice(0, 90);
         list.push({ key, agent: AGENT_NAMES.pr, title, problem: (r.sentiment === 'negative' ? 'A negative mention' : 'A mention') + ' needs a response: "' + String(r.title || '').slice(0, 160) + '", ' + [aliasVal(r, 'sourceName') || r.channel, String(aliasVal(r, 'publishedDate') || '').slice(0, 10)].filter(Boolean).join(', ') + '.',
           detail: [r.note, r.url].filter(Boolean).map(x => String(x).slice(0, 300)), value: 'No dollar value: this protects reputation.', difficulty: 'Easy', sure: 'Found by an automated sweep. Open it and confirm it is about you before responding.',
-          steps: ['Open the mention and check the facts with the team involved.', 'Draft a short reply: acknowledge, state what is true, say what happens next.', 'Have the person who owns public replies approve it.', 'Post it where the mention appeared, or contact the author directly.', 'Look again in a week and record any follow-up.'],
+          steps: agentSteps('pr.respond', approved),
           copy: true, _it: { name: 'pr:' + id.slice(0, 180), up: false, value: null, usual: null }, _agent: 'pr', _difficulty: 2 });
       });
   } catch (e){ console.warn('[agents] pr:', e && e.message); }
+  // PR: drafts that would be harder to find or read. Earnings releases are left alone (regulated wording).
+  try {
+    const since = new Date(now - 90 * 86400000).toISOString(); let n = 0;
+    db.prepare('SELECT * FROM press_releases WHERE accountId = ?').all(accountId)
+      .filter(r => !['distributed', 'archived'].includes(String(r.status)) && aliasVal(r, 'releaseType') !== 'earnings' && String(aliasVal(r, 'updatedAt') || '') >= since)
+      .sort((a, b) => String(aliasVal(b, 'updatedAt')).localeCompare(String(aliasVal(a, 'updatedAt'))))
+      .forEach(r => {
+        const key = 'release|' + r.id, fixes = agentReleaseFixes(r.title, aliasVal(r, 'workingCopy'), prSeedParse(aliasVal(r, 'searchSeedJson')));
+        if (n >= 2 || !fixes.length || rows.some(x => x.reckey === key)) return;
+        n++;
+        list.push({ key, agent: AGENT_NAMES.pr, title: 'Improve before sending: ' + String(r.title || '').slice(0, 80), problem: 'This draft release has ' + fixes.length + (fixes.length === 1 ? ' thing' : ' things') + ' that would make it harder to find or read.',
+          detail: [], value: 'No dollar value: this helps the release get found and read.', difficulty: 'Easy', sure: 'Checked against the draft as last saved.',
+          steps: fixes.concat(agentSteps('pr.release', approved)), copy: false, _it: { name: ('release:' + r.id).slice(0, 180), up: false, value: null, usual: null }, _agent: 'pr', _difficulty: 2 });
+      });
+  } catch (e){ console.warn('[agents] releases:', e && e.message); }
   // Results: once the project is marked Done, compare the measure in a later full month.
   const projects = {}; try { db.prepare('SELECT id, status, updated FROM marketing_projects WHERE accountId = ?').all(accountId).forEach(r => { projects[r.id] = r; }); } catch (e){}
   const fmt = (v, isMoney) => (isMoney ? '$' : '') + Math.round(v).toLocaleString('en-US');
@@ -20654,7 +20733,7 @@ function agentRecommendations(accountId){
         try { db.prepare('UPDATE agent_decisions SET resulttext = ? WHERE id = ? AND accountid = ?').run(result, r.id, accountId); } catch (e){}
       }
     }
-    return { key: r.reckey, agent: AGENT_NAMES[r.agent] || r.agent, title: r.title, decision: r.decision === 'approved' ? 'Approved' : 'Not now', reason: r.reason || '', by: r.decidedby || '', at: r.decidedat, status: pr ? pr.status : '', result, projectId: r.projectid || '', copy: !!r.projectid && (r.agent === 'pr' ? true : r.agent === 'social' ? /creative/.test(r.reckey) : AGENT_COPY_AREAS.includes(agentAreaOf(String(r.measure || '')))) };
+    return { key: r.reckey, agent: AGENT_NAMES[r.agent] || r.agent, title: r.title, decision: r.decision === 'approved' ? 'Approved' : 'Not now', reason: r.reason || '', by: r.decidedby || '', at: r.decidedat, status: pr ? pr.status : '', result, projectId: r.projectid || '', copy: !!r.projectid && !String(r.reckey).startsWith('release|') && (r.agent === 'pr' ? true : r.agent === 'social' ? /creative/.test(r.reckey) : AGENT_COPY_AREAS.includes(agentAreaOf(String(r.measure || '')))) };
   });
   return { month: sig.month, playbook: version, list, record };
 }
@@ -20684,7 +20763,7 @@ function agentDecide(accountId, key, decision, reason, who){
     try { aiBrainCtxSet('acct:' + accountId + ':metaplan', null); } catch (e){}
   }
   // Data Scientist: an approved rise gets a draft test in the Test Registry, so the repeat is measured against a held-back group.
-  if (decision === 'approved' && rec.test) metaDraftTest(accountId, { test: rec.test, steps: rec.steps }, who, 'agents');
+  if (decision === 'approved' && rec.test) metaDraftTest(accountId, { test: rec.test, steps: rec.testNote ? rec.steps.concat(rec.testNote) : rec.steps, mdePct: rec._mde }, who, 'agents');
   db.prepare('INSERT INTO agent_decisions (id, accountid, reckey, agent, playbook, month, measure, up, title, decision, reason, decidedby, decidedat, projectid, value, usual) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
     .run(generateId('AGD'), accountId, key, rec._agent, agentVersion(agentApproved()), key.split('|')[0], it.name, it.up ? 1 : 0, rec.title, decision, reason || '', who || '', now, projectId, it.value, it.usual);
   return { projectId };
@@ -22103,7 +22182,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-sepack-173';
+const BUILD_STAMP = '2026-12-31-sepack-175';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -27558,7 +27637,7 @@ function r1PaidChoice(accountId){
 }
 // Executive scorecard: eight measures, each with its cost KPI, for the chosen window, a comparison window and month by month.
 // Loads each source once, then r1Window() adds it up for any span of days.
-function r1Data(accountId){
+function r1Data(accountId, opts){
   const n = v => Number(v) || 0;
   const D = { plans: {}, impHistory: {}, impAgency: {}, budgetFiles: [], work: {}, spend: {}, spendImp: {}, camps: [], ga4: [], leads: [], calls: [], tx: [], callClasses: [] };
   db.prepare("SELECT * FROM account_annual_plan WHERE accountId = ? AND kind = 'target'").all(accountId).forEach(t => { D.plans[n(t.year)] = t; });
@@ -27587,6 +27666,7 @@ function r1Data(accountId){
     const budget = first(c.budget, r.spend, p.spend), imp = first(r.imp, p.imp, aliasVal(c, 'plannedImpressions'));
     if (budget != null || imp != null) D.camps.push({ s, e, days: pdDaysBetween(s, e) + 1, budget, imp });
   });
+  if (opts && opts.spendOnly) return D;   // spend, budget and campaigns only
   D.ga4 = db.prepare('SELECT day, SUM(users) AS users, SUM(engagedsessions) AS eng FROM account_ga4_daily WHERE accountid = ? GROUP BY day').all(accountId).map(r => ({ day: String(r.day).slice(0, 10), users: n(r.users), eng: n(r.eng) }));
   D.leads = db.prepare('SELECT year, month, SUM(count) AS c FROM account_lead_counts WHERE accountId = ? GROUP BY year, month').all(accountId);
   try {
@@ -27670,9 +27750,7 @@ function r1Window(D, from, to, view){
       if (c.budget != null) cb = (cb || 0) + c.budget * sh;
       if (c.imp != null) ci = (ci || 0) + c.imp * sh;
     });
-    const onFile = D.spend[k] != null ? D.spend[k] : cb, budget = D.work[k] > 0 ? D.work[k] : null;
-    const useBudget = budget != null && (onFile == null || Math.abs(onFile - budget) / budget > R1_BUDGET_VARIANCE);
-    const used = useBudget ? budget : onFile;
+    const { used, useBudget } = r1SpendRule(D.spend[k] != null ? D.spend[k] : cb, D.work[k] > 0 ? D.work[k] : null);
     const imp = D.spendImp[k] != null ? D.spendImp[k] : ci;
     if (share > 0 && used != null){ spend = (spend || 0) + used * share; monthsWithSpend++; if (useBudget) monthsFromBudget++; }
     if (share > 0 && imp != null) impressions = (impressions || 0) + imp * share;
@@ -27700,6 +27778,11 @@ function r1Window(D, from, to, view){
   return { actual: Object.assign(a, kpis(a)), plan: Object.assign(plan, kpis(plan)), daysWithData, monthsWithSpend, monthsFromBudget };
 }
 const R1_BUDGET_VARIANCE = 0.05;
+// Spend on file is used unless it differs from the loaded marketing budget by more than 5%; then the budget is used.
+function r1SpendRule(onFile, budget){
+  const useBudget = budget != null && (onFile == null || Math.abs(onFile - budget) / budget > R1_BUDGET_VARIANCE);
+  return { used: useBudget ? budget : onFile, useBudget };
+}
 function r1Corr(a, b){
   if (a.length < 3) return null;
   const mean = v => v.reduce((s, x) => s + x, 0) / v.length; const ma = mean(a), mb = mean(b);
@@ -32650,7 +32733,7 @@ function metaOptimizePlan(accountId){
 function metaDraftTest(accountId, item, who, source){
   try { const testId = generateId('TST'), now = new Date().toISOString();
     db.prepare('INSERT INTO media_tests (id, accountid, testtype, name, hypothesis, primarykpi, mdepct, variantsjson, detailsjson, startdate, enddate, status, decision, learning, campaignid, createdby, createdat, updatedat) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
-      .run(testId, accountId, item.test.testType, item.test.name.slice(0, 160), item.test.hypothesis.slice(0, 2000), item.test.primaryKpi.slice(0, 80), null, JSON.stringify(item.test.variants || []), JSON.stringify({ source: source || 'meta-optimize', steps: item.steps }), null, null, 'draft', '', null, null, who || 'Verilume', now, now);
+      .run(testId, accountId, item.test.testType, item.test.name.slice(0, 160), item.test.hypothesis.slice(0, 2000), item.test.primaryKpi.slice(0, 80), item.mdePct || null, JSON.stringify(item.test.variants || []), JSON.stringify({ source: source || 'meta-optimize', steps: item.steps }), null, null, 'draft', '', null, null, who || 'Verilume', now, now);
     return testId;
   } catch (e){ console.warn('[meta-optimize] draft test not created:', e.message); return null; }
 }
