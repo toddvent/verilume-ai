@@ -20768,6 +20768,49 @@ function agentDecide(accountId, key, decision, reason, who){
     .run(generateId('AGD'), accountId, key, rec._agent, agentVersion(agentApproved()), key.split('|')[0], it.name, it.up ? 1 : 0, rec.title, decision, reason || '', who || '', now, projectId, it.value, it.usual);
   return { projectId };
 }
+// ---- Agent report and voice (Todd, 2026-12-30): one read of the recommendations, the decisions and the subtasks on the approved work.
+function agentOverview(accountId){
+  const rec = agentRecommendations(accountId);
+  const projects = {}, tasks = {};
+  db.prepare('SELECT id, status, owner FROM marketing_projects WHERE accountId = ?').all(accountId).forEach(r => { projects[r.id] = r; });
+  db.prepare('SELECT projectid, title, status, assignee, due, created FROM marketing_project_tasks WHERE accountId = ? ORDER BY created').all(accountId).forEach(r => { (tasks[r.projectid] || (tasks[r.projectid] = [])).push({ title: r.title, status: r.status || 'To do', assignee: r.assignee || '', due: r.due || '' }); });
+  const decided = rec.record.map(r => {
+    const t = tasks[r.projectId] || [], pr = projects[r.projectId] || {};
+    return Object.assign({}, r, { owner: pr.owner || '', tasks: t, tasksDone: t.filter(x => x.status === 'Done').length });
+  });
+  return { month: rec.month, open: rec.list, decided };
+}
+const AGENT_ORDER = ['Search Everywhere', 'Data Scientist', 'Social', 'PR & Reputation'];
+function buildAgentReport(accountId, from, to){
+  const o = agentOverview(accountId);
+  const inRange = r => { const d = String(r.at || '').slice(0, 10); return (!from || d >= from) && (!to || d <= to); };
+  const decided = o.decided.filter(inRange);
+  const names = AGENT_ORDER.concat(Array.from(new Set(o.open.concat(decided).map(r => r.agent))).filter(n => AGENT_ORDER.indexOf(n) < 0));
+  const agents = names.map(agent => {
+    const d = decided.filter(r => r.agent === agent), ok = d.filter(r => r.decision === 'Approved');
+    return { agent, open: o.open.filter(r => r.agent === agent).length, approved: ok.length, notNow: d.length - ok.length, done: ok.filter(r => r.status === 'Done').length,
+      tasks: ok.reduce((n, r) => n + r.tasks.length, 0), tasksDone: ok.reduce((n, r) => n + r.tasksDone, 0), measured: ok.filter(r => r.result && !/^(Mark it|Marked as)/.test(r.result)).length };
+  });
+  return { month: o.month, agents,
+    open: o.open.map(r => ({ agent: r.agent, title: r.title, problem: r.problem, value: r.value, difficulty: r.difficulty })),
+    decided: decided.map(r => ({ at: String(r.at || '').slice(0, 10), agent: r.agent, title: r.title, decision: r.decision, reason: r.reason, by: r.by, owner: r.owner, status: r.status, tasksDone: r.tasksDone, tasks: r.tasks.length, result: r.result })),
+    notes: ['Open items are as of today. Decisions are those made in the selected dates.', 'A result shows what happened after the work, not proof the work caused it.'] };
+}
+// Voice and Ask: what the agents recommend, what was decided, and where the subtasks stand.
+function agentContextBlock(accountId, question){
+  const o = sotCached(accountId, 'agentOverview', 60000, () => agentOverview(accountId));
+  if (!o.open.length && !o.decided.length) return 'AGENT RECOMMENDATIONS: none open and none decided yet.';
+  const asked = !question || /\b(agent|recommend|approv|task|to ?do|next|priorit|project|brief|stand ?up|brain dump|what should|waiting|decision|decide|step|result|press|release|reputation|social|test)/i.test(question);
+  const count = 'AGENT RECOMMENDATIONS: ' + o.open.length + ' waiting for approval, ' + o.decided.filter(r => r.decision === 'Approved').length + ' approved, ' + o.decided.filter(r => r.decision !== 'Approved').length + ' set to not now.';
+  if (!asked) return count + ' Ask about recommendations, approvals or tasks to see details.';
+  const L = [count, 'You may explain these, but you cannot approve or decline one: the person does that with the buttons above the project list (Recommended for approval).'];
+  if (o.open.length) L.push('WAITING FOR APPROVAL:\n' + o.open.slice(0, 8).map(r => '- ' + r.agent + ' agent: ' + r.title + '. Problem: ' + r.problem + ' Value: ' + r.value + ' Difficulty: ' + r.difficulty + '.' + (r.testNote ? ' ' + r.testNote : '') + ' Steps: ' + r.steps.map((x, i) => (i + 1) + ') ' + x).join(' ')).join('\n'));
+  if (o.decided.length) L.push('DECIDED, NEWEST FIRST:\n' + o.decided.slice(0, 8).map(r => {
+    const left = r.tasks.filter(x => x.status !== 'Done');
+    return '- ' + r.title + ' (' + r.agent + ' agent): ' + r.decision + (r.reason ? ' because ' + r.reason : '') + (r.status ? ', project ' + r.status : '') + (r.tasks.length ? ', ' + r.tasksDone + ' of ' + r.tasks.length + ' subtasks done' : '') + (left.length ? '. Next subtask: ' + left[0].title + (left[0].assignee ? ' (' + left[0].assignee + ')' : '') + (left[0].due ? ', due ' + left[0].due : '') : '') + (r.result ? '. Result: ' + r.result : '');
+  }).join('\n'));
+  return L.join('\n');
+}
 // ---- Upload data checks: the receipt proves the database matches the file; these ask whether the file itself looks right. Warnings only.
 function uploadDataWarnings(accountId, kind, periods){
   const out = [];
@@ -21998,6 +22041,7 @@ const FD_REGISTRY = [
   { key: 'audience-growth', mount: 'strat-audience', functions: ['Strategy','Creative'], roles: ['Executive','Marketer'], title: 'Audience growth by lead type', tab: 'strategy', tabLabel: 'Strategy', subjects: ['audience'], needs: ['trend', 'compare', 'number'], words: ['audience', 'growth', 'leads', 'prospects'] },
   { key: 'forecast-vs-target', mount: 'strat-forecast', functions: ['Strategy'], roles: ['Executive'], title: 'Forecast versus target', tab: 'strategy', tabLabel: 'Strategy', subjects: ['account'], needs: ['compare', 'trend'], words: ['forecast', 'target', 'plan', 'pace', 'pacing'] },
   { key: 'channel-core', mount: null, functions: ['Performance Marketing','Media Science'], roles: ['Analyst','Marketer'], title: 'Channel Results', tab: 'dataScientist', tabLabel: 'Digital Performance', subjects: ['channel'], needs: ['list', 'compare', 'number'], words: ['channel results', 'channel', 'cost per lead', 'click rate', 'calls', 'impressions'] },
+  { key: 'agent-results', mount: 'agent-results', functions: ['Marketing','Strategy','Media Science','Performance Marketing'], roles: ['Analyst','Marketer','Executive'], title: 'Agent recommendations and results', tab: 'dataScientist', tabLabel: 'Agents', subjects: ['account'], needs: ['list','number','compare'], words: ['agent recommendations','agents','recommendations','approvals','agent results','what did the agents do','subtasks'] },
   { key: 'direct-transactions', mount: 'direct-transactions', functions: ['Demand Creation'], roles: ['Executive'], title: 'Direct Transactions', tab: 'dataScientist', tabLabel: 'Leads & Calls', subjects: ['audience','channel'], needs: ['trend','compare','number','list'], words: ['direct transactions','direct bookings','direct share','booking channel','leads by category','demand creation'] },
   { key: 'campaign-results', mount: 'campaign-results', functions: ['Marketing','Performance Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], title: 'Campaign results', tab: 'dataScientist', tabLabel: 'Campaigns', subjects: ['campaign'], needs: ['list', 'compare'], words: ['campaign results', 'campaign performance', 'cost per lead', 'roas'] },
   { key: 'campaign-analysis', mount: 'ms-core-card', functions: ['Performance Marketing','Media Science'], roles: ['Analyst'], title: 'Analyzed campaigns: reach, frequency, ROAS', tab: 'dataScientist', tabLabel: 'Campaigns', subjects: ['campaign'], needs: ['list', 'compare'], words: ['campaign', 'roas', 'reach', 'frequency'] },
@@ -22182,7 +22226,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-sepack-175';
+const BUILD_STAMP = '2026-12-31-sepack-176';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -28484,6 +28528,7 @@ function adCopyContextBlock(accountId, question){
 // AI Thoughts is an extension of voice: the same how-to text the portal drawer shows is available to the voice agent, so a spoken
 // "how do I confirm a test result?" gets the same answer as the thought bubble. Keep in step with PU_THOUGHTS in portal.html.
 const PRODUCT_GUIDE = [
+  { letter: "AY", label: "Agent recommendations: how you and the agents work together", keywords: ["agent", "recommendation", "approve", "not now", "subtask", "who does what", "playbook"], text: "Agents look for changes and open items, then recommend work. The Search Everywhere, Data Scientist, Social and PR and Reputation agents each show the problem, the value, the difficulty and the steps. Nothing changes until you approve. Find them above the project list under Recommended for approval. Approve and add project creates the project with its steps as subtasks. Approve and draft copy also asks the Copywriter for a draft. Not now needs a reason. After the project is Done and a full month passes, the record shows what happened next. The Data Visualizer report Agent recommendations and results shows the whole picture." },
   { letter: "AO", label: "Truth Lab: getting started", keywords: ["truth lab", "test registry", "new test", "a/b", "variant", "lift", "p-value", "significance", "kpi", "hypothesis", "media science test"], text: "The Truth Lab holds every test in one place: creative elements, offer, audience, frequency, channel, timing, landing page and market tests. To start an A/B test, describe the test you want in your own words at the top of the page and Verilume drafts it, or asks what it still needs; you then check the draft and save it. You can also choose + New test by hand, pick what you are testing, name it, choose one KPI and the smallest lift worth detecting. Enter impressions and conversions for each variant, or import a results CSV, and the readout shows each variant’s lift, its p-value and whether there is enough volume to call it. Link the test to a campaign if it belongs to one. A test only teaches the Brain after a person confirms it at the bottom of the test (see Confirming a result)." },
   { letter: "AP", label: "Match market tracking", keywords: ["match market", "test market", "control market", "holdout", "weekly", "difference", "pre period", "post period", "geo test", "media start"], text: "Plan the test in Geographic Optimization, then choose Save this plan to the Truth Lab. That creates a draft with the test and control markets, channel, weeks and planned spend. When media starts, enter the start date, the spend in the test markets, and weekly bookings for all test markets added together and all control markets added together. You can type them or import a CSV with the columns week, test and control. You need at least 3 weeks before and 3 after the start date; 8 or more before is better. The readout compares the test-to-control ratio after media started with the ratio before, so season and market size cancel out. It shows the lift, its 95% range, extra bookings and cost per extra booking. A lift is only called clear when even the low end of the range is above zero." },
   { letter: "AQ", label: "Confirming a result and teaching the Brain", keywords: ["confirm", "confirmed", "teach the brain", "lesson", "ship", "kill", "iterate", "plan change", "accept", "dismiss", "campaign results"], text: "Confirming is a person’s decision, never automatic. Choose ship, kill or iterate, edit the lesson in your own words, and confirm. Verilume then saves the result with the linked campaign (or with the account when no campaign is linked), adds a Brain lesson, and proposes plan changes. An admin’s lesson is active at once; a lesson from anyone else waits for an admin to approve it. Proposed changes can be rolling the channel out to similar markets with an estimated cost, retesting, extending the test or adding markets, keeping it in the test markets, or stopping. Nothing in the plan changes until a person accepts each one. Accepted changes appear on the annual plan recommendation and in what Ask Verilume says, and every confirmed result stays on its campaign as history." },
@@ -28799,6 +28844,7 @@ function voiceContextBundle(accountId, opts){
   try { blocks.push(geoContextBlock(accountId, o.question)); } catch (e){ console.warn('[voice/ask] media science context failed:', e.message); }
   try { blocks.push(adCopyContextBlock(accountId, o.question)); } catch (e){ console.warn('[voice/ask] ad copy context failed:', e.message); }
   try { const tb = teamContextBlock(accountId, o.question); if (tb) blocks.push(tb); } catch (e){ console.warn('[voice/ask] team context failed:', e.message); }
+  try { blocks.push(agentContextBlock(accountId, o.question)); } catch (e){ console.warn('[voice/ask] agent context failed:', e.message); }
   try { blocks.push(brainDumpContextBlock(accountId, o.question)); } catch (e){ console.warn('[voice/ask] brain dump context failed:', e.message); }
   if (o.training && o.memberId){ try { const tb = trainingContextBlock(accountId, o.memberId); if (tb) blocks.push(tb); } catch (e){ console.warn('[voice/ask] training context failed:', e.message); } }
   try { const pg = productGuideBlock(o.training ? 'Growth home training library skills assessment career plan 1:1 coach ' + (o.question || '') : o.question); if (pg) blocks.push(pg); } catch (e){ console.warn('[voice/ask] product guide failed:', e.message); }
@@ -53062,6 +53108,13 @@ Submit your response via the campaign_intake_turn tool.`;
       const title = new URL(req.url, 'http://x').searchParams.get('title');
       try { return sendJson(res, 200, /^campaign results/i.test(String(title || '')) ? campaignSignals(accountId) : signalsFor(accountId, title)); }
       catch (e){ console.warn('[change-signals] failed:', e && e.message); return sendJson(res, 200, { month: '', items: [] }); }
+    }
+    if (parts.length === 4 && parts[0] === 'api' && parts[1] === 'accounts' && parts[3] === 'agent-report' && req.method === 'GET'){
+      const accountId = decodeURIComponent(parts[2]);
+      if (!requireAccount(req, res, accountId)) return;
+      const q = new URL(req.url, 'http://x').searchParams;
+      try { return sendJson(res, 200, buildAgentReport(accountId, pdDay(q.get('from')), pdDay(q.get('to')))); }
+      catch (e){ console.warn('[agent-report] failed:', e && e.message); return sendJson(res, 500, { error: "We're checking a process. Please check again in a few minutes." }); }
     }
     if (parts.length === 4 && parts[0] === 'api' && parts[1] === 'accounts' && parts[3] === 'direct-transactions-report' && req.method === 'GET'){
       const accountId = decodeURIComponent(parts[2]);
