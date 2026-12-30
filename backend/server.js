@@ -8982,7 +8982,15 @@ function finLog(accountId, campaignId, eventType, actor, detail){
       .run(generateId('FAL'), accountId, campaignId || null, eventType, (actor && actor.type) || 'system', (actor && actor.id) || null, (actor && actor.name) || null, JSON.stringify(detail || {}).slice(0, 4000), new Date().toISOString());
   } catch (e){ console.warn('[finLog] failed to write audit row:', e.message); }
 }
+// Team page, Approvals (2026-12-31): the built-in budget sign-off and copy approval steps, on unless an Admin turns them off.
+ensureColumn('accounts', 'budgetapprovaloff', 'INTEGER DEFAULT 0');
+ensureColumn('accounts', 'copyapprovaloff', 'INTEGER DEFAULT 0');
+function approvalSettings(accountId){
+  try { const a = db.prepare('SELECT budgetapprovaloff, copyapprovaloff FROM accounts WHERE accountId = ?').get(accountId) || {};
+    return { budgetOff: Number(a.budgetapprovaloff) === 1, copyOff: Number(a.copyapprovaloff) === 1 }; } catch (e){ return { budgetOff: false, copyOff: false }; }
+}
 function spendControlsOn(accountId){
+  if (approvalSettings(accountId).budgetOff) return false;
   try { const a = db.prepare('SELECT spendapprovalrequired FROM accounts WHERE accountId = ?').get(accountId); return !!(a && Number(a.spendapprovalrequired) === 1); } catch (e){ return false; }
 }
 function memberSpendAuthority(m){
@@ -22749,7 +22757,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-sepack-180';
+const BUILD_STAMP = '2026-12-31-sepack-181';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -30229,6 +30237,7 @@ function creativeGuestScope(req, accountId){
   return new Set(rows.map(r => aliasVal(r, 'campaignid')));
 }
 function creativeHandoffBuild(campaign){
+  const copyOff = approvalSettings(aliasVal(campaign || {}, 'accountId')).copyOff;
   const copySkipped = Number(campaign && campaign.copy_skipped) === 1; // all-or-nothing Copy skip: assets go for release without copy
   let assets = []; try { assets = JSON.parse(aliasVal(campaign, 'approvedCreativeAssetsJson') || '[]'); } catch (e){}
   if (!Array.isArray(assets)) assets = [];
@@ -30241,11 +30250,11 @@ function creativeHandoffBuild(campaign){
     const copy = [];
     Object.keys(versions).forEach(k => {
       const v = versions[k] || {};
-      if (!v.approved && !copySkipped) missing.push(`${label} (${k === '_all' ? 'campaign copy' : k}): copy not approved`);
+      if (!v.approved && !copySkipped && !copyOff) missing.push(`${label} (${k === '_all' ? 'campaign copy' : k}): copy not approved`);
       copy.push({ audience: k === '_all' ? '' : k, approved: !!v.approved, approvedAt: v.approvedAt || null, fields: v.fields || {} });
     });
-    if (!copy.length && !copySkipped) missing.push(`${label}: no copy yet`);
-    out.push({ asset_id: `${campaign.id}_A${String(idx + 1).padStart(2, '0')}`, channel: a.channel, partner: a.partner || '', ad_format: a.mediaType || '', size_label: a.size || '', width: sz.w, height: sz.h, copy, copy_skipped: copySkipped });
+    if (!copy.length && !copySkipped && !copyOff) missing.push(`${label}: no copy yet`);
+    out.push({ asset_id: `${campaign.id}_A${String(idx + 1).padStart(2, '0')}`, channel: a.channel, partner: a.partner || '', ad_format: a.mediaType || '', size_label: a.size || '', width: sz.w, height: sz.h, copy, copy_skipped: copySkipped || (copyOff && !copy.length) });
   });
   return { assets: out, missing };
 }
@@ -30303,7 +30312,7 @@ function copyFeedRows(accountId, campaignId){
     if (campaignId && c.id !== campaignId) return;
     let assets = []; try { assets = JSON.parse(aliasVal(c, 'copyVersionAssetsJson') || '[]'); } catch (e){}
     (Array.isArray(assets) ? assets : []).forEach(a => {
-      if ((a.status || 'Draft') !== 'Approved') return;
+      if ((a.status || 'Draft') !== 'Approved' && !approvalSettings(accountId).copyOff) return;
       const sz = copyFeedSize(a.sizeLabel), lim = copyFeedLimits(sz);
       const headline = a.headline || '', body = a.body || (a.headline ? '' : (a.copy || '')), cta = a.cta || '';
       const over = []; if (headline.length > lim.headline) over.push('headline'); if (body.length > lim.body) over.push('body'); if (cta.length > lim.cta) over.push('cta');
@@ -34522,7 +34531,7 @@ async function scoreContentRelevance(page, campaign){
 function campaignApprovedCopyText(campaign){
   let assets = []; try { assets = JSON.parse(aliasVal(campaign, 'approvedCreativeAssetsJson') || '[]'); } catch (e){}
   if (!Array.isArray(assets)) assets = [];
-  const parts = [];
+  const parts = []; let basis = null;
   assets.forEach(a => {
     const versions = (a && a.copyVersions && typeof a.copyVersions === 'object') ? a.copyVersions : {};
     Object.keys(versions).forEach(k => {
@@ -34536,19 +34545,33 @@ function campaignApprovedCopyText(campaign){
     const km = String(aliasVal(campaign, 'keyMessage') || '').trim();
     if (km) parts.push(km);
     lf.split(/\n\s*\n/).map(x => x.trim()).filter(Boolean).slice(0, 6).forEach(x => parts.push(x.slice(0, 400)));
+    basis = parts.length ? 'the campaign copy and key message on file' : null;
+  }
+  // Copy skipped or written outside the platform: use the Ad Library copy applied to it, then the campaign objective.
+  if (!parts.length){
+    try {
+      const lib = aliasVal(campaign, 'library_asset_id');
+      const row = lib ? db.prepare('SELECT * FROM cx_ad_library WHERE id = ?').get(lib) : null;
+      if (row && String(row.copy_text || '').trim()){ parts.push(String(row.copy_text).trim().slice(0, 2000)); basis = 'the Ad Library copy used on this campaign'; }
+    } catch (e){}
+  }
+  if (!parts.length){
+    const obj = String(campaignObjectiveText(campaign) || '').trim();
+    if (obj){ parts.push(obj.slice(0, 1000)); basis = 'the campaign objective, because there is no copy on file'; }
   }
   const uniq = [...new Set(parts)].slice(0, 40);
-  return { text: uniq.join('\n').slice(0, 2500), fields: uniq };
+  return { text: uniq.join('\n').slice(0, 2500), fields: uniq, basis };
 }
 async function scoreLandingCopyMatch(page, campaign){
   const copy = campaignApprovedCopyText(campaign);
+  const said = copy.basis ? 'Compared with ' + copy.basis + '. ' : '';
   if (!copy.text) return { score: null, method: null, note: 'No ad copy has been written for this campaign yet, so there is nothing to compare the page with.' };
   const pageText = [page.title, page.metaDescription, page.headline, page.bodyText].filter(Boolean).join(' ');
   if (process.env.ANTHROPIC_API_KEY){
     try {
       const prompt = `You are checking whether a landing page delivers on the promise made in a campaign's ad copy. A visitor who clicks the ad should find the same offer, product and tone on the page. Ad copy:\n${copy.text}\n\nLanding page title: ${page.title || '(none)'}\nHeadline: ${page.headline || '(none)'}\nMeta description: ${page.metaDescription || '(none)'}\nPage text: ${String(page.bodyText || '').slice(0, 2000)}\n\nScore 0-100 how well the page matches the ad copy (offer, product, destination, tone, call to action). Name anything the ads promise that the page does not mention.`;
       const parsed = await callClaudeForJSON({ model: ANTHROPIC_STANDARD_MODEL, maxTokens: 300, content: prompt, toolName: 'submit_relevance_score', toolDescription: 'Submit the ad copy to landing page match score.', schema: SCORE_RATIONALE_SCHEMA });
-      if (typeof parsed.score === 'number') return { score: Math.max(0, Math.min(100, Math.round(parsed.score))), method: 'ai', note: parsed.rationale || '' };
+      if (typeof parsed.score === 'number') return { score: Math.max(0, Math.min(100, Math.round(parsed.score))), method: 'ai', note: said + (parsed.rationale || '') };
     } catch (e){ /* fall through to the keyword check */ }
   }
   const STOP = new Set('the a an and or of to for in on at with your you our we is are be this that it from by as will can get more all any new now just not have has was were their them they than then out about into over under up off'.split(' '));
@@ -34558,7 +34581,7 @@ async function scoreLandingCopyMatch(page, campaign){
   if (!copyTerms.length) return { score: null, method: null, note: 'The ad copy has no terms to compare yet.' };
   const hit = copyTerms.filter(w => pageTerms.has(w));
   const missing = copyTerms.filter(w => !pageTerms.has(w)).slice(0, 8);
-  return { score: Math.round(100 * hit.length / copyTerms.length), method: 'keywords', note: `${hit.length} of ${copyTerms.length} words in the ad copy also appear on the page.${missing.length ? ' Not on the page: ' + missing.join(', ') + '.' : ''}` };
+  return { score: Math.round(100 * hit.length / copyTerms.length), method: 'keywords', note: said + `${hit.length} of ${copyTerms.length} words in the ad copy also appear on the page.${missing.length ? ' Not on the page: ' + missing.join(', ') + '.' : ''}` };
 }
 // A short, plain explanation (4 or 5 lines) of why the landing page lifted or lowered the campaign's relevance score, plus
 // up to three specific changes ranked by how much each should add. Built only from what the audit found. The model words
@@ -57549,16 +57572,20 @@ Submit via the recommendation_from_intake tool.`;
     // GET/PATCH /api/accounts/:id/spend-controls — whether this account requires a Yes on campaign budgets. Admin sets it.
     if ((req.method === 'GET' || req.method === 'PATCH') && parts.length === 4 && parts[0] === 'api' && parts[1] === 'accounts' && parts[3] === 'spend-controls'){
       const accountId = decodeURIComponent(parts[2]);
+      const state = () => { const a = approvalSettings(accountId); return { required: spendControlsOn(accountId), budgetApproval: !a.budgetOff, copyApproval: !a.copyOff }; };
       if (req.method === 'GET'){
         if (!requireAccount(req, res, accountId)) return;
-        return sendJson(res, 200, { required: spendControlsOn(accountId) });
+        return sendJson(res, 200, state());
       }
       if (!requireAdminMember(req, res, accountId)) return;
       const body = (await readBody(req)) || {};
-      const before = spendControlsOn(accountId); const after = !!body.required;
-      db.prepare('UPDATE accounts SET spendapprovalrequired = ? WHERE accountId = ?').run(after ? 1 : 0, accountId);
-      if (before !== after) finLog(accountId, null, 'spend_controls_changed', finActor(req, accountId), { before, after });
-      return sendJson(res, 200, { required: after });
+      const before = state();
+      if (body.required !== undefined) db.prepare('UPDATE accounts SET spendapprovalrequired = ? WHERE accountId = ?').run(body.required ? 1 : 0, accountId);
+      if (body.budgetApproval !== undefined) db.prepare('UPDATE accounts SET budgetapprovaloff = ? WHERE accountId = ?').run(body.budgetApproval ? 0 : 1, accountId);
+      if (body.copyApproval !== undefined) db.prepare('UPDATE accounts SET copyapprovaloff = ? WHERE accountId = ?').run(body.copyApproval ? 0 : 1, accountId);
+      const after = state();
+      if (JSON.stringify(before) !== JSON.stringify(after)) finLog(accountId, null, 'spend_controls_changed', finActor(req, accountId), { before, after });
+      return sendJson(res, 200, after);
     }
 
     // GET /api/campaigns/:id/spend-approval — status plus the full request history for this campaign.
@@ -57922,7 +57949,7 @@ Submit via the recommendation_from_intake tool.`;
       const campaign = db.prepare('SELECT * FROM campaigns WHERE id = ?').get(campaignId);
       if (!campaign) return sendJson(res, 404, { error: 'campaign not found' });
       if (!requireAccount(req, res, campaign.accountId)) return;
-      if (!campaign.budgetApprovedAt) return sendJson(res, 409, { error: 'Approve the budget first, then teach the Brain.' });
+      if (!campaign.budgetApprovedAt && !approvalSettings(campaign.accountId).budgetOff) return sendJson(res, 409, { error: 'Approve the budget first, then teach the Brain.' });
       const body = (await readBody(req)) || {};
       const wanted = new Set((Array.isArray(body.channels) ? body.channels : []).map(x => String(x)));
       if (!wanted.size) return sendJson(res, 400, { error: 'Choose at least one channel.' });
@@ -60531,6 +60558,7 @@ Write 2-4 sentences telling the Copywriter team the shape of this campaign — w
       // A campaign with its Copy step skipped passes the copy gates below without copy approval (all or nothing for the campaign).
       let copySkippedCampaign = 0;
       try { const cr = db.prepare('SELECT copy_skipped FROM campaigns WHERE id = ?').get(aliasVal(current, 'campaignId')); copySkippedCampaign = Number(cr && cr.copy_skipped) || 0; } catch (e){ copySkippedCampaign = 0; }
+      if (approvalSettings(aliasVal(current, 'accountId')).copyOff) copySkippedCampaign = 1;   // copy approval turned off on the Team page
       // Direct instruction: "copy must be approved before going to creative
       // next step." 'Pending' (round 74 — was 'Requested') is the job's
       // starting status (copy/spec review); anything past that is the
