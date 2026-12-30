@@ -22785,7 +22785,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-sepack-194';
+const BUILD_STAMP = '2026-12-31-sepack-195';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -27708,7 +27708,8 @@ function buildBrainDumpFacts(accountId, now, prevFacts){
   try {
     const key = (y, m) => `${y}-${String(m).padStart(2, '0')}`; const byM = {};
     sotLeadRows(accountId).forEach(r => { const k = key(r.year, r.month); byM[k] = (byM[k] || 0) + (Number(r.count) || 0); });
-    const keys = Object.keys(byM).sort(); const latest = keys[keys.length - 1];
+    const openMonth = key(now.getUTCFullYear(), now.getUTCMonth() + 1);
+    const keys = Object.keys(byM).filter(k => k < openMonth).sort(); const latest = keys[keys.length - 1];
     const base = keys.slice(-7, -1).map(k => byM[k]); const mean = base.length >= 3 ? base.reduce((a, b) => a + b, 0) / base.length : null;
     const sd = mean != null ? Math.sqrt(base.reduce((a, b) => a + (b - mean) * (b - mean), 0) / base.length) : null;
     let metric = { label: 'Leads against baseline', value: null, display: 'Not on file yet' }; const lines = []; const outliers = [];
@@ -27727,7 +27728,7 @@ function buildBrainDumpFacts(accountId, now, prevFacts){
         lines.push(`Lead counts on file end in ${bdMonthName(latest).split(' ')[0]}${miss.length ? `; ${miss.join(', ')} ${miss.length === 1 ? 'is' : 'are'} not loaded yet` : ''}, so this comparison will not move until newer months are uploaded (Train the Brain, Leads & Calls).`);
       }
     } else lines.push('Lead counts need at least four months on file before a baseline can be set.');
-    try { const ag = buildStoryAudienceGrowth(accountId, { asOf: now, months: 6 }); const l = (ag.latest || []).filter(x => x.count != null); if (l.length) lines.push(`Database growth this month: ${l.map(x => `${x.type} ${x.count.toLocaleString('en-US')}${x.vsPriorMonthPct != null ? ` (${x.vsPriorMonthPct >= 0 ? '+' : ''}${x.vsPriorMonthPct}% vs last month)` : ''}`).join(', ')}.`); } catch (e) {}
+    try { const ag = buildStoryAudienceGrowth(accountId, { asOf: now, months: 6 }); const l = (ag.latest || []).filter(x => x.count != null); if (l.length) lines.push(`Database growth in ${bdMonthName(ag.latestMonth)}: ${l.map(x => `${x.type} ${x.count.toLocaleString('en-US')}${x.vsPriorMonthPct != null ? ` (${x.vsPriorMonthPct >= 0 ? '+' : ''}${x.vsPriorMonthPct}% vs last month)` : ''}`).join(', ')}.`); } catch (e) {}
     try { const ms = buildMediaScience(accountId, { asOf: now }); if (ms.analysisDue.total) lines.push(`${ms.analysisDue.total} campaign${ms.analysisDue.total === 1 ? ' is' : 's are'} past their analysis window with no analysis on file.`); } catch (e) {}
     F.analysis = { metric, lines, outliers, links: [{ label: 'Media Science', tab: 'dataScientist' }] };
   } catch (e){ F.analysis = { metric: { label: 'Leads against baseline', value: null, display: 'Unavailable' }, lines: ['The analysis numbers could not be read this week.'], outliers: [], links: [{ label: 'Media Science', tab: 'dataScientist' }] }; }
@@ -27746,22 +27747,166 @@ function buildBrainDumpFacts(accountId, now, prevFacts){
   // What moved since the last posted edition, straight from the two sets of metrics.
   try {
     const ch = [];
-    BRAIN_DUMP_SECTIONS.forEach(k => { const cur = F[k] && F[k].metric, prev = prevFacts && prevFacts[k] && prevFacts[k].metric; if (cur && prev && typeof cur.value === 'number' && typeof prev.value === 'number' && cur.value !== prev.value){ const d = Math.round((cur.value - prev.value) * 10) / 10; ch.push(`${cur.label} moved from ${prev.value} to ${cur.value} (${d > 0 ? '+' : ''}${d}) since the last edition.`); } });
+    BRAIN_DUMP_SECTIONS.forEach(k => { const cur = F[k] && F[k].metric, prev = prevFacts && prevFacts[k] && prevFacts[k].metric; if (cur && prev && cur.label === prev.label && typeof cur.value === 'number' && typeof prev.value === 'number' && cur.value !== prev.value){ const d = Math.round((cur.value - prev.value) * 10) / 10; ch.push(`${cur.label} moved from ${prev.value} to ${cur.value} (${d > 0 ? '+' : ''}${d}) since the last edition.`); } });
     F._changes = ch;
   } catch (e) { F._changes = []; }
-  try { const sg = buildAccountSignals(accountId, now); if (F.strategy && F.strategy.lines) sg.items.slice(0, 3).forEach(x => F.strategy.lines.push(sg.month + ': ' + x.headline + (x.points[0] ? ' ' + x.points[0] : ''))); } catch (e){ console.warn('[brain-dump] signals:', e && e.message); }
-  // What the agents are waiting on, in the department that owns it. Performance signals are already listed under Strategy.
-  try {
-    const open = agentRecommendations(accountId).list, used = {};
-    const where = r => /^(goal|comp)\|/.test(r.key) ? 'strategy' : /^auto\|conn/.test(r.key) ? 'analysis' : /^(auto|geo|ads)\|/.test(r.key) ? 'growth' : /^(pr|release|social)\|/.test(r.key) ? 'brand' : r.agent === 'Search Everywhere' ? 'organic' : '';
-    open.forEach(r => {
-      const k = where(r); if (!k || !F[k] || !F[k].lines || (used[k] || 0) >= 2) return;
-      used[k] = (used[k] || 0) + 1;
-      F[k].lines.push(r.agent + ' agent, waiting for approval: ' + r.title + '. ' + r.problem);
-    });
-    if (open.length && F.strategy && F.strategy.lines) F.strategy.lines.push(open.length + (open.length === 1 ? ' recommendation is' : ' recommendations are') + ' waiting for approval above the project list.');
-  } catch (e){ console.warn('[brain-dump] agents:', e && e.message); }
+  try { bdStandup(accountId, now, F); } catch (e){ console.warn('[brain-dump] standup:', e && e.message); }
   return F;
+}
+// Standup (2026-12-30): Strategy, Customer Experiences, Growth and Performance and Media Science each report
+// goal, what changed, at risk, outside and decisions. Every figure comes from the account's own records.
+const BD_DEPTS = ['strategy', 'brand', 'growth', 'analysis'];
+const BD_PARTS = [['goal', 'Goal'], ['changed', 'What changed'], ['risk', 'At risk'], ['outside', 'Outside'], ['decisions', 'Decisions']];
+// Ad and file names built from underscores or pipes are cut to something a person can read.
+function bdName(t){
+  return String(t || '').replace(/[^\s,;:"()]*_[^\s,;:"()]*_[^\s,;:"()]*/g, m => { const x = m.replace(/_+/g, ' ').trim(); return x.length > 32 ? x.slice(0, 31).trim() + '\u2026' : x; })
+    .replace(/"([^"]{60,})"/g, (m, x) => '"' + x.slice(0, 57).trim() + '\u2026"');
+}
+function bdStandup(accountId, now, F){
+  const today = now.toISOString().slice(0, 10), year = now.getUTCFullYear();
+  const num = x => Math.round(x).toLocaleString('en-US');
+  const safe = (what, fn) => { try { fn(); } catch (e){ console.warn('[brain-dump] standup ' + what + ':', e && e.message); } };
+  const S = {}; BD_DEPTS.forEach(k => { S[k] = { goal: [], changed: [], risk: [], outside: [], decisions: [] }; });
+  let plan = null; safe('plan', () => { const t = storyPlanRows(accountId, year).target; if (t && Number(t.year) === year) plan = t; });
+  let camps = [], lineImp = {};
+  safe('campaigns', () => {
+    camps = db.prepare('SELECT * FROM campaigns WHERE accountId = ? AND COALESCE(cancelled,0) = 0 AND COALESCE(historicalComplete,0) = 0').all(accountId).map(c => {
+      let notes = null; try { notes = JSON.parse(aliasVal(c, 'activityNotesJson') || 'null'); } catch (e){}
+      return { id: c.id, name: bdName(c.name || c.objective || aliasVal(c, 'campaignCode') || 'Untitled campaign'), start: String(aliasVal(c, 'startDate') || '').slice(0, 10), created: String(aliasVal(c, 'createdAt') || ''), adHoc: !!Number(aliasVal(c, 'isAdHoc')), qa: !!aliasVal(c, 'qaApproved'), assets: !!aliasVal(c, 'pmAssetsApprovedAt'), skipped: !!(notes && notes.skipToTrafficking), planned: Number(aliasVal(c, 'plannedImpressions')) || 0 };
+    });
+    db.prepare('SELECT d.campaignId AS "campaignId", d.impressions AS imp, d.status AS st FROM channel_planning_details d JOIN campaigns c ON c.id = d.campaignId WHERE c.accountId = ?').all(accountId)
+      .forEach(r => { if (/cancel|reject/i.test(String(r.st || ''))) return; lineImp[r.campaignId] = (lineImp[r.campaignId] || 0) + (Number(r.imp) || 0); });
+  });
+  const inDays = (c, n) => { const d = bdDays(c.start, now); return d != null && d >= 0 && d <= n; };
+
+  // Strategy: the figures already worked out above, sorted into the five parts.
+  safe('strategy', () => {
+    const cur = F.strategy || { metric: {}, lines: [] };
+    let fc = null; try { fc = buildStoryForecastVsTarget(accountId, { asOf: now }); } catch (e){}
+    const goal = fc && fc.target && fc.target.grossRevenue;
+    S.strategy.goal.push(goal ? `${bdMoney(goal)} gross revenue (${plan && plan.grossRevenue ? 'approved' : 'recommended'} target).` : 'No revenue target is on file. Set one on the Annual Plan.');
+    (cur.lines || []).forEach(l => {
+      if (/waiting for approval|not been sent for approval|Rebuild it/i.test(l)) S.strategy.decisions.push(l);
+      else if (/^Outliers/.test(l)) S.strategy.risk.push(l);
+      else S.strategy.changed.push(l);
+    });
+    if (typeof cur.metric.value === 'number' && cur.metric.value < 95) S.strategy.risk.unshift(`The forecast is ${Math.round((100 - cur.metric.value) * 10) / 10} points short of the target.`);
+    try { const sg = buildAccountSignals(accountId, now); sg.items.slice(0, 3).forEach(x => S.strategy.changed.push(sg.month + ': ' + bdName(x.headline) + (x.points[0] ? ' ' + bdName(x.points[0]) : ''))); } catch (e){ console.warn('[brain-dump] signals:', e && e.message); }
+  });
+
+  // Customer Experiences: what is coming, the website, the phones and reviews.
+  safe('brand', () => {
+    const c = S.brand;
+    c.goal.push(plan && Number(plan.websiteUsers) > 0 ? `${num(plan.websiteUsers)} website users in ${year}, engaged visits up, and more calls that book.` : 'More engaged website visits and more calls that book.');
+    const next = camps.filter(x => inDays(x, 90));
+    const imp = next.reduce((n, x) => n + (lineImp[x.id] || x.planned || 0), 0);
+    c.changed.push(next.length ? `${next.length} campaign${next.length === 1 ? ' starts' : 's start'} in the next 90 days${imp ? `, with ${num(imp)} planned impressions` : '; no planned impressions are on file for them'}.` : 'No campaigns are scheduled to start in the next 90 days.');
+    safe('website', () => {
+      const months = {};
+      db.prepare('SELECT substr(day, 1, 7) AS ym, SUM(sessions) AS s, SUM(engagedsessions) AS e, MIN(day) AS first, MAX(day) AS last, COUNT(DISTINCT day) AS days FROM account_ga4_daily WHERE accountid = ? GROUP BY substr(day, 1, 7)').all(accountId)
+        .forEach(r => { if (Number(r.days) >= 25) months[r.ym] = { s: Number(r.s) || 0, e: Number(r.e) || 0 }; });
+      if (!Object.keys(months).length) db.prepare('SELECT year, month, SUM(sessions) AS s, SUM(engagedSessions) AS e FROM account_website_engagement WHERE accountId = ? AND month > 0 GROUP BY year, month').all(accountId)
+        .forEach(r => { months[`${r.year}-${String(r.month).padStart(2, '0')}`] = { s: Number(r.s) || 0, e: Number(aliasVal(r, 'e')) || 0 }; });
+      const done = storyMonthKeys(now, 2), last = done[1], prev = done[0];
+      const keys = Object.keys(months).filter(k => k <= last).sort(); const k1 = keys[keys.length - 1];
+      if (!k1){ c.risk.push('No full month of website engagement is on file. Connect Google Analytics or upload it.'); return; }
+      const a = months[k1], b = months[keys[keys.length - 2]]; const rate = m => m && m.s > 0 && m.e > 0 ? Math.round(m.e / m.s * 1000) / 10 : null;
+      const pct = b && b.s > 0 ? Math.round((a.s - b.s) / b.s * 100) : null;
+      c.changed.push(`Website, ${bdMonthName(k1)}: ${num(a.s)} sessions${pct != null ? `, ${pct >= 0 ? 'up' : 'down'} ${Math.abs(pct)}% on ${bdMonthName(keys[keys.length - 2])}` : ''}${rate(a) != null ? `, ${rate(a)}% engaged${rate(b) != null ? ` (was ${rate(b)}%)` : ''}` : ''}.`);
+      if ((pct != null && pct <= -10) || (rate(a) != null && rate(b) != null && rate(a) <= rate(b) - 3)) c.risk.push(`Website engagement slipped in ${bdMonthName(k1)}.`);
+      if (k1 < last) c.risk.push(`Website figures end in ${bdMonthName(k1)}.`);
+    });
+    safe('calls', () => {
+      const d = dtcCallsMonthly(accountId); const last = storyMonthKeys(now, 1)[0];
+      const keys = Object.keys(d.calls).filter(k => k <= last && d.calls[k] > 0).sort(); const k1 = keys[keys.length - 1]; if (!k1) return;
+      const k0 = keys[keys.length - 2]; const rate = k => k && d.calls[k] ? Math.round((d.bookings[k] || 0) / d.calls[k] * 1000) / 10 : null;
+      c.changed.push(`Sales calls, ${bdMonthName(k1)}: ${num(d.calls[k1])} calls, ${rate(k1)}% booked${k0 ? ` (${bdMonthName(k0)}: ${num(d.calls[k0])} calls, ${rate(k0)}%)` : ''}.`);
+      if (k0 && rate(k1) < rate(k0) - 2) c.risk.push(`Call booking rate fell to ${rate(k1)}% from ${rate(k0)}%.`);
+      if (k1 < last) c.risk.push(`Call figures end in ${bdMonthName(k1)}.`);
+    });
+    safe('reviews', () => {
+      Object.keys(REVIEW_PLATFORMS).forEach(pl => {
+        const latest = {}; reviewRows(accountId, pl).forEach(r => { if (r.status === 'ok' && r.rating != null) latest[r.business] = r; });
+        const acct = db.prepare('SELECT * FROM accounts WHERE accountId = ?').get(accountId);
+        const biz = reviewBusinesses(accountId, acct), own = biz.find(b => b.own), mine = own && latest[own.name];
+        const rivals = biz.filter(b => !b.own && latest[b.name]).map(b => ({ name: b.name, rating: Number(latest[b.name].rating) }));
+        if (mine) c.changed.push(`${REVIEW_PLATFORMS[pl].label} reviews: ${Number(mine.rating)} from ${num(Number(mine.total) || 0)} reviews.`);
+        if (mine && rivals.length){ const top = rivals.slice().sort((a, b) => b.rating - a.rating)[0]; c.outside.push(`${REVIEW_PLATFORMS[pl].label}: the highest rated competitor on file is ${top.name} at ${top.rating}, against your ${Number(mine.rating)}.`); }
+      });
+    });
+    const scored = F.brand && F.brand.metric && typeof F.brand.metric.value === 'number' ? F.brand.metric.value : null;
+    (F.brand && F.brand.lines || []).forEach(l => {
+      if (/relevance score/i.test(l)){ if (scored != null) c.changed.push(l); }
+      else if (/reputation sweep/i.test(l)) (/needing a response/.test(l) ? c.risk : c.changed).push(l);
+      else if (/contest winner/i.test(l)) c.changed.push(l);
+    });
+    safe('creative', () => {
+      const skipped = new Set(camps.filter(x => x.skipped).map(x => x.id));
+      const open = voiceMostUrgent(accountId, 200).filter(u => u.assetsDue && !skipped.has(u.campaignId) && !(u.endDate && String(u.endDate).slice(0, 10) < today));
+      const due7 = open.filter(u => { const d = bdDays(u.assetsDue, now); return d != null && d >= 0 && d <= 7; }).length;
+      const past = open.filter(u => { const d = bdDays(u.assetsDue, now); return d != null && d < 0; }).length;
+      if (due7) c.risk.push(`${due7} campaign${due7 === 1 ? ' has' : 's have'} creative assets due in the next 7 days.`);
+      if (past) c.risk.push(`${past} campaign${past === 1 ? ' is' : 's are'} past the creative due date.`);
+    });
+    F.brand.metric = { label: 'Planned impressions, next 90 days', value: imp || null, display: imp ? `${num(imp)} \u00b7 ${next.length} campaign${next.length === 1 ? '' : 's'}` : next.length ? `${next.length} campaign${next.length === 1 ? '' : 's'}, impressions not on file` : 'Nothing scheduled' };
+  });
+
+  // Growth and Performance: what was added, and what could miss its launch.
+  safe('growth', () => {
+    const g = S.growth;
+    g.goal.push('Every campaign starting in the next 30 days cleared by QA and approval before launch.');
+    const since = new Date(now.getTime() - 7 * 86400000).toISOString();
+    const added = camps.filter(x => x.created >= since);
+    g.changed.push(added.length ? `${added.length} campaign${added.length === 1 ? ' was' : 's were'} added in the last 7 days: ${added.slice(0, 3).map(x => x.name).join(', ')}${added.length > 3 ? ` and ${added.length - 3} more` : ''}.` : 'No campaigns were added in the last 7 days.');
+    const next = camps.filter(x => !x.adHoc && inDays(x, 30)).sort((a, b) => a.start.localeCompare(b.start));
+    const waiting = next.filter(x => !x.qa), noAssets = next.filter(x => !x.assets && !x.skipped);
+    if (next.length) g.changed.push(`${next.length} campaign${next.length === 1 ? ' starts' : 's start'} in the next 30 days and ${next.length - waiting.length} ${next.length - waiting.length === 1 ? 'is' : 'are'} cleared.`);
+    if (waiting.length) g.risk.push(`Not yet cleared: ${waiting.slice(0, 3).map(x => `${x.name} (starts ${bdMonthName(x.start.slice(0, 7)).split(' ')[0]} ${Number(x.start.slice(8, 10))})`).join('; ')}${waiting.length > 3 ? ` and ${waiting.length - 3} more` : ''}.`);
+    if (noAssets.length) g.risk.push(`${noAssets.length} of them ${noAssets.length === 1 ? 'has' : 'have'} no approved asset selections.`);
+    (F.growth && F.growth.lines || []).forEach(l => { if (/^(Paid Social|Meta)/.test(l)) g.changed.push(l); });
+  });
+
+  // Media Science: leads and database, with anything stale or overdue called out.
+  safe('analysis', () => {
+    const a = S.analysis;
+    const leads = plan ? (Number(plan.prospectLeads) || 0) + (Number(plan.growthLeads) || 0) + (Number(plan.valueLeads) || 0) : 0;
+    a.goal.push(leads ? `${num(leads)} leads in ${year}.` : 'Leads at or above the recent baseline.');
+    (F.analysis && F.analysis.lines || []).forEach(l => {
+      if (/end in|past their analysis|need at least/.test(l)) a.risk.push(l);
+      else { a.changed.push(l); if (/below the .* outside the expected range/.test(l)) a.risk.push('Leads are below the expected range.'); }
+    });
+  });
+
+  // Outside: competitor events and price or offer moves seen in the last 7 days.
+  safe('outside', () => {
+    const since = new Date(now.getTime() - 7 * 86400000).toISOString();
+    let ev = []; try { ev = db.prepare('SELECT * FROM competitor_events WHERE accountId = ? AND dismissed = 0 ORDER BY COALESCE(evdate, seenat) DESC LIMIT 40').all(accountId).filter(r => (aliasVal(r, 'seenat') || '') >= since && r.headline); } catch (e){}
+    ev.slice(0, 3).forEach(r => S.strategy.outside.push(`${aliasVal(r, 'cname')}: ${String(r.headline).slice(0, 160)}`));
+    let up = []; try { up = db.prepare("SELECT * FROM competitor_weekly_log WHERE accountId = ? AND kind IN ('price','promo') ORDER BY seenat DESC LIMIT 40").all(accountId).filter(r => (aliasVal(r, 'seenat') || '') >= since && r.headline); } catch (e){}
+    up.slice(0, 3).forEach(r => S.growth.outside.push(`${aliasVal(r, 'cname')}: ${String(r.headline).slice(0, 160)}`));
+  });
+
+  // Decisions: what the agents are waiting on, in the department that owns it.
+  safe('agents', () => {
+    const open = agentRecommendations(accountId).list, used = {}, more = {};
+    const where = r => /^(goal|comp)\|/.test(r.key) ? 'strategy' : /^auto\|conn/.test(r.key) ? 'analysis' : /^(auto|geo|ads)\|/.test(r.key) ? 'growth' : /^(pr|release|social)\|/.test(r.key) ? 'brand' : r.agent === 'Search Everywhere' ? 'organic' : 'strategy';
+    open.forEach(r => {
+      const k = where(r); const line = r.agent + ' agent, waiting for approval: ' + bdName(r.title) + '.';
+      if ((used[k] || 0) >= 3){ more[k] = (more[k] || 0) + 1; return; }
+      used[k] = (used[k] || 0) + 1;
+      if (S[k]) S[k].decisions.push(line); else if (F[k] && F[k].lines) F[k].lines.push(line);
+    });
+    Object.keys(more).forEach(k => { if (S[k]) S[k].decisions.push(`${more[k]} more recommendation${more[k] === 1 ? '' : 's'} on the dashboard.`); });
+  });
+
+  const none = { goal: 'Not set.', changed: 'Nothing new this week.', risk: 'Nothing flagged.', outside: 'Nothing new seen this week.', decisions: 'No decisions waiting.' };
+  BD_DEPTS.forEach(k => {
+    if (!F[k]) return;
+    BD_PARTS.forEach(p => { if (!S[k][p[0]].length) S[k][p[0]] = [none[p[0]]]; });
+    F[k].standup = S[k];
+    F[k].lines = BD_PARTS.map(p => p[1] + ': ' + S[k][p[0]].join(' '));
+    F[k].outliers = [];
+  });
 }
 // The Brain writes the prose; a paragraph is kept only when every number in it comes from the facts.
 function bdNumbers(t){ return (String(t).match(/\d[\d,]*\.?\d*/g) || []).map(x => x.replace(/,/g, '').replace(/\.$/, '')); }
@@ -27770,7 +27915,7 @@ function bdNumbers(t){ return (String(t).match(/\d[\d,]*\.?\d*/g) || []).map(x =
 const BD_SECTION_GUIDE = {
   organic: 'State the one or two most important changes in organic growth this week and what needs attention.',
   strategy: 'Say where the forecast stands against the plan target and whether it moved since last week. Name any outlier plainly.',
-  brand: 'Lead with the Relevance Score and its direction, then creative that is due or late, then any voice or copy contest picks.',
+  brand: 'Lead with upcoming campaigns and planned impressions, then website engagement, calls and reviews.',
   growth: 'Lead with campaign readiness for the next 30 days, then what is blocking the rest.',
   analysis: 'Lead with leads against baseline and whether that is within the expected range, then database growth and analysis that is due.',
   learnings: 'Say what the Brain took in and which team decisions it learned from this week.'
@@ -27778,16 +27923,16 @@ const BD_SECTION_GUIDE = {
 function bdModelFor(section){ return process.env['BRAIN_DUMP_MODEL_' + String(section).toUpperCase()] || process.env.BRAIN_DUMP_MODEL || ANTHROPIC_STANDARD_MODEL; }
 // One short call per section, all at once, so the slowest section sets the time and one failure never blocks the rest.
 async function writeBrainDumpText(facts){
-  const fallback = {}; BRAIN_DUMP_SECTIONS.forEach(k => { fallback[k] = (facts[k].lines || []).join(' '); });
+  const fallback = {}; BRAIN_DUMP_SECTIONS.forEach(k => { fallback[k] = facts[k].standup ? '' : (facts[k].lines || []).join(' '); });
   if (!process.env.ANTHROPIC_API_KEY) return { text: fallback, writtenBy: 'template', models: {} };
   const models = {}; let used = 0;
-  const schema = { type: 'object', properties: { paragraph: { type: 'string', description: 'One paragraph, at most 70 words, standup tone, plain sentences.' } }, required: ['paragraph'] };
+  const schema = { type: 'object', properties: { paragraph: { type: 'string', description: 'One paragraph in standup tone, plain sentences, no longer than the instructions allow.' } }, required: ['paragraph'] };
   const one = async k => {
     const input = { metric: facts[k].metric.label + ': ' + facts[k].metric.display, facts: facts[k].lines };
     const model = bdModelFor(k);
     try {
       const out = await callClaudeForJSON({ model, maxTokens: 500, timeoutMs: 25000, toolName: 'submit_paragraph', toolDescription: 'Submit the standup paragraph for this section.', schema,
-        content: `You are the AI Brain giving a weekly marketing standup to the team. Write ONE short paragraph for the "${k}" section from the facts below. ${BD_SECTION_GUIDE[k]} Use ONLY numbers that appear in the facts; never add, round, or infer a number. Do not invent events, competitors, or causes. Plain sentences, no lists, no markdown, no headings.\n\nFACTS:\n${JSON.stringify(input, null, 1)}` });
+        content: `You are the AI Brain giving a weekly marketing standup to the team. Write ONE short paragraph for the "${k}" section from the facts below. ${facts[k].standup ? 'The page already lists goal, changes, risks, outside items and decisions under this paragraph, so in at most 40 words say the one thing that matters most this week and why.' : BD_SECTION_GUIDE[k] + ' At most 70 words.'} Use ONLY numbers that appear in the facts; never add, round, or infer a number. Do not invent events, competitors, or causes. Plain sentences, no lists, no markdown, no headings.\n\nFACTS:\n${JSON.stringify(input, null, 1)}` });
       const t = typeof out.paragraph === 'string' ? out.paragraph.trim() : '';
       const allowed = new Set(bdNumbers(JSON.stringify(input)));
       const ok = t && bdNumbers(t).every(n => allowed.has(n) || allowed.has(String(Number(n))));
@@ -32994,7 +33139,13 @@ function metaBrainDumpTheme(rep){
   const crp = (cur.resultLabel && cur.resultLabel !== 'Mixed') ? pct(cur.costPerResult, prv.costPerResult) : null;
   if (crp != null && Math.abs(crp) >= 0.2) return 'Paid Social efficiency moved: Meta cost per ' + String(cur.resultLabel || 'result').toLowerCase().replace(/s$/, '') + ' is ' + (crp > 0 ? 'up ' : 'down ') + Math.round(Math.abs(crp) * 100) + '% on the prior ' + nd + ' days, on ' + money(cur.spend) + ' of spend. Worth checking against the channel mix.';
   const flag = (rep.commentary || []).find(n => n.tone === 'flag' && /^(Cost per result and CPM|Cheap but saturating|Ending within)/.test(n.text));
-  if (flag) return 'Paid Social: ' + metaExecShort(flag.text, 2);
+  if (flag){
+    const n = (/^(Cheap but saturating|Ending within 14 days): (.*?)(?: reached |\. Confirm)/.exec(flag.text) || [])[2];
+    const count = n ? n.split('; ').length : 0;
+    if (count && /^Cheap/.test(flag.text)) return `Paid Social: ${count} ad${count === 1 ? ' has' : 's have'} reached each person 4 or more times in 30 days, so efficiency is likely to fade. Names are on the Optimizer.`;
+    if (count) return `Paid Social: ${count} flight${count === 1 ? ' ends' : 's end'} within 14 days. Confirm the renewal or hand-off. Names are on the Optimizer.`;
+    return 'Paid Social: ' + bdName(metaExecShort(flag.text, 2));
+  }
   const sp = pct(cur.spend, prv.spend);
   if (sp != null && Math.abs(sp) >= 0.25) return 'Meta spend is ' + (sp > 0 ? 'up ' : 'down ') + Math.round(Math.abs(sp) * 100) + '% on the prior ' + nd + ' days (' + money(cur.spend) + '). Check pacing against the Paid Social plan.';
   return null;
