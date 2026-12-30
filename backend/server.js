@@ -22757,7 +22757,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-sepack-181';
+const BUILD_STAMP = '2026-12-31-sepack-182';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -34539,25 +34539,19 @@ function campaignApprovedCopyText(campaign){
       ['headline', 'subhead', 'body', 'offer', 'cta', 'description', 'primaryText'].forEach(f => { const t = v.fields[f]; if (typeof t === 'string' && t.trim()) parts.push(t.trim()); });
     });
   });
-  // No channel-level copy approved yet: fall back to the campaign's own Long Form Copy and key message so the page can still be read against what the campaign says.
+  // No channel-level copy yet: the campaign's own pasted or long form copy.
   if (!parts.length){
     const lf = String(aliasVal(campaign, 'longformCopy') || '').trim();
-    const km = String(aliasVal(campaign, 'keyMessage') || '').trim();
-    if (km) parts.push(km);
     lf.split(/\n\s*\n/).map(x => x.trim()).filter(Boolean).slice(0, 6).forEach(x => parts.push(x.slice(0, 400)));
-    basis = parts.length ? 'the campaign copy and key message on file' : null;
+    basis = parts.length ? 'the campaign copy on file' : null;
   }
-  // Copy skipped or written outside the platform: use the Ad Library copy applied to it, then the campaign objective.
+  // Copy taken from the Ad Library for this campaign counts. A key message or objective is not copy, so nothing is scored from them.
   if (!parts.length){
     try {
       const lib = aliasVal(campaign, 'library_asset_id');
       const row = lib ? db.prepare('SELECT * FROM cx_ad_library WHERE id = ?').get(lib) : null;
       if (row && String(row.copy_text || '').trim()){ parts.push(String(row.copy_text).trim().slice(0, 2000)); basis = 'the Ad Library copy used on this campaign'; }
     } catch (e){}
-  }
-  if (!parts.length){
-    const obj = String(campaignObjectiveText(campaign) || '').trim();
-    if (obj){ parts.push(obj.slice(0, 1000)); basis = 'the campaign objective, because there is no copy on file'; }
   }
   const uniq = [...new Set(parts)].slice(0, 40);
   return { text: uniq.join('\n').slice(0, 2500), fields: uniq, basis };
@@ -54341,10 +54335,13 @@ Submit your response via the campaign_intake_turn tool.`;
       const page = extractLandingPageContent(pageHtml, url);
       // Every step is bounded so one slow call can never leave the request hanging until the gateway cuts it off.
       const bounded = (p, ms, fallback) => Promise.race([Promise.resolve(p).catch(e => fallback(e)), new Promise(r => setTimeout(() => r(fallback(new Error('timed out'))), ms))]);
+      // No copy on the campaign means no score of any kind. The page is still read for its link and call to action.
+      const noCopy = !campaignApprovedCopyText(campaign).text;
+      const unscored = () => Promise.resolve({ score: null, note: 'Not scored: no copy exists for this campaign.' });
       const [ctaLinkCheck, contentRelevance, imageRelevance, copyMatch] = await Promise.all([
         page.cta && page.cta.href ? bounded(checkLinkResolves(page.cta.href), 20000, () => ({ ok: false, status: null, error: 'timed out' })) : Promise.resolve(null),
-        bounded(scoreContentRelevance(page, campaign), 45000, () => ({ score: null, note: 'Content scoring did not finish in time.' })),
-        bounded(scoreImageRelevance(page.heroImageUrl, campaign), 45000, () => ({ score: null, note: 'Image scoring did not finish in time.' })),
+        bounded(noCopy ? unscored() : scoreContentRelevance(page, campaign), 45000, () => ({ score: null, note: 'Content scoring did not finish in time.' })),
+        bounded(noCopy ? unscored() : scoreImageRelevance(page.heroImageUrl, campaign), 45000, () => ({ score: null, note: 'Image scoring did not finish in time.' })),
         bounded(scoreLandingCopyMatch(page, campaign), 45000, () => ({ score: null, method: null, note: 'The copy match did not finish in time. Try again.' }))
       ]);
       const ctaPath = ctaPathCoherence(page.cta && page.cta.href, campaign.conversionType);
