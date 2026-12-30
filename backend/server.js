@@ -21667,7 +21667,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-sepack-165';
+const BUILD_STAMP = '2026-12-31-sepack-166';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -27369,6 +27369,92 @@ const R1_ROWS = [
 ];
 // 2026-12-29: Direct Transactions report. Direct bookings by month, their share of sales and marketing transactions (charter left out,
 // same counted-rows rule as the other reports), and leads by category. Leads are not split by booking channel.
+// 2026-12-30: when a month differs from the months before it by more than normal variation, look across the portal's data for what moved.
+// Generic on purpose: offer names, destinations and web campaigns all come from the client's own data.
+function directChangeDrivers(accountId, rows, tx, keys, label){
+  const pct = x => (x * 100).toFixed(1) + '%', num = x => Math.round(x).toLocaleString('en-US'), usd = x => '$' + num(x);
+  const offerOf = t => String(t || '').replace(/^[A-Z]{2,3}_/, '').replace(/\s+[CA]\/[SO](\s+Free)?$/i, '').trim();
+  const flat = s => String(s || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+  const flagged = [];
+  keys.forEach(m => {
+    const cur = tx[m]; if (!cur || cur.all.size < 30) return;
+    const base = []; for (let i = m - 6; i < m; i++) if (tx[i] && tx[i].all.size) base.push(i);
+    if (base.length < 4) return;
+    const bd = base.reduce((s, i) => s + tx[i].direct.size, 0), ba = base.reduce((s, i) => s + tx[i].all.size, 0);
+    const share = cur.direct.size / cur.all.size, bShare = bd / ba, pool = (cur.direct.size + bd) / (cur.all.size + ba);
+    const z = (share - bShare) / Math.sqrt(pool * (1 - pool) * (1 / cur.all.size + 1 / ba) || 1);
+    const avg = bd / base.length, sd = Math.max(Math.sqrt(base.reduce((s, i) => s + Math.pow(tx[i].direct.size - avg, 2), 0) / (base.length - 1)), Math.sqrt(avg));
+    const byShare = Math.abs(z) >= 2 && Math.abs(share - bShare) >= 0.03;
+    const byCount = Math.abs(cur.direct.size - avg) >= 2 * sd && Math.abs(cur.direct.size - avg) >= 0.2 * avg;
+    if (byShare || byCount) flagged.push({ m, base, share, bShare, avg, byShare, up: byShare ? share > bShare : cur.direct.size > avg });
+  });
+  return flagged.slice(-2).reverse().map(f => {
+    const m = f.m, base = f.base, n = base.length, cur = tx[m], sign = f.up ? 1 : -1, word = f.up ? 'above' : 'below';
+    const inM = rows.filter(r => r.i === m), inB = rows.filter(r => base.indexOf(r.i) >= 0);
+    const count = list => new Set(list.map(r => r.code)).size;
+    const headline = f.byShare ? label(m) + ': direct share was ' + pct(f.share) + ', ' + word + ' the ' + pct(f.bShare) + ' of the ' + n + ' months before.'
+      : label(m) + ': direct transactions were ' + num(cur.direct.size) + ', ' + word + ' the monthly average of ' + num(f.avg) + ' for the ' + n + ' months before.';
+    const points = [];
+    const other = cur.all.size - cur.direct.size, bOther = base.reduce((s, i) => s + tx[i].all.size - tx[i].direct.size, 0) / n;
+    let s = 'Direct transactions were ' + num(cur.direct.size) + ' against a usual ' + num(f.avg) + ' a month. All other sales and marketing transactions were ' + num(other) + ' against ' + num(bOther) + '.';
+    if (f.up) s += other >= bOther * 0.9 ? ' Other channels did not fall away, so the change is direct growth.' : ' Part of the change is other channels falling.';
+    points.push(s);
+    const change = cur.direct.size - f.avg; let offer = '';
+    const movers = (field, list) => {
+      const names = new Set(list.filter(r => r.direct && r[field]).map(r => r[field]));
+      return [...names].map(k => { const c = count(inM.filter(r => r.direct && r[field] === k)), b = base.reduce((a, i) => a + count(inB.filter(r => r.i === i && r.direct && r[field] === k)), 0) / n; return { k, c, b, d: c - b }; })
+        .filter(x => x.d * sign >= 10).sort((a, b) => (b.d - a.d) * sign);
+    };
+    inM.concat(inB).forEach(r => { r.offer = offerOf(r.type); });
+    const top = movers('offer', inM.concat(inB))[0];
+    if (top && change * sign > 0 && top.d / change >= 0.4){
+      offer = top.k;
+      const od = inM.filter(r => r.offer === offer), others = count(od.filter(r => !r.direct));
+      const restAll = count(inM.filter(r => r.offer !== offer)), restDirect = count(inM.filter(r => r.direct && r.offer !== offer));
+      let o = 'Booking type "' + offer + '" was the biggest driver: ' + num(top.c) + ' direct transactions against ' + (top.b < 0.5 ? 'none' : 'a usual ' + num(top.b) + ' a month') + (others ? ', plus ' + num(others) + ' in other channels' : '') + '.';
+      if (!f.up) o = 'Booking type "' + offer + '" was the biggest driver: direct transactions fell to ' + num(top.c) + ' from a usual ' + num(top.b) + ' a month.';
+      else if (restAll && top.c >= 2 * top.b) o += ' Without it, direct share was ' + pct(restDirect / restAll) + '.';
+      points.push(o);
+      const per = list => list.length >= 20 ? list.reduce((a, r) => a + r.rv, 0) / list.length : null;
+      const a1 = per(od.filter(r => r.direct)), a2 = per(inM.filter(r => r.direct && r.offer !== offer));
+      if (f.up && a1 != null && a2 != null) points.push('Gross revenue per direct guest was ' + usd(a1) + ' on "' + offer + '" and ' + usd(a2) + ' on other direct bookings.');
+    }
+    const weeks = {};
+    inM.filter(r => r.direct && r.day).forEach(r => { const d = new Date(r.day + 'T00:00:00Z'); if (isNaN(d)) return; d.setUTCDate(d.getUTCDate() - (d.getUTCDay() + 6) % 7); const k = d.toISOString().slice(0, 10); (weeks[k] || (weeks[k] = new Set())).add(r.code); });
+    const wk = Object.keys(weeks).map(k => ({ k, c: weeks[k].size })).sort((a, b) => b.c - a.c);
+    if (f.up && wk.length >= 3){
+      const rest = wk.slice(1).map(x => x.c).sort((a, b) => a - b), med = rest[Math.floor(rest.length / 2)];
+      if (wk[0].c >= 20 && wk[0].c >= 2 * med) points.push('Timing: the week of ' + new Date(wk[0].k + 'T00:00:00Z').toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' }) + ' had ' + num(wk[0].c) + ' direct transactions; a typical other week that month had ' + num(med) + '.');
+    }
+    const dest = movers('dest', inM.concat(inB)).slice(0, 2);
+    if (dest.length) points.push('Destinations that moved most: ' + dest.map(x => x.k.toLowerCase().replace(/\b\w/g, c => c.toUpperCase()) + ' (' + num(x.c) + ' direct against a usual ' + num(x.b) + ')').join(', ') + '.');
+    try {
+      const ym = i => Math.floor(i / 12) + '-' + String(i % 12 + 1).padStart(2, '0');
+      const web = db.prepare('SELECT substr(day, 1, 7) AS ym, sourcemedium AS s, campaign AS c, SUM(keyevents) AS k FROM account_ga4_daily WHERE accountid = ? AND day >= ? AND day <= ? GROUP BY substr(day, 1, 7), sourcemedium, campaign').all(accountId, ym(base[0]) + '-01', ym(m) + '-31')
+        .map(r => ({ ym: aliasVal(r, 'ym'), s: String(r.s || ''), c: String(r.c || ''), k: Number(r.k) || 0 }));
+      const nowRows = web.filter(r => r.ym === ym(m)), baseMonths = base.map(ym).filter(x => web.some(r => r.ym === x));
+      if (nowRows.length){
+        if (offer && flat(offer).length >= 5){
+          const hit = nowRows.filter(r => flat(r.c).indexOf(flat(offer)) >= 0), total = hit.reduce((a, r) => a + r.k, 0);
+          if (total >= 20){
+            const by = {}; hit.forEach(r => { by[r.s] = (by[r.s] || 0) + r.k; });
+            const best = Object.keys(by).sort((a, b) => by[b] - by[a])[0];
+            points.push('Web campaigns named for "' + offer + '" recorded ' + num(total) + ' key events, ' + num(by[best]) + ' of them from ' + best + '.');
+          }
+        }
+        if (baseMonths.length >= 3){
+          const src = [...new Set(web.map(r => r.s))].filter(x => x && !/^\(/.test(x)).map(x => {
+            const c = nowRows.filter(r => r.s === x).reduce((a, r) => a + r.k, 0), b = web.filter(r => r.s === x && baseMonths.indexOf(r.ym) >= 0).reduce((a, r) => a + r.k, 0) / baseMonths.length;
+            return { x, c, b, d: c - b };
+          }).filter(y => y.d * sign >= 100 && y.d * sign >= 0.3 * y.b).sort((a, b) => (b.d - a.d) * sign).slice(0, 3);
+          if (src.length) points.push('Web sources that moved most (key events): ' + src.map(y => y.x + ' (' + num(y.c) + ' against a usual ' + num(y.b) + ')').join(', ') + '.');
+        }
+      }
+    } catch (e){ console.warn('[direct-drivers] web:', e && e.message); }
+    points.push('The booking file has no web source, so web activity is matched to bookings by timing and campaign name only. Key events are website actions, not bookings.');
+    return { month: label(m), up: f.up, headline, points };
+  });
+}
 function buildDirectTransactionsReport(accountId, from, to, now){
   const d = now || new Date(), nowI = d.getUTCFullYear() * 12 + d.getUTCMonth();
   const idx = s => /^\d{4}-\d{2}/.test(String(s || '')) ? Number(String(s).slice(0, 4)) * 12 + Number(String(s).slice(5, 7)) - 1 : null;
@@ -27378,7 +27464,7 @@ function buildDirectTransactionsReport(accountId, from, to, now){
   if (hi - lo > 59) lo = hi - 59;
   const NAMES = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
   const label = i => NAMES[i % 12] + ' ' + Math.floor(i / 12);
-  const settings = getTransactionSettings(accountId), tx = {}; let anyChannel = false;
+  const settings = getTransactionSettings(accountId), tx = {}, rows = []; let anyChannel = false;
   guestBookingsCached(accountId).forEach(r => {
     if (!rowCounts(r, settings) || isCharterRow(r)) return;
     const i = Number(r.year) * 12 + Number(r.month) - 1; const code = aliasVal(r, 'bookingCode');
@@ -27386,6 +27472,7 @@ function buildDirectTransactionsReport(accountId, from, to, now){
     const ch = String(r.booking_channel || '').trim(); if (ch) anyChannel = true;
     const rv = Number(aliasVal(r, 'grossRevenue')) || 0; a.all.add(code); a.rv += rv;
     if (/^direct\b/i.test(ch)){ a.direct.add(code); a.drv += rv; a.dg += 1; }
+    rows.push({ i, code, rv, direct: /^direct\b/i.test(ch), type: aliasVal(r, 'bookingType'), day: String(aliasVal(r, 'bookingDate') || '').slice(0, 10), dest: String(aliasVal(r, 'creativeFocus') || aliasVal(r, 'productGroup') || '').trim() });
   });
   const leads = {}, cats = new Set();
   db.prepare('SELECT * FROM account_lead_counts WHERE accountId = ?').all(accountId).forEach(r => {
@@ -27459,7 +27546,12 @@ function buildDirectTransactionsReport(accountId, from, to, now){
   notes.push('Transactions are counted by booking month. Charter and unticked bookings are left out.');
   notes.push('Leads are all leads by category, not only those that booked direct. Recent leads have had less time to book.');
   notes.push('Direct calls are direct consumer reservation calls from the call center file. Trade, group and existing reservation calls are left out.' + (months.some(m => m.calls == null) ? ' Months with no call file loaded show Not loaded.' : ''));
-  return { months, categories, categoryRows, findings, notes, hasChannel: anyChannel, total: sumTx(months.map(m => m.key).filter(i => tx[i])) };
+  let drivers = [];
+  if (anyChannel){
+    try { drivers = directChangeDrivers(accountId, rows, tx, done.map(m => m.key), label); } catch (e){ console.warn('[direct-drivers] failed:', e && e.message); }
+    notes.push('A month is explained when its direct share or direct transactions differ from the six months before by more than normal variation (about 95% confidence).');
+  }
+  return { months, categories, categoryRows, findings, drivers, notes, hasChannel: anyChannel, total: sumTx(months.map(m => m.key).filter(i => tx[i])) };
 }
 function buildCampaignResultsReport(accountId, from, to){
   const num = v => (v == null || v === '' || !isFinite(Number(v))) ? null : Number(v);
