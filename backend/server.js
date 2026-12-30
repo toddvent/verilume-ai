@@ -19280,7 +19280,8 @@ const CAMPAIGN_OWNED_TABLES = [['channel_planning_details', 'campaignId'], ['cre
   ['campaign_recommendation_comments', 'campaignId'], ['campaign_copy_interviews', 'campaignId'], ['content_score_history', 'campaignId'], ['budget_approval_requests', 'campaignid'], ['campaign_results', 'campaign_id']];
 function campaignHasActuals(c){
   if (Number(aliasVal(c, 'actualSpend')) > 0) return true;
-  return ['campaign_channel_actuals', 'campaign_mmm_line_items'].some(t => { try { return !!db.prepare(`SELECT 1 FROM ${t} WHERE campaignId = ? LIMIT 1`).get(c.id); } catch (e){ return false; } });
+  // campaign_channel_actuals spells the column campaignid; a failed check must block the delete, never allow it.
+  return ['SELECT 1 FROM campaign_channel_actuals WHERE campaignid = ? LIMIT 1', 'SELECT 1 FROM campaign_mmm_line_items WHERE campaignId = ? LIMIT 1'].some(q => { try { return !!db.prepare(q).get(c.id); } catch (e){ console.error('[campaign-delete] actuals check failed:', e.message); return true; } });
 }
 function deleteCampaignWithReason(c, reason, who){
   const data = { campaign: c, records: {} };
@@ -22102,7 +22103,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-sepack-172';
+const BUILD_STAMP = '2026-12-31-sepack-173';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
