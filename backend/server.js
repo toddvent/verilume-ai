@@ -8985,6 +8985,10 @@ function finLog(accountId, campaignId, eventType, actor, detail){
 // Team page, Approvals (2026-12-31): the built-in budget sign-off and copy approval steps, on unless an Admin turns them off.
 ensureColumn('accounts', 'budgetapprovaloff', 'INTEGER DEFAULT 0');
 ensureColumn('accounts', 'copyapprovaloff', 'INTEGER DEFAULT 0');
+createTableIfNeeded(`CREATE TABLE IF NOT EXISTS team_note_files (
+  id TEXT PRIMARY KEY, accountid TEXT NOT NULL, campaignid TEXT NOT NULL, name TEXT NOT NULL, mime TEXT NOT NULL, size INTEGER, data TEXT NOT NULL, createdat TEXT
+)`);
+const TEAM_FILE_TYPES = { pdf: 'application/pdf', png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', csv: 'text/csv', txt: 'text/plain', docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation' };
 function approvalSettings(accountId){
   try { const a = db.prepare('SELECT budgetapprovaloff, copyapprovaloff FROM accounts WHERE accountId = ?').get(accountId) || {};
     return { budgetOff: Number(a.budgetapprovaloff) === 1, copyOff: Number(a.copyapprovaloff) === 1 }; } catch (e){ return { budgetOff: false, copyOff: false }; }
@@ -22757,7 +22761,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-sepack-183';
+const BUILD_STAMP = '2026-12-31-sepack-185';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -27998,7 +28002,7 @@ function brainLessonActor(req, accountId){
 }
 const BRAIN_LEDGER_LABELS = { voice_guide: ['Brand voice guide', 'Customer Experiences'], website_scan: ['Website scan', 'Train the Brain'], website_profile: ['Website profile', 'Train the Brain'], competitive_positioning: ['Competitive positioning', 'Strategy'], brand_writing_sample_style: ['Writing samples', 'Customer Experiences'], training_digest: ['Training digest', 'Train the Brain'], model_readout_finding: ['Analysis readout', 'Media Science'], video_analysis: ['Video analysis', 'Customer Experiences'], forecast_calibration: ['Forecast calibration', 'Strategy'] };
 // Tables that hold an accountId but are not data sets the Brain consumes (settings, sessions, logs, decisions, caches).
-const CATALOG_EXEMPT = new Set(['account_market_facts', 'member_session_tasks', 'account_card_pins', 'account_charts', 'account_notifications', 'account_chart_requests', 'account_pr_profile', 'account_ga4_meta', 'account_plan_scenarios', 'plan_scenario_events', 'mix_benchmark_cpm', 'account_lead_source_channel', 'plan_baseline_drafts', 'plan_scenario_lines', 'scenario_plan_lines', 'account_rate_card_minimums', 'marketing_projects', 'marketing_project_tasks', 'account_learned_cpm', 'reco_generation_log', 'account_channel_product_inputs', 'onboarding_assignments', 'media_tests', 'export_fetch_log', 'creative_handoffs', 'creative_guest_campaigns', 'creative_job_notes', 'gsc_uploads', 'search_brand_terms', 'search_priorities', 'search_group_matches', 'search_reads', 'brain_facts', 'search_questions', 'search_brand_checks', 'search_brand_words', 'brain_fact_changes', 'account_guest_bookings_staging', 'brain_dump_welcome', 'short_links', 'user_preferences', 'creative_brief_requests', 'accounts', 'sessions', 'team_members', 'legal_acceptances', 'trusted_devices', 'voice_tokens', 'password_resets', 'phone_verifications', 'score_history', 'content_score_history', 'self_ratings', 'invoices', 'account_data_access_log', 'ai_brain_contributions', 'ai_brain_contribution_log', 'brain_lessons', 'ai_brain_transparency_items', 'ai_brain_context_cache', 'assessment_ai_calls', 'brain_dump_weeks', 'brain_dump_comments', 'creative_job_decisions', 'pr_corp_comm_decisions', 'mmm_adstock_lag_decisions', 'mmm_adstock_lag_decision_log', 'campaign_recommendation_comments', 'campaign_allocation_draws', 'campaign_mbu_draws', 'account_voice_interviews', 'campaign_copy_interviews', 'pr_copy_interviews', 'creative_job_interviews', 'contest_rankings', 'uploaded_files', 'account_transaction_settings', 'account_lead_form_settings', 'account_taxonomies', 'account_taxonomy_mappings', 'account_category_mapping_memory', 'account_channel_timing_overrides', 'account_active_channels', 'account_priority_models', 'print_specs_custom', 'partner_capability_requests', 'channel_planning_upload_batches', 'account_store_sets', 'market_customer_rows', 'marketing_budget_uploads', 'marketing_budget_category_overrides', 'marketing_budget_category_splits', 'mmm_category_mappings', 'search_optimizations', 'website_audits', 'news_feed_hidden', 'reputation_mentions', 'reputation_sweeps', 'financial_audit_log', 'budget_approval_requests', 'search_guide_ratings', 'search_guide_history', 'coach_needs', 'coach_career', 'coach_plan_items', 'coach_tasks', 'coach_dumps', 'coach_sessions', 'coach_sharing']);
+const CATALOG_EXEMPT = new Set(['team_note_files', 'account_market_facts', 'member_session_tasks', 'account_card_pins', 'account_charts', 'account_notifications', 'account_chart_requests', 'account_pr_profile', 'account_ga4_meta', 'account_plan_scenarios', 'plan_scenario_events', 'mix_benchmark_cpm', 'account_lead_source_channel', 'plan_baseline_drafts', 'plan_scenario_lines', 'scenario_plan_lines', 'account_rate_card_minimums', 'marketing_projects', 'marketing_project_tasks', 'account_learned_cpm', 'reco_generation_log', 'account_channel_product_inputs', 'onboarding_assignments', 'media_tests', 'export_fetch_log', 'creative_handoffs', 'creative_guest_campaigns', 'creative_job_notes', 'gsc_uploads', 'search_brand_terms', 'search_priorities', 'search_group_matches', 'search_reads', 'brain_facts', 'search_questions', 'search_brand_checks', 'search_brand_words', 'brain_fact_changes', 'account_guest_bookings_staging', 'brain_dump_welcome', 'short_links', 'user_preferences', 'creative_brief_requests', 'accounts', 'sessions', 'team_members', 'legal_acceptances', 'trusted_devices', 'voice_tokens', 'password_resets', 'phone_verifications', 'score_history', 'content_score_history', 'self_ratings', 'invoices', 'account_data_access_log', 'ai_brain_contributions', 'ai_brain_contribution_log', 'brain_lessons', 'ai_brain_transparency_items', 'ai_brain_context_cache', 'assessment_ai_calls', 'brain_dump_weeks', 'brain_dump_comments', 'creative_job_decisions', 'pr_corp_comm_decisions', 'mmm_adstock_lag_decisions', 'mmm_adstock_lag_decision_log', 'campaign_recommendation_comments', 'campaign_allocation_draws', 'campaign_mbu_draws', 'account_voice_interviews', 'campaign_copy_interviews', 'pr_copy_interviews', 'creative_job_interviews', 'contest_rankings', 'uploaded_files', 'account_transaction_settings', 'account_lead_form_settings', 'account_taxonomies', 'account_taxonomy_mappings', 'account_category_mapping_memory', 'account_channel_timing_overrides', 'account_active_channels', 'account_priority_models', 'print_specs_custom', 'partner_capability_requests', 'channel_planning_upload_batches', 'account_store_sets', 'market_customer_rows', 'marketing_budget_uploads', 'marketing_budget_category_overrides', 'marketing_budget_category_splits', 'mmm_category_mappings', 'search_optimizations', 'website_audits', 'news_feed_hidden', 'reputation_mentions', 'reputation_sweeps', 'financial_audit_log', 'budget_approval_requests', 'search_guide_ratings', 'search_guide_history', 'coach_needs', 'coach_career', 'coach_plan_items', 'coach_tasks', 'coach_dumps', 'coach_sessions', 'coach_sharing']);
 // Lists every table that carries an accountId and is neither in the catalog nor exempt, so a new data set cannot go unnoticed.
 function catalogCoverage(){
   let tables = [];
@@ -54308,6 +54312,38 @@ Submit your response via the campaign_intake_turn tool.`;
     // clarification, this round only rebuilds the Landing Page & Tracking
     // component — the separate Creative & Messaging component (Press
     // Release/Social/Email project validation) is untouched here.
+    // Small files attached to a campaign's Team notes (2026-12-31). Account-scoped; always served as a download.
+    if (parts[0] === 'api' && parts[1] === 'campaigns' && parts[3] === 'team-files' && ((req.method === 'POST' && parts.length === 4) || ((req.method === 'GET' || req.method === 'DELETE') && parts.length === 5))){
+      const campaignId = decodeURIComponent(parts[2]);
+      const campaign = db.prepare('SELECT id, accountId FROM campaigns WHERE id = ?').get(campaignId);
+      if (!campaign) return sendJson(res, 404, { error: 'campaign not found' });
+      const accountId = aliasVal(campaign, 'accountId');
+      if (!requireAccount(req, res, accountId)) return;
+      if (req.method === 'DELETE'){
+        db.prepare('DELETE FROM team_note_files WHERE accountid = ? AND campaignid = ? AND id = ?').run(accountId, campaignId, decodeURIComponent(parts[4]));
+        return sendJson(res, 200, { deleted: true });
+      }
+      if (req.method === 'GET'){
+        const f = db.prepare('SELECT name, mime, data FROM team_note_files WHERE accountid = ? AND campaignid = ? AND id = ?').get(accountId, campaignId, decodeURIComponent(parts[4]));
+        if (!f) return sendJson(res, 404, { error: 'That file is no longer available.' });
+        const buf = Buffer.from(f.data, 'base64');
+        res.writeHead(200, { 'Content-Type': f.mime, 'Content-Disposition': 'attachment; filename="' + String(f.name).replace(/[^A-Za-z0-9 ._()-]/g, '_') + '"', 'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'no-store' });
+        return res.end(buf);
+      }
+      const body = (await readBody(req, 3000000)) || {};
+      const name = String(body.name || '').replace(/[\\/\x00-\x1f"]/g, '_').trim().slice(-120);
+      const ext = (name.match(/\.([A-Za-z0-9]+)$/) || [])[1];
+      const mime = ext && Object.prototype.hasOwnProperty.call(TEAM_FILE_TYPES, ext.toLowerCase()) ? TEAM_FILE_TYPES[ext.toLowerCase()] : null;
+      if (!mime) return sendJson(res, 400, { error: 'Attach a PDF, image, Word, Excel, PowerPoint, CSV or text file.' });
+      const data = String(body.data || '');
+      const size = Buffer.from(data, 'base64').length;
+      if (!size) return sendJson(res, 400, { error: 'That file is empty.' });
+      if (size > 2 * 1024 * 1024) return sendJson(res, 413, { error: 'Files can be up to 2 MB.' });
+      const id = generateId('TMF');
+      db.prepare('INSERT INTO team_note_files (id, accountid, campaignid, name, mime, size, data, createdat) VALUES (?,?,?,?,?,?,?,?)').run(id, accountId, campaignId, name, mime, size, data, new Date().toISOString());
+      return sendJson(res, 200, { id, name, size });
+    }
+
     if (req.method === 'POST' && parts.length === 4 && parts[0] === 'api' && parts[1] === 'campaigns' && parts[3] === 'landing-page-audit'){
       const campaignId = decodeURIComponent(parts[2]);
       const campaign = db.prepare('SELECT * FROM campaigns WHERE id = ?').get(campaignId);
@@ -54315,6 +54351,13 @@ Submit your response via the campaign_intake_turn tool.`;
       if (!requireAccount(req, res, campaign.accountId)) return;
       const url = campaign.campaignUrl;
       if (!url) return sendJson(res, 400, { error: 'This campaign has no Campaign URL set yet.' });
+      // No copy on the campaign: the page is not scanned and nothing is scored. Saved so it replaces any earlier write-up.
+      if (!campaignApprovedCopyText(campaign).text){
+        const msg = 'Copy was not included in this campaign. We did not scan the landing page for campaign alignment.';
+        const skipped = { fetchOk: false, notScanned: true, url, fetchError: msg, runAt: new Date().toISOString(), explanation: { lines: [msg], recommendations: [] } };
+        try { db.prepare('UPDATE campaigns SET landingPageAuditJson = ?, landingPageAuditAt = ? WHERE id = ?').run(JSON.stringify(skipped), skipped.runAt, campaignId); } catch (e){}
+        return sendJson(res, 200, skipped);
+      }
       let pageHtml, fetchError = null;
       try {
         const controller = new AbortController();
@@ -54335,13 +54378,10 @@ Submit your response via the campaign_intake_turn tool.`;
       const page = extractLandingPageContent(pageHtml, url);
       // Every step is bounded so one slow call can never leave the request hanging until the gateway cuts it off.
       const bounded = (p, ms, fallback) => Promise.race([Promise.resolve(p).catch(e => fallback(e)), new Promise(r => setTimeout(() => r(fallback(new Error('timed out'))), ms))]);
-      // No copy on the campaign means no score of any kind. The page is still read for its link and call to action.
-      const noCopy = !campaignApprovedCopyText(campaign).text;
-      const unscored = () => Promise.resolve({ score: null, note: 'Not scored: no copy exists for this campaign.' });
       const [ctaLinkCheck, contentRelevance, imageRelevance, copyMatch] = await Promise.all([
         page.cta && page.cta.href ? bounded(checkLinkResolves(page.cta.href), 20000, () => ({ ok: false, status: null, error: 'timed out' })) : Promise.resolve(null),
-        bounded(noCopy ? unscored() : scoreContentRelevance(page, campaign), 45000, () => ({ score: null, note: 'Content scoring did not finish in time.' })),
-        bounded(noCopy ? unscored() : scoreImageRelevance(page.heroImageUrl, campaign), 45000, () => ({ score: null, note: 'Image scoring did not finish in time.' })),
+        bounded(scoreContentRelevance(page, campaign), 45000, () => ({ score: null, note: 'Content scoring did not finish in time.' })),
+        bounded(scoreImageRelevance(page.heroImageUrl, campaign), 45000, () => ({ score: null, note: 'Image scoring did not finish in time.' })),
         bounded(scoreLandingCopyMatch(page, campaign), 45000, () => ({ score: null, method: null, note: 'The copy match did not finish in time. Try again.' }))
       ]);
       const ctaPath = ctaPathCoherence(page.cta && page.cta.href, campaign.conversionType);
