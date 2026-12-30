@@ -20444,8 +20444,10 @@ function buildAccountSignals(accountId, now){
 // ---- Agent recommendations (Todd, 2026-12-29): one playbook set, one approval card (problem, value, difficulty, steps), one record of the
 // decision and the result. Findings come from the change check above, so every agent works from the same numbers. No model call.
 // Approved work goes onto the existing project list. Playbooks are versioned here; a change to them is a new version a person has reviewed.
-const AGENT_PLAYBOOK_VERSION = '2026-12-29.1';
-const AGENT_NAMES = { search: 'Search Everywhere', data: 'Data Scientist' };
+const AGENT_PLAYBOOK_VERSION = '2026-12-29.2';
+const AGENT_NAMES = { search: 'Search Everywhere', data: 'Data Scientist', social: 'Social' };
+// Where a written follow-up usually helps: the Copywriter agent drafts it in CX Inspiration after approval.
+const AGENT_COPY_AREAS = ['search', 'leads', 'bookings', 'calls'];
 const AGENT_PLAYBOOKS = {
   search: { agent: 'search', down: { title: 'Win back', difficulty: 3, steps: ['Open Search Everywhere and list the search terms and pages that lost the most clicks.', 'For each page, check that it still loads, is still in Google and still answers the search.', 'Update the top three pages: a clearer title, a direct answer near the top and current details.', 'Check the same terms again in four weeks and record what moved.'] },
     up: { title: 'Build on', difficulty: 2, steps: ['List the search terms and pages that gained the most clicks.', 'Add a clear next step (call, form or offer) to each of those pages.', 'Write one more page that answers the closest related question.', 'Check the same terms again in four weeks and record what moved.'] } },
@@ -20460,6 +20462,12 @@ const AGENT_PLAYBOOKS = {
   media: { agent: 'data', down: { title: 'Confirm the change in', difficulty: 1, steps: ['Confirm the media upload is complete for the month.', 'Check the channels and publishers named above against the plan.', 'If the pause was not planned, restart it.', 'Check the result measures for the same month.'] },
     up: { title: 'Check the return on', difficulty: 2, steps: ['Confirm the spend against the approved plan.', 'Compare leads and transactions for the same month with a usual month.', 'Keep, cut or test the added spend based on that comparison.', 'Record the decision here.'] } }
 };
+function agentAreaOf(measure){
+  if (/^Unpaid Google/.test(measure)) return 'search';
+  if (/leads$/.test(measure)) return 'leads';
+  if (/^(Transactions|Gross revenue|Average gross revenue per guest|Direct transactions)$/.test(measure)) return 'bookings';
+  return measure === 'Direct calls' ? 'calls' : '';
+}
 const AGENT_DIFFICULTY = d => d <= 2 ? 'Easy' : d === 3 ? 'Moderate' : 'Hard';
 createTableIfNeeded(`
   CREATE TABLE IF NOT EXISTS agent_decisions (
@@ -20488,14 +20496,32 @@ function agentRecommendations(accountId){
     // "Not now" holds the same measure and direction back for 90 days.
     if (rows.some(r => r.decision === 'notnow' && r.measure === it.name && !!Number(r.up) === !!it.up && now - Date.parse(r.decidedat) < 90 * 86400000)) return;
     const p = it.up ? book.up : book.down;
-    list.push({ key, agent: AGENT_NAMES[book.agent], title: p.title + ' ' + it.name.charAt(0).toLowerCase() + it.name.slice(1), problem: it.headline, detail: it.points || [], value: agentValueText(it, sig), difficulty: AGENT_DIFFICULTY(p.difficulty), steps: p.steps, _it: it, _agent: book.agent, _difficulty: p.difficulty });
+    list.push({ key, agent: AGENT_NAMES[book.agent], title: p.title + ' ' + it.name.charAt(0).toLowerCase() + it.name.slice(1), problem: it.headline, detail: it.points || [], value: agentValueText(it, sig), difficulty: AGENT_DIFFICULTY(p.difficulty), steps: p.steps, copy: AGENT_COPY_AREAS.includes(it.area), _it: it, _agent: book.agent, _difficulty: p.difficulty });
   });
+  // Social: the open items on the Meta plan, so there is one decision whether it is made here or on that page.
+  const meta = {};
+  try {
+    if (db.prepare('SELECT 1 FROM account_meta_daily WHERE accountid = ? LIMIT 1').get(accountId)){
+      let n = 0;
+      (metaOptimizePlan(accountId).items || []).forEach(m => {
+        meta['social|' + m.key] = m;
+        const key = 'social|' + m.key;
+        if (m.status !== 'proposed' || n >= 3 || rows.some(r => r.reckey === key)) return;
+        n++;
+        const d = m.effort === 'Low' ? 2 : m.effort === 'High' ? 4 : 3;
+        list.push({ key, agent: AGENT_NAMES.social, title: m.title, problem: m.why, detail: m.risk ? ['Risk: ' + m.risk] : [], value: 'No dollar estimate. ' + (m.expect || ''), difficulty: AGENT_DIFFICULTY(d), steps: m.steps, copy: m.kind === 'creative', _meta: m, _agent: 'social', _difficulty: d });
+      });
+    }
+  } catch (e){ console.warn('[agents] social:', e && e.message); }
   // Results: once the project is marked Done, compare the measure in a later full month.
   const projects = {}; try { db.prepare('SELECT id, status, updated FROM marketing_projects WHERE accountId = ?').all(accountId).forEach(r => { projects[r.id] = r; }); } catch (e){}
   const fmt = (v, isMoney) => (isMoney ? '$' : '') + Math.round(v).toLocaleString('en-US');
   const record = rows.map(r => {
     const pr = r.projectid ? projects[r.projectid] : null;
     let result = r.resulttext || '';
+    const m = meta[r.reckey];
+    if (m && m.verdict) result = META_VERDICT_TEXT[m.verdict] ? 'On the Meta plan: ' + META_VERDICT_TEXT[m.verdict] + '.' + (m.lesson ? ' ' + m.lesson : '') : '';
+    else if (m && r.decision === 'approved') result = m.status === 'applied' ? (m.measure ? m.measure.note : 'Marked as made in Meta.') : 'Mark it made on the Meta plan so it can be measured.';
     if (!result && r.decision === 'approved' && pr && pr.status === 'Done'){
       const cur = (sig.measures || {})[r.measure], seen = Date.parse('1 ' + sig.month + ' UTC'), done = new Date(pr.updated);
       // only a month that began after the work was finished counts
@@ -20505,26 +20531,34 @@ function agentRecommendations(accountId){
         try { db.prepare('UPDATE agent_decisions SET resulttext = ? WHERE id = ? AND accountid = ?').run(result, r.id, accountId); } catch (e){}
       }
     }
-    return { key: r.reckey, agent: AGENT_NAMES[r.agent] || r.agent, title: r.title, decision: r.decision === 'approved' ? 'Approved' : 'Not now', reason: r.reason || '', by: r.decidedby || '', at: r.decidedat, status: pr ? pr.status : '', result };
+    return { key: r.reckey, agent: AGENT_NAMES[r.agent] || r.agent, title: r.title, decision: r.decision === 'approved' ? 'Approved' : 'Not now', reason: r.reason || '', by: r.decidedby || '', at: r.decidedat, status: pr ? pr.status : '', result, projectId: r.projectid || '', copy: !!r.projectid && (r.agent === 'social' ? /creative/.test(r.reckey) : AGENT_COPY_AREAS.includes(agentAreaOf(String(r.measure || '')))) };
   });
   return { month: sig.month, playbook: AGENT_PLAYBOOK_VERSION, list, record };
 }
 function agentDecide(accountId, key, decision, reason, who){
   const rec = agentRecommendations(accountId).list.find(x => x.key === key);
   if (!rec) return { error: 'That recommendation is no longer open. Refresh the page.' };
-  const it = rec._it, now = new Date().toISOString();
+  const m = rec._meta, it = rec._it || { name: 'meta:' + m.key, up: false, value: null, usual: null }, now = new Date().toISOString();
   let projectId = null;
   if (decision === 'approved'){
     const source = 'agent:' + key, ex = db.prepare('SELECT id FROM marketing_projects WHERE accountId = ? AND sourcekey = ?').get(accountId, source);
     projectId = ex ? ex.id : generateId('MPJ');
     if (!ex){
-      const notes = [rec.problem].concat(rec.detail, 'Value: ' + rec.value, 'Difficulty: ' + rec.difficulty).join(' ').slice(0, 1000);
+      const notes = [rec.problem].concat(rec.detail, 'Value: ' + rec.value, 'Difficulty: ' + rec.difficulty, 'Steps:', rec.steps.map((x, i) => (i + 1) + '. ' + x)).flat().join(' ').slice(0, 4000);
       db.prepare('INSERT INTO marketing_projects (id, accountId, name, supports, assettypes, delivery, productgroup, creativegroup, impact, effort, urgency, status, owner, notes, createdby, created, updated, area) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
         .run(projectId, accountId, rec.title.slice(0, 120), 'Recommended by the ' + rec.agent + ' agent', '', '', '', '', null, rec._difficulty, null, 'Backlog', '', notes, who || '', now, now, rec._agent === 'search' ? 'search' : 'project');
       db.prepare('UPDATE marketing_projects SET sourcekey = ? WHERE id = ? AND accountId = ?').run(source, projectId, accountId);
       rec.steps.forEach((t, i) => db.prepare('INSERT INTO marketing_project_tasks (id, accountId, projectid, title, status, assignee, due, created, updated) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
-        .run(generateId('MPT'), accountId, projectId, t.slice(0, 160), 'To do', '', '', new Date(Date.parse(now) + i).toISOString(), now));
+        .run(generateId('MPT'), accountId, projectId, t.slice(0, 300), 'To do', '', '', new Date(Date.parse(now) + i).toISOString(), now));
     }
+  }
+  if (m){
+    const status = decision === 'approved' ? 'approved' : 'dismissed';
+    const testId = decision === 'approved' && m.test && !m.testId ? metaDraftTest(accountId, m, who) : (m.testId || null);
+    db.prepare(`INSERT INTO meta_action_state (accountid, key, status, note, decidedby, decidedat, testid, title) VALUES (?,?,?,?,?,?,?,?)
+      ON CONFLICT(accountid, key) DO UPDATE SET status=excluded.status, note=excluded.note, decidedby=excluded.decidedby, decidedat=excluded.decidedat, testid=excluded.testid, title=excluded.title`)
+      .run(accountId, m.key, status, reason || null, who || null, now, testId, m.title);
+    try { aiBrainCtxSet('acct:' + accountId + ':metaplan', null); } catch (e){}
   }
   db.prepare('INSERT INTO agent_decisions (id, accountid, reckey, agent, playbook, month, measure, up, title, decision, reason, decidedby, decidedat, projectid, value, usual) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
     .run(generateId('AGD'), accountId, key, rec._agent, AGENT_PLAYBOOK_VERSION, key.split('|')[0], it.name, it.up ? 1 : 0, rec.title, decision, reason || '', who || '', now, projectId, it.value, it.usual);
@@ -21944,7 +21978,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-sepack-169';
+const BUILD_STAMP = '2026-12-31-sepack-170';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -32487,6 +32521,13 @@ function metaOptimizePlan(accountId){
     readiness: { setupPulled, adsPulled: adCount > 0, ageDeliveryPulled: ageTotal > 0, regionDeliveryPulled: regTotal > 0, audienceModel: ep.has, leadQuality: lq.meta.leads > 0, markets: markets.length > 0,
       writeAccess: false, writeNote: 'The Meta connection is read-only. Verilume prepares each change and records your approval; you make it in Ads Manager (about two minutes each), mark it done, and Verilume measures what happened. Automatic changes would need a separate write permission from Meta, which is your decision and the client\'s.' },
     setup, evidence, gaps, items, regionRows: divRows, relevance: rel };
+}
+function metaDraftTest(accountId, item, who){
+  try { const testId = generateId('TST'), now = new Date().toISOString();
+    db.prepare('INSERT INTO media_tests (id, accountid, testtype, name, hypothesis, primarykpi, mdepct, variantsjson, detailsjson, startdate, enddate, status, decision, learning, campaignid, createdby, createdat, updatedat) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
+      .run(testId, accountId, item.test.testType, item.test.name.slice(0, 160), item.test.hypothesis.slice(0, 2000), item.test.primaryKpi.slice(0, 80), null, JSON.stringify(item.test.variants || []), JSON.stringify({ source: 'meta-optimize', steps: item.steps }), null, null, 'draft', '', null, null, who || 'Verilume', now, now);
+    return testId;
+  } catch (e){ console.warn('[meta-optimize] draft test not created:', e.message); return null; }
 }
 function metaBaseline(accountId){
   const to = pdAddDays(pdToday(), -1), from = pdAddDays(to, -13); const acc = metaAcc(); const adMap = metaAdMap(accountId);
@@ -52710,12 +52751,7 @@ Submit your response via the campaign_intake_turn tool.`;
       }
       const status = action === 'approve' ? 'approved' : action === 'dismiss' ? 'dismissed' : action === 'applied' ? 'applied' : action === 'result' ? 'closed' : 'proposed';
       let testId = prev.testid || null, baseline = prev.baselinejson || null, appliedAt = prev.appliedat || null;
-      if (action === 'approve' && item.test && !testId){
-        try { testId = generateId('TST');
-          db.prepare('INSERT INTO media_tests (id, accountid, testtype, name, hypothesis, primarykpi, mdepct, variantsjson, detailsjson, startdate, enddate, status, decision, learning, campaignid, createdby, createdat, updatedat) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
-            .run(testId, accountId, item.test.testType, item.test.name.slice(0, 160), item.test.hypothesis.slice(0, 2000), item.test.primaryKpi.slice(0, 80), null, JSON.stringify(item.test.variants || []), JSON.stringify({ source: 'meta-optimize', steps: item.steps }), null, null, 'draft', '', null, null, who || 'Verilume', now, now);
-        } catch (e){ testId = null; console.warn('[meta-optimize] draft test not created:', e.message); }
-      }
+      if (action === 'approve' && item.test && !testId) testId = metaDraftTest(accountId, item, who);
       if (action === 'applied'){ appliedAt = now; baseline = JSON.stringify(metaBaseline(accountId)); }
       let resultJson = prev.resultjson || null, lessonTxt = prev.lesson || null, closedAt = prev.closedat || null;
       if (action === 'result'){
@@ -65597,7 +65633,7 @@ Submit the rewritten copy with the submit_copy tool.`;
     if ((req.method === 'GET' || req.method === 'POST') && parts.length === 4 && parts[0] === 'api' && parts[1] === 'accounts' && parts[3] === 'agent-recommendations'){
       const accountId = decodeURIComponent(parts[2]);
       if (!requireAccount(req, res, accountId)) return;
-      const out = () => { const r = agentRecommendations(accountId); r.list = r.list.map(x => { const y = Object.assign({}, x); delete y._it; delete y._agent; delete y._difficulty; return y; }); return r; };
+      const out = () => { const r = agentRecommendations(accountId); r.list = r.list.map(x => { const y = Object.assign({}, x); delete y._it; delete y._meta; delete y._agent; delete y._difficulty; return y; }); return r; };
       try {
         if (req.method === 'GET') return sendJson(res, 200, out());
         const b = (await readBody(req)) || {}, decision = String(b.decision || ''), reason = String(b.reason || '').trim().slice(0, 300);
