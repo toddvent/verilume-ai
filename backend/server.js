@@ -22785,7 +22785,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-sepack-189';
+const BUILD_STAMP = '2026-12-31-sepack-190';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -25070,7 +25070,24 @@ function pdfDrawChart(chart, out, y, W, M, clean, esc){
   raw('0 0 0 rg 0 0 0 RG');
 }
 // A small dependency-free PDF writer: Helvetica text on Letter pages, tables wrapped in columns.
-function cardToPdf(x, chart){
+// Report charts arrive from the portal as JPEG pictures. Only real JPEGs, with a cap on count and size.
+function pdfJpegs(list){
+  const out = []; let total = 0;
+  (Array.isArray(list) ? list : []).slice(0, 24).forEach(item => {
+    try {
+      const b = Buffer.from(String(item && item.data || '').replace(/^data:image\/jpeg;base64,/, ''), 'base64');
+      if (b.length < 100 || b[0] !== 0xFF || b[1] !== 0xD8 || total + b.length > 12_000_000) return;
+      for (let p = 2; p + 9 < b.length; ){
+        if (b[p] !== 0xFF) return;
+        const m = b[p + 1];
+        if (m >= 0xC0 && m <= 0xC3){ const h = b.readUInt16BE(p + 5), w = b.readUInt16BE(p + 7); if (w > 0 && h > 0 && b[p + 9] === 3){ total += b.length; out.push({ b, w, h }); } return; }
+        p += 2 + b.readUInt16BE(p + 2);
+      }
+    } catch (e){}
+  });
+  return out;
+}
+function cardToPdf(x, chart, images){
   const W = 792, H = 612, M = 40; // landscape Letter
   const map = { '—': '-', '–': '-', '·': '-', '÷': '/', '‘': "'", '’': "'", '“': '"', '”': '"', '…': '...' };
   const clean = s => String(s == null ? '' : s).replace(/[–—·÷‘’“”…]/g, ch => map[ch]).replace(/[^\x20-\x7e\xa0-\xff]/g, '?');
@@ -25091,7 +25108,17 @@ function cardToPdf(x, chart){
     const CH = 250; if (y < M + CH) newPage();
     try { pdfDrawChart(chart, pages[pages.length - 1], y, W, M, clean, esc); y -= CH; } catch (e){ console.warn('pdf chart skipped:', e.message); }
   }
+  const pics = pdfJpegs(images);
+  pics.forEach((im, i) => {
+    const k = Math.min((W - 2 * M) / im.w, (H - 2 * M) / im.h, 0.75);
+    const w = im.w * k, h = im.h * k;
+    if (y - h < M) newPage();
+    pages[pages.length - 1].push(`q ${w.toFixed(1)} 0 0 ${h.toFixed(1)} ${M} ${(y - h).toFixed(1)} cm /Im${i} Do Q`);
+    y -= h + 10;
+  });
+  if (pics.length) y -= 6;
   x.tables.forEach(t => {
+    if (y < M + 70) newPage();   // keep a table's title with its first rows
     line(t.name, 12, true, 6);
     const n = t.columns.length; const first = n > 6 ? 70 : 150; const wNote = t.columns.some(c => c.h === 'Note') ? 210 : 0;
     const rest = (W - 2 * M - first - wNote) / Math.max(1, n - 1 - (wNote ? 1 : 0));
@@ -25112,9 +25139,10 @@ function cardToPdf(x, chart){
   const objs = []; const add = s => { objs.push(s); return objs.length; };
   const catalog = add(''); const pagesObj = add(''); const f1 = add('<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>'); const f2 = add('<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>');
   const kids = [];
+  const imgRefs = pics.map((im, i) => `/Im${i} ${add(`<< /Type /XObject /Subtype /Image /Width ${im.w} /Height ${im.h} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${im.b.length} >>\nstream\n${im.b.toString('latin1')}\nendstream`)} 0 R`).join(' ');
   pages.forEach(p => {
     const body = p.join('\n'); const cs = add(`<< /Length ${Buffer.byteLength(body, 'latin1')} >>\nstream\n${body}\nendstream`);
-    kids.push(add(`<< /Type /Page /Parent ${pagesObj} 0 R /MediaBox [0 0 ${W} ${H}] /Resources << /Font << /F1 ${f1} 0 R /F2 ${f2} 0 R >> >> /Contents ${cs} 0 R >>`));
+    kids.push(add(`<< /Type /Page /Parent ${pagesObj} 0 R /MediaBox [0 0 ${W} ${H}] /Resources << /Font << /F1 ${f1} 0 R /F2 ${f2} 0 R >>${imgRefs ? ` /XObject << ${imgRefs} >>` : ''} >> /Contents ${cs} 0 R >>`));
   });
   objs[catalog - 1] = `<< /Type /Catalog /Pages ${pagesObj} 0 R >>`;
   objs[pagesObj - 1] = `<< /Type /Pages /Kids [${kids.map(k => k + ' 0 R').join(' ')}] /Count ${kids.length} >>`;
@@ -52521,7 +52549,7 @@ async function handleRequestInner(req, res) {
     }
 
     // GET /api/accounts/:id/analytics/export?card=spend|revenue|roas|cac|strategy-kpis&format=xlsx|csv|pdf
-    if (req.method === 'GET' && parts.length === 5 && parts[0] === 'api' && parts[1] === 'accounts' && parts[3] === 'analytics' && parts[4] === 'export'){
+    if ((req.method === 'GET' || req.method === 'POST') && parts.length === 5 && parts[0] === 'api' && parts[1] === 'accounts' && parts[3] === 'analytics' && parts[4] === 'export'){
       const accountId = decodeURIComponent(parts[2]);
       if (!requireAccount(req, res, accountId)) return;
       const qs = Object.fromEntries(new URL(req.url, 'http://x').searchParams.entries());
@@ -52535,7 +52563,7 @@ async function handleRequestInner(req, res) {
         if (format === 'csv'){ res.writeHead(200, { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename="${base}.csv"` }); return res.end(cardToCsv(x)); }
         if (format === 'json') return sendJson(res, 200, cardToJson(x));
         if (format === 'pptx'){ const pb = await cardToPptx(x); res.writeHead(200, { 'Content-Type': 'application/vnd.openxmlformats-officedocument.presentationml.presentation', 'Content-Disposition': `attachment; filename="${base}.pptx"` }); return res.end(pb); }
-        if (format === 'pdf'){ res.writeHead(200, { 'Content-Type': 'application/pdf', 'Content-Disposition': `attachment; filename="${base}.pdf"` }); return res.end(cardToPdf(x)); }
+        if (format === 'pdf'){ res.writeHead(200, { 'Content-Type': 'application/pdf', 'Content-Disposition': `attachment; filename="${base}.pdf"` }); return res.end(cardToPdf(x, null, req.method === 'POST' ? ((await readBody(req, 20_000_000)) || {}).images : null)); }
         const buf = await cardToXlsx(x);
         res.writeHead(200, { 'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'Content-Disposition': `attachment; filename="${base}.xlsx"` });
         return res.end(Buffer.from(buf));
@@ -52886,7 +52914,7 @@ async function handleRequestInner(req, res) {
         const base = `${x.fileSlug}-${new Date().toISOString().slice(0, 10)}`;
         if (format === 'csv'){ res.writeHead(200, { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename="${base}.csv"` }); return res.end(cardToCsv(x)); }
         if (format === 'pptx'){ const pb = await cardToPptx(x); res.writeHead(200, { 'Content-Type': 'application/vnd.openxmlformats-officedocument.presentationml.presentation', 'Content-Disposition': `attachment; filename="${base}.pptx"` }); return res.end(Buffer.from(pb)); }
-        if (format === 'pdf'){ res.writeHead(200, { 'Content-Type': 'application/pdf', 'Content-Disposition': `attachment; filename="${base}.pdf"` }); return res.end(cardToPdf(x)); }
+        if (format === 'pdf'){ res.writeHead(200, { 'Content-Type': 'application/pdf', 'Content-Disposition': `attachment; filename="${base}.pdf"` }); return res.end(cardToPdf(x, null, b.images)); }
         const buf = await cardToXlsx(x);
         res.writeHead(200, { 'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'Content-Disposition': `attachment; filename="${base}.xlsx"` });
         return res.end(Buffer.from(buf));
