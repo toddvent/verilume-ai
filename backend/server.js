@@ -8991,6 +8991,27 @@ createTableIfNeeded(`CREATE TABLE IF NOT EXISTS team_note_files (
 createTableIfNeeded(`CREATE TABLE IF NOT EXISTS team_general_notes (
   id TEXT PRIMARY KEY, accountid TEXT NOT NULL, memberid TEXT, author TEXT, body TEXT NOT NULL, detail TEXT, createdat TEXT
 )`);
+const teamMailSent = new Map();   // one email per person per 5 minutes, to protect the monthly allowance
+function teamMessageEmail(accountId, senderId, body){
+  const to = String(body.to || '').trim().toLowerCase();
+  if (!to) return false;
+  let m = null;
+  try {
+    m = db.prepare("SELECT id, name, email, status, accessExpiresAt FROM team_members WHERE accountId = ?").all(accountId).find(x => String(x.name || '').trim().toLowerCase() === to
+      && (x.status || 'active') !== 'inactive' && !(aliasVal(x, 'accessExpiresAt') && Date.parse(aliasVal(x, 'accessExpiresAt')) < Date.now()));
+  } catch (e){ console.warn('[team-message] recipient lookup:', e.message); }
+  if (!m || !m.email || (senderId && m.id === senderId)) return false;
+  const key = accountId + ':' + m.id;
+  if (Date.now() - (teamMailSent.get(key) || 0) < 5 * 60000) return false;
+  teamMailSent.set(key, Date.now());
+  const clean = v => String(v || '').replace(/[<>\r\n]/g, ' ').trim().slice(0, 120);
+  const from = clean(body.from) || 'A teammate', about = clean(body.about);
+  const link = (process.env.PUBLIC_BASE_URL || 'https://verilume.ai').replace(/\/+$/, '') + '/portal.html?accountId=' + encodeURIComponent(accountId) + '&teammsg=1';
+  const text = from + (body.reply ? ' replied to you' : ' sent you a message') + (about ? ' about ' + about : '') + '.\n\nSign in to read it:\n' + link;
+  sendTransactionalEmail({ to: m.email, subject: from + (body.reply ? ' replied to you' : ' sent you a message'), textBody: text, htmlBody: '<p>' + escapeHtmlBasic(text).replace(/\n/g, '<br>') + '</p>' })
+    .catch(e => console.warn('[team-message] email:', e && e.message));
+  return true;
+}
 const TEAM_FILE_TYPES = { pdf: 'application/pdf', png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', csv: 'text/csv', txt: 'text/plain', docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation' };
 function approvalSettings(accountId){
   try { const a = db.prepare('SELECT budgetapprovaloff, copyapprovaloff FROM accounts WHERE accountId = ?').get(accountId) || {};
@@ -22764,7 +22785,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-sepack-186';
+const BUILD_STAMP = '2026-12-31-sepack-187';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -54315,6 +54336,14 @@ Submit your response via the campaign_intake_turn tool.`;
     // clarification, this round only rebuilds the Landing Page & Tracking
     // component — the separate Creative & Messaging component (Press
     // Release/Social/Email project validation) is untouched here.
+    // Email the one person a team message is addressed to (2026-12-31). Recipient comes from the account's own team list only.
+    if (req.method === 'POST' && parts.length === 4 && parts[0] === 'api' && parts[1] === 'accounts' && parts[3] === 'team-notify'){
+      const accountId = decodeURIComponent(parts[2]);
+      if (!requireAccount(req, res, accountId)) return;
+      const body = (await readBody(req, 20000)) || {};
+      return sendJson(res, 200, { emailed: teamMessageEmail(accountId, (planScenarioActor(req, accountId) || {}).id || null, body) });
+    }
+
     // Team messages that are not about one campaign (2026-12-31).
     if (parts[0] === 'api' && parts[1] === 'accounts' && parts[3] === 'team-notes' && (parts.length === 4 || parts.length === 5)){
       const accountId = decodeURIComponent(parts[2]);
@@ -54322,7 +54351,12 @@ Submit your response via the campaign_intake_turn tool.`;
       const me = (planScenarioActor(req, accountId) || {}).id || null;
       if (req.method === 'GET' && parts.length === 4){
         const rows = db.prepare('SELECT id, author, body, detail, createdat FROM team_general_notes WHERE accountid = ? ORDER BY createdat DESC LIMIT 200').all(accountId);
-        return sendJson(res, 200, { notes: rows.map(r => { let d = null; try { d = r.detail ? JSON.parse(r.detail) : null; } catch (e){} return { id: r.id, author: r.author, text: r.body, detail: d, ts: Date.parse(r.createdat), tab: 'team' }; }) });
+        // Campaign team messages too, so an open portal can show new ones without a reload.
+        const campaigns = {};
+        db.prepare('SELECT id, activityNotesJson FROM campaigns WHERE accountId = ? AND activityNotesJson LIKE ?').all(accountId, '%"team"%').forEach(c => {
+          try { const w = JSON.parse(aliasVal(c, 'activityNotesJson') || '{}').workspace; if (Array.isArray(w)){ const t = w.filter(n => n && n.tab === 'team' && n.text); if (t.length) campaigns[c.id] = t; } } catch (e){}
+        });
+        return sendJson(res, 200, { campaigns, notes: rows.map(r => { let d = null; try { d = r.detail ? JSON.parse(r.detail) : null; } catch (e){} return { id: r.id, author: r.author, text: r.body, detail: d, ts: Date.parse(r.createdat), tab: 'team' }; }) });
       }
       if (req.method === 'POST' && parts.length === 4){
         const body = (await readBody(req, 100000)) || {};
