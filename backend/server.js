@@ -20467,7 +20467,7 @@ function buildAccountSignals(accountId, now){
 // decision and the result. Findings come from the change check above, so every agent works from the same numbers. No model call.
 // Approved work goes onto the existing project list. Playbooks are versioned here; a change to them is a new version a person has reviewed.
 const AGENT_PLAYBOOK_VERSION = '2026-12-29.3';
-const AGENT_NAMES = { search: 'Search Everywhere', data: 'Data Scientist', social: 'Social', pr: 'PR & Reputation' };
+const AGENT_NAMES = { search: 'Search Everywhere', data: 'Data Scientist', social: 'Social', pr: 'PR & Reputation', ads: 'Paid Media', auto: 'Automation' };
 // Where a written follow-up usually helps: the Copywriter agent drafts it in CX Inspiration after approval.
 const AGENT_COPY_AREAS = ['search', 'leads', 'bookings', 'calls'];
 const AGENT_PLAYBOOKS = {
@@ -20650,6 +20650,196 @@ function agentReleaseFixes(title, copy, seed){
   if (!/["\u201C\u201D]/.test(text)) out.push('Add a short quote from a named person.');
   return out;
 }
+// ---- Goals, competitors, campaign risk, automation and location findings (2026-12-31). Same shape as every other
+// recommendation: the problem, the value, the difficulty and plain steps; approval makes a project with subtasks.
+function agentOpsIdeas(accountId, rows){
+  const out = [], now = Date.now(), today = pdToday();
+  const money = v => '$' + Math.round(v).toLocaleString('en-US'), int = v => Math.round(v).toLocaleString('en-US');
+  const MON = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+  const day = d => { const x = String(d || '').slice(0, 10); return /^\d{4}-\d{2}-\d{2}$/.test(x) ? MON[Number(x.slice(5, 7)) - 1] + ' ' + Number(x.slice(8)) : x; };
+  const add = o => {
+    if (rows.some(r => r.reckey === o.key)) return false;
+    if (rows.some(r => r.decision === 'notnow' && r.measure === o.measure && now - Date.parse(r.decidedat) < (o.hold || 90) * 86400000)) return false;
+    out.push({ key: o.key, agent: o.agent, title: o.title.slice(0, 120), problem: o.problem, detail: o.detail || [], value: o.value, difficulty: o.difficulty, sure: o.sure, steps: o.steps, copy: false, testNote: '',
+      _it: { name: o.measure, up: false, value: o.num == null ? null : o.num, usual: o.usual == null ? null : o.usual }, _agent: o.who, _difficulty: o.difficulty === 'Easy' ? 2 : o.difficulty === 'Moderate' ? 3 : 4 });
+    return true;
+  };
+  const part = (name, fn) => { try { fn(); } catch (e){ console.warn('[agents] ' + name + ':', e && e.message); } };
+
+  // Goals: behind the annual plan, over the same months, by more than 10%.
+  part('goals', () => {
+    const y = Number(today.slice(0, 4)), done = Number(today.slice(5, 7)) - 1;   // complete months this year
+    if (done < 1 || !db.prepare("SELECT 1 AS x FROM account_annual_plan WHERE accountId = ? AND year = ? AND kind = 'target' LIMIT 1").get(accountId, y)) return;
+    const found = gpCached('agoal|' + accountId + '|' + today + consSuffix(), 600000, () => {
+      const D = r1Data(accountId), res = [];
+      const lastOf = list => list.reduce((m, r) => Number(r.year) === y && Number(r.month) <= done && Number(r.month) > m ? Number(r.month) : m, 0);
+      const last = { revenue: lastOf(D.tx.filter(r => Number(r.rv) > 0)), transactions: lastOf(D.tx.filter(r => Number(r.t) > 0)), leads: lastOf(D.leads.filter(r => Number(r.c) > 0)),
+        users: D.ga4.reduce((m, r) => { const mm = Number(r.day.slice(5, 7)); return Number(r.day.slice(0, 4)) === y && mm <= done && Number(r.day.slice(8)) >= 26 && mm > m ? mm : m; }, 0) };
+      Object.keys(last).forEach(k => {
+        const m = last[k]; if (!m || m < done - 2) return;   // the data is too old to judge the goal
+        const w = r1Window(D, y + '-01-01', y + '-' + String(m).padStart(2, '0') + '-' + String(r1Dim(y, m)).padStart(2, '0'));
+        const a = w.actual[k], p = w.plan[k];
+        if (a == null || !(p > 0) || a >= p * 0.9) return;
+        res.push({ k, m, a, p, spend: w.actual.budget, spendPlan: w.plan.budget, perTx: w.plan.revenue > 0 && w.plan.transactions > 0 ? w.plan.revenue / w.plan.transactions : null });
+      });
+      return res;
+    });
+    const NAME = { revenue: 'sales and marketing revenue', transactions: 'transactions', leads: 'leads', users: 'website users' };
+    found.forEach(g => {
+      const gap = g.p - g.a, pct = Math.round(gap / g.p * 100), f = g.k === 'revenue' ? money : int;
+      const detail = [];
+      if (g.spend != null && g.spendPlan > 0) detail.push('Media spend for the same months is ' + Math.round(g.spend / g.spendPlan * 100) + '% of plan.');
+      add({ key: 'goal|' + y + '-' + String(g.m).padStart(2, '0') + '|' + g.k, measure: 'goal:' + g.k, agent: 'Data Scientist', who: 'data', title: 'Close the gap to the ' + y + ' goal for ' + NAME[g.k],
+        problem: NAME[g.k].charAt(0).toUpperCase() + NAME[g.k].slice(1) + ' through ' + MON[g.m - 1] + ' are ' + f(g.a) + ' against a plan of ' + f(g.p) + ', ' + pct + '% behind.',
+        detail, value: g.k === 'revenue' ? money(gap) + ' behind plan.' : g.k === 'transactions' && g.perTx ? 'About ' + money(gap * g.perTx) + ' behind plan, at the planned revenue per transaction.' : int(gap) + ' behind plan. No dollar value.',
+        difficulty: 'Hard', sure: 'Your annual plan against your loaded results, shaped by month the same way as the Executive Scorecard.', num: g.a, usual: g.p,
+        steps: ['Open the Executive Scorecard and note which months fell short.', 'Compare media spend with the budget for those months and fix anything that did not run.',
+          'Approve any Paid Media changes waiting on this list.', 'Check the next 60 days of campaigns. If nothing supports this goal, add a campaign from Create.', 'Check the gap again when next month loads.'] });
+    });
+  });
+
+  // Competitors: a price, offer, route or ownership change in the last 14 days. One per competitor, two at most.
+  part('competitors', () => {
+    const since = new Date(now - 14 * 86400000).toISOString(), list = [];
+    db.prepare('SELECT * FROM competitor_events WHERE accountId = ? AND dismissed = 0 ORDER BY seenat DESC LIMIT 60').all(accountId)
+      .filter(r => ['promotion', 'routes', 'ownership'].indexOf(r.category) >= 0 && String(aliasVal(r, 'evdate') || aliasVal(r, 'seenat') || '') >= since.slice(0, 10))
+      .forEach(r => list.push({ id: r.id, name: aliasVal(r, 'cname'), what: r.headline, url: r.url, kind: r.category === 'promotion' ? 'offer' : r.category === 'routes' ? 'route change' : 'ownership change' }));
+    try {
+      db.prepare("SELECT * FROM competitor_weekly_log WHERE accountId = ? AND kind IN ('price','promo') AND seenat >= ? ORDER BY seenat DESC LIMIT 30").all(accountId, since)
+        .forEach(r => list.push({ id: r.id, name: aliasVal(r, 'cname'), what: r.headline, url: r.url, kind: r.kind === 'price' ? 'price change' : 'offer' }));
+    } catch (e){ /* the weekly log is optional */ }
+    const seen = new Set(); let n = 0;
+    list.forEach(c => {
+      const who = String(c.name || '').trim(); if (!who || !c.what || n >= 2 || seen.has(who)) return;
+      seen.add(who);
+      if (add({ key: 'comp|' + String(c.id).slice(0, 120), measure: ('competitor:' + who).slice(0, 180), hold: 30, agent: 'Data Scientist', who: 'data', title: 'Decide how to answer ' + who + "'s " + c.kind,
+        problem: (String(c.what).toLowerCase().indexOf(who.toLowerCase()) >= 0 ? '' : who + ': ') + String(c.what).slice(0, 220), detail: c.url ? [String(c.url).slice(0, 300)] : [], value: 'No dollar value: your data does not tie competitor activity to revenue.', difficulty: 'Moderate',
+        sure: 'Found by automated competitor monitoring. Open the source before acting.',
+        steps: ['Open the source and confirm it is current.', 'Check whether it overlaps what you sell, when you sell it, and to whom.', 'Choose one: hold, answer it in your messaging, or change your offer.',
+          'If you answer it, start a campaign from Create.', 'Check transactions four weeks later.'] })) n++;
+    });
+  });
+
+  // Campaign risk and delivery.
+  const camps = []; let due = {};
+  part('campaigns', () => {
+    db.prepare('SELECT * FROM campaigns WHERE accountId = ? AND COALESCE(cancelled, 0) = 0 AND COALESCE(isAdHoc, 0) = 0').all(accountId).forEach(c => camps.push(c));
+    voiceMostUrgent(accountId, 500).forEach(u => { due[u.campaignId] = u.assetsDue; });
+    const soon = pdAddDays(today, 30), two = pdAddDays(today, 14); let n = 0;
+    camps.slice().sort((a, b) => String(aliasVal(a, 'startDate') || '').localeCompare(String(aliasVal(b, 'startDate') || ''))).forEach(c => {
+      if (n >= 3) return;
+      const s = String(aliasVal(c, 'startDate') || '').slice(0, 10), e = String(aliasVal(c, 'endDate') || s).slice(0, 10); if (!s) return;
+      const name = c.name || c.objective || 'Untitled campaign', budget = Number(c.budget) || 0;
+      const value = budget > 0 ? money(budget) + ' of campaign budget depends on it.' : 'No dollar value: no budget is on the campaign.';
+      if (s <= today && e >= today){
+        const plan = Number(aliasVal(c, 'plannedImpressions')) || 0, got = Number(aliasVal(c, 'actualImpressions')) || 0;
+        const elapsed = (pdDaysBetween(s, today) + 1) / (pdDaysBetween(s, e) + 1);
+        if (plan > 0 && got > 0 && elapsed >= 0.25 && got < plan * elapsed * 0.75 && add({ key: 'auto|under|' + c.id, measure: ('underdelivery:' + c.id).slice(0, 180), hold: 14, agent: 'Automation', who: 'auto', title: 'Check delivery on ' + name,
+          problem: name + ' has delivered ' + int(got) + ' impressions of ' + int(plan) + ' planned, with ' + Math.round(elapsed * 100) + '% of its dates gone.', value, difficulty: 'Moderate', sure: 'Based on the latest results loaded. Confirm they are current.',
+          steps: ['Load or refresh the latest results for this campaign.', 'Ask each partner or platform why delivery is short.', 'Raise bids or widen the audience, or agree make-goods.', 'Check delivery again in one week.'] })) n++;
+        return;
+      }
+      if (s <= today || s > soon || aliasVal(c, 'trafficSentAt') || Number(aliasVal(c, 'creativeComplete')) === 1 || Number(aliasVal(c, 'historicalComplete')) === 1) return;
+      const why = [];
+      if (due[c.id] && due[c.id] < today) why.push('creative was due ' + day(due[c.id]));
+      if (s <= two && !aliasVal(c, 'pmAssetsApprovedAt')) why.push('creative assets are not approved');
+      if (!why.length) return;
+      if (add({ key: 'auto|risk|' + c.id + '|' + s, measure: ('risk:' + c.id).slice(0, 180), hold: 7, agent: 'Automation', who: 'auto', title: name + ' is at risk of missing ' + day(s),
+        problem: name + ' starts ' + day(s) + ' and ' + why.join(' and ') + '.', value, difficulty: 'Moderate', sure: 'Read from the campaign schedule and approvals.',
+        steps: ['Open the campaign and see which assets are open.', 'Give each open asset an owner and a date.', 'Approve the copy and assets, then send the package to the creative team.', 'If the date cannot be met, move it or cancel with a reason.'] })) n++;
+    });
+  });
+
+  // Connections that stopped bringing in data.
+  part('connections', () => {
+    const PRODUCT = { gsc: 'Google Search Console', ga4: 'Google Analytics', ads: 'Google Ads' }, broken = [];
+    try { db.prepare('SELECT * FROM account_google_connections WHERE accountid = ?').all(accountId).forEach(r => { if (r.status !== 'connected') broken.push({ id: r.product, name: PRODUCT[r.product] || 'Google ' + r.product, since: aliasVal(r, 'connectedat'), choose: r.status === 'choose', err: r.lasterror }); }); } catch (e){}
+    try { const r = db.prepare('SELECT * FROM account_meta_connections WHERE accountid = ?').get(accountId);
+      if (r){ const exp = String(r.tokenexpiresat || '').slice(0, 10);
+        if (r.status !== 'connected') broken.push({ id: 'meta', name: 'Meta', since: r.connectedat, err: r.lasterror });
+        else if (exp && exp >= today && exp <= pdAddDays(today, 10)) broken.push({ id: 'meta-exp', name: 'Meta', since: exp, expires: exp }); } } catch (e){}
+    try { const r = db.prepare('SELECT * FROM account_warehouse_connections WHERE account_id = ?').get(accountId); if (r && r.status === 'error') broken.push({ id: 'warehouse', name: 'Data warehouse', since: r.created_at, err: r.last_test_note }); } catch (e){}
+    broken.forEach(b => add({ key: 'auto|conn|' + b.id + '|' + String(b.since || '').slice(0, 19), measure: 'connection:' + b.id, hold: 7, agent: 'Automation', who: 'auto',
+      title: b.choose ? 'Finish connecting ' + b.name : 'Reconnect ' + b.name,
+      problem: b.expires ? 'The ' + b.name + ' login expires ' + day(b.expires) + '. Data stops arriving after that.' : b.choose ? b.name + ' is signed in, but no property or account is chosen, so no data arrives.' : b.name + ' is not bringing in data.' + (b.err ? ' ' + String(b.err).slice(0, 160) : ''),
+      value: 'No dollar value: without it, dashboards and agents work from old data.', difficulty: 'Easy', sure: 'Read from the connection status.',
+      steps: ['Open Train the Brain, then Connections.', b.choose ? 'Pick the property or account to use for ' + b.name + '.' : 'Press Reconnect for ' + b.name + ' and sign in.', 'Confirm today shows as the last pull.'] }));
+  });
+
+  // Copy and assets on their way to the creative team.
+  part('creative handoff', () => {
+    const latest = {}; db.prepare('SELECT * FROM creative_handoffs WHERE accountid = ? ORDER BY version DESC').all(accountId).forEach(h => { if (!latest[h.campaignid]) latest[h.campaignid] = h; });
+    const byId = {}; camps.forEach(c => { byId[c.id] = c; });
+    const team = creativeHandoffRecipients(accountId);
+    let lastPull = ''; try { db.prepare("SELECT createdat FROM export_fetch_log WHERE accountid = ? AND feed = 'creative'").all(accountId).forEach(r => { if (String(r.createdat) > lastPull) lastPull = String(r.createdat); }); } catch (e){}
+    const age = at => (now - Date.parse(at)) / 86400000; let n = 0, noTeam = false;
+    Object.keys(latest).forEach(id => {
+      const h = latest[id], c = byId[id]; if (!c || aliasVal(c, 'trafficSentAt') || n >= 3) return;
+      const name = c.name || c.objective || 'Untitled campaign';
+      if (h.status === 'pending_approval' && age(h.submittedat) >= 1){
+        if (add({ key: 'auto|release|' + h.id, measure: ('release-wait:' + id).slice(0, 180), hold: 7, agent: 'Automation', who: 'auto', title: 'Release creative for ' + name,
+          problem: 'The creative package for ' + name + ' has waited ' + Math.floor(age(h.submittedat)) + ' days for approval, so the creative team cannot start.', value: 'No dollar value: this protects the schedule.', difficulty: 'Easy', sure: 'Read from the package history.',
+          steps: ['Open the campaign and review the package.', 'Approve and release it, or return it with a note.'] })) n++;
+      } else if (h.status === 'approved' && age(h.decidedat) >= 2 && age(h.decidedat) <= 30){
+        if (!team.length) noTeam = true;
+        else if (!(lastPull > String(h.decidedat)) && add({ key: 'auto|pickup|' + h.id, measure: ('pickup:' + id).slice(0, 180), hold: 7, agent: 'Automation', who: 'auto', title: 'Confirm the creative team has ' + name,
+          problem: 'The package for ' + name + ' was released ' + day(h.decidedat) + ' and nobody has downloaded it.', value: 'No dollar value: this protects the schedule.', difficulty: 'Easy', sure: 'Read from the download log.',
+          steps: ['Open the campaign and copy the download page link.', 'Send it to your creative team or agency.', 'Check the download log on the Exports page.'] })) n++;
+      }
+    });
+    if (noTeam) add({ key: 'auto|team|' + today.slice(0, 7), measure: 'creative-team-access', hold: 30, agent: 'Automation', who: 'auto', title: 'Give your creative team access to released packages',
+      problem: 'Creative has been released, but no one outside your team can download it or is told when it is ready.', value: 'No dollar value: this removes manual file passing.', difficulty: 'Easy', sure: 'Read from the Team page.',
+      steps: ['Open the Team page and add your creative team or agency as a data recipient.', 'Grant them the Creative hand-off package.', 'They are emailed each time a package is approved, and download from Exports.'] });
+    let ready = 0;
+    camps.forEach(c => {
+      const s = String(aliasVal(c, 'startDate') || '').slice(0, 10);
+      if (ready >= 2 || latest[c.id] || aliasVal(c, 'trafficSentAt') || Number(c.copy_skipped) === 1 || !s || s <= today) return;
+      const b = creativeHandoffBuild(c); if (!b.assets.length || b.missing.length) return;
+      const name = c.name || c.objective || 'Untitled campaign';
+      if (add({ key: 'auto|send|' + c.id, measure: ('send:' + c.id).slice(0, 180), hold: 14, agent: 'Automation', who: 'auto', title: 'Send approved copy for ' + name + ' to the creative team',
+        problem: 'Every asset on ' + name + ' has approved copy, but it has not been sent for release. It starts ' + day(s) + '.', value: 'No dollar value: this protects the schedule.', difficulty: 'Easy', sure: 'Read from the approved assets on the campaign.',
+        steps: ['Open the campaign and send the creative package for release.', 'The CMO or an Admin approves it.', 'The creative team is emailed and downloads it from Exports.'] })) ready++;
+    });
+  });
+
+  // Meta locations that cost far more per result than the rest. A person makes this change; Verilume does not edit locations.
+  part('locations', () => {
+    if (!db.prepare('SELECT 1 AS x FROM account_meta_geo_month WHERE accountid = ? LIMIT 1').get(accountId)) return;
+    const g = metaBuildGeo(accountId, new URL('http://x/?geo=region&from=' + pdAddDays(today, -90)));
+    if (!(g.commentary || []).some(n => n.tone === 'flag')) return;   // the report only compares markets when results share one goal
+    const withRes = g.rows.filter(x => x.results), res = withRes.reduce((n, x) => n + x.results, 0); if (!(res >= 30)) return;
+    const avg = g.total / res;
+    const bad = g.rows.filter(x => (x.share || 0) >= 0.05 && ((x.results && x.costPerResult >= 1.75 * avg) || (!x.results && x.spend >= 5 * avg))).sort((a, b) => b.spend - a.spend)[0];
+    if (!bad) return;
+    add({ key: 'geo|' + today.slice(0, 7) + '|' + String(bad.geo).slice(0, 80), measure: ('geo:' + bad.geo).slice(0, 180), hold: 60, agent: 'Paid Media', who: 'ads', title: 'Cut back Meta spend in ' + bad.geo,
+      problem: bad.geo + ' took ' + money(bad.spend) + ' of Meta spend and ' + (bad.results ? 'costs ' + adMoney(bad.costPerResult) + ' a result, against ' + adMoney(avg) + ' overall.' : 'returned no results, against ' + adMoney(avg) + ' a result overall.'),
+      detail: ['Monthly location data from ' + g.months[0] + ' to ' + g.months[1] + '.'], value: money(bad.spend) + ' of spend to move to places that respond.', difficulty: 'Moderate',
+      sure: 'From Meta results, not bookings. Verilume does not change locations for you; make this one in Meta.',
+      steps: ['Open Meta Ads Manager and find the ad sets delivering in ' + bad.geo + '.', 'Exclude ' + bad.geo + ', or give it its own smaller budget.', 'Leave everything else unchanged for two weeks.', 'Compare cost per result with today.'] });
+  });
+  return out;
+}
+function creativeHandoffRecipients(accountId){
+  try {
+    return db.prepare("SELECT * FROM team_members WHERE accountId = ? AND memberkind = 'recipient'").all(accountId).filter(m => {
+      let feeds = []; try { feeds = JSON.parse(m.exportfeeds || '[]'); } catch (e){}
+      const ends = String(aliasVal(m, 'accessExpiresAt') || '').slice(0, 10);
+      return m.email && feeds.indexOf('creative') >= 0 && (m.status || 'active') === 'active' && (!ends || ends >= pdToday());
+    });
+  } catch (e){ console.warn('[creative-handoff] recipients:', e && e.message); return []; }
+}
+// The email carries no copy: the creative team signs in to get it.
+function creativeHandoffNotify(accountId, campaignName, version){
+  const team = creativeHandoffRecipients(accountId);
+  const link = (process.env.PUBLIC_BASE_URL || 'https://verilume.ai').replace(/\/+$/, '') + '/portal.html?accountId=' + encodeURIComponent(accountId);
+  const name = String(campaignName || 'a campaign').replace(/[<>\r\n]/g, ' ').slice(0, 120);
+  team.forEach(m => {
+    const text = 'The creative package for ' + name + ' (version ' + version + ') is approved and ready.\n\nSign in and open Exports to download it:\n' + link;
+    sendTransactionalEmail({ to: m.email, subject: 'Creative package ready: ' + name, textBody: text, htmlBody: '<p>' + escapeHtmlBasic(text).replace(/\n/g, '<br>') + '</p>' })
+      .catch(e => console.warn('[creative-handoff] notice:', e && e.message));
+  });
+  return team.length;
+}
 function agentRecommendations(accountId){
   const sig = accountSignals(accountId), rows = agentDecisionRows(accountId), now = Date.now();
   const list = [], approved = agentApproved(), version = agentVersion(approved);
@@ -20741,6 +20931,7 @@ function agentRecommendations(accountId){
   let ads = { list: [], record: [], settings: null };
   try { ads = adList(accountId); } catch (e){ console.warn('[agents] paid media:', e && e.message); }
   list.push(...ads.list); record.push(...ads.record);
+  list.push(...agentOpsIdeas(accountId, rows));
   record.sort((a, b) => String(b.at || '').localeCompare(String(a.at || '')));
   // Changes Verilume can make come first.
   list.sort((a, b) => (b.changes ? 1 : 0) - (a.changes ? 1 : 0) || amount(b) - amount(a) || falling(b) - falling(a) || (a._difficulty || 3) - (b._difficulty || 3));
@@ -21108,7 +21299,7 @@ function agentOverview(accountId){
   });
   return { month: rec.month, open: rec.list, decided, work: agentWork(accountId, rec.record) };
 }
-const AGENT_ORDER = ['Paid Media', 'Search Everywhere', 'Data Scientist', 'Social', 'PR & Reputation'];
+const AGENT_ORDER = ['Paid Media', 'Search Everywhere', 'Data Scientist', 'Social', 'PR & Reputation', 'Automation'];
 function buildAgentReport(accountId, from, to){
   const o = agentOverview(accountId);
   const inRange = r => { const d = String(r.at || '').slice(0, 10); return (!from || d >= from) && (!to || d <= to); };
@@ -21129,7 +21320,7 @@ function buildAgentReport(accountId, from, to){
 function agentContextBlock(accountId, question){
   const o = sotCached(accountId, 'agentOverview', 60000, () => agentOverview(accountId));
   if (!o.open.length && !o.decided.length) return 'AGENT RECOMMENDATIONS: none open and none decided yet.';
-  const asked = !question || /\b(agent|recommend|approv|task|to ?do|next|priorit|project|brief|stand ?up|brain dump|what should|waiting|decision|decide|step|result|press|release|reputation|social|test)/i.test(question);
+  const asked = !question || /\b(agent|recommend|approv|task|to ?do|next|priorit|project|brief|stand ?up|brain dump|what should|waiting|decision|decide|step|result|press|release|reputation|social|test|goal|target|behind|competitor|connect|creative team|export|at risk|deliver|location)/i.test(question);
   const count = 'AGENT RECOMMENDATIONS: ' + o.open.length + ' waiting for approval, ' + o.decided.filter(r => r.decision === 'Approved').length + ' approved, ' + o.decided.filter(r => r.decision === 'Not now').length + ' set to not now.';
   if (!asked) return count + ' Ask about recommendations, approvals or tasks to see details.';
   const L = [count, 'You may explain these, but you cannot approve or decline one: the person does that with the buttons above the project list (Recommended for approval).',
@@ -22558,7 +22749,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-sepack-179';
+const BUILD_STAMP = '2026-12-31-sepack-180';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -27352,6 +27543,17 @@ function buildBrainDumpFacts(accountId, now, prevFacts){
     F._changes = ch;
   } catch (e) { F._changes = []; }
   try { const sg = buildAccountSignals(accountId, now); if (F.strategy && F.strategy.lines) sg.items.slice(0, 3).forEach(x => F.strategy.lines.push(sg.month + ': ' + x.headline + (x.points[0] ? ' ' + x.points[0] : ''))); } catch (e){ console.warn('[brain-dump] signals:', e && e.message); }
+  // What the agents are waiting on, in the department that owns it. Performance signals are already listed under Strategy.
+  try {
+    const open = agentRecommendations(accountId).list, used = {};
+    const where = r => /^(goal|comp)\|/.test(r.key) ? 'strategy' : /^auto\|conn/.test(r.key) ? 'analysis' : /^(auto|geo|ads)\|/.test(r.key) ? 'growth' : /^(pr|release|social)\|/.test(r.key) ? 'brand' : r.agent === 'Search Everywhere' ? 'organic' : '';
+    open.forEach(r => {
+      const k = where(r); if (!k || !F[k] || !F[k].lines || (used[k] || 0) >= 2) return;
+      used[k] = (used[k] || 0) + 1;
+      F[k].lines.push(r.agent + ' agent, waiting for approval: ' + r.title + '. ' + r.problem);
+    });
+    if (open.length && F.strategy && F.strategy.lines) F.strategy.lines.push(open.length + (open.length === 1 ? ' recommendation is' : ' recommendations are') + ' waiting for approval above the project list.');
+  } catch (e){ console.warn('[brain-dump] agents:', e && e.message); }
   return F;
 }
 // The Brain writes the prose; a paragraph is kept only when every number in it comes from the facts.
@@ -29897,10 +30099,77 @@ function agencyNamedChannels(session){
 }
 
 // ---- Exports (data recipients and the production copy feed) ----
+// The MMM data file: one builder for the partner read and the Exports page download.
+function mmmPartnerData(accountId){
+      const account = db.prepare('SELECT mmmIncludedCategoriesJson FROM accounts WHERE accountId = ?').get(accountId);
+      if (!account) return null;
+      const included = account.mmmIncludedCategoriesJson ? JSON.parse(account.mmmIncludedCategoriesJson) : [];
+      const mapping = getMmmCategoryMapping(accountId, included);
+      const bucketByCategory = Object.fromEntries(mapping.map(m => [m.rawCategory, m.partnerBucketLabel]));
+      const { totals, manualRows } = getEffectiveMmmTotals(accountId);
+      const buckets = {}; // key: periodLabel + '||' + bucketLabel
+      totals.forEach(t => {
+        const bucketLabel = bucketByCategory[t.category] || t.category;
+        const key = `${t.periodLabel}||${bucketLabel}`;
+        if (!buckets[key]){
+          buckets[key] = { periodLabel: t.periodLabel, partnerBucketLabel: bucketLabel, spend: 0, reach: 0, impressions: 0, rawCategories: [], outcomes: [] };
+        }
+        const b = buckets[key];
+        if (t.spend != null) b.spend += t.spend;
+        if (t.reach != null) b.reach += t.reach;
+        if (t.impressions != null) b.impressions += t.impressions;
+        if (!b.rawCategories.includes(t.category)) b.rawCategories.push(t.category);
+      });
+      manualRows.forEach(r => {
+        const bucketLabel = bucketByCategory[r.channel] || r.channel;
+        const key = `${r.periodLabel}||${bucketLabel}`;
+        const b = buckets[key];
+        if (b && (r.outcomeMetric != null || r.outcomeValue != null)){
+          b.outcomes.push({ rawCategory: r.channel, outcomeMetric: r.outcomeMetric, outcomeValue: r.outcomeValue });
+        }
+      });
+      const exportRows = Object.values(buckets).sort((a, b) => a.periodLabel === b.periodLabel
+        ? a.partnerBucketLabel.localeCompare(b.partnerBucketLabel)
+        : a.periodLabel.localeCompare(b.periodLabel));
+
+      // Round 132bk — adstock/lag estimates only ever leave the app for a
+      // raw category a human has explicitly marked 'applied' (see
+      // mmm_adstock_lag_decisions above and the analysis-readiness endpoint
+      // below where that decision gets made). 'reference' and 'removed'
+      // categories are left out of the export entirely — reference estimates
+      // stay internal until someone approves them, and removed ones are a
+      // known false read that should never reach a partner. Attached once
+      // per bucket (a bucket can consolidate multiple raw categories, e.g.
+      // OTV+CTV into "Streaming Video" — each applied raw category gets its
+      // own entry so the partner sees exactly which one it's for).
+      const decisions = getMmmAdstockLagDecisions(accountId);
+      const appliedCategories = Object.keys(decisions).filter(cat => decisions[cat].status === 'applied' && included.includes(cat));
+      let anyApplied = false;
+      exportRows.forEach(row => {
+        const appliedForBucket = row.rawCategories.filter(cat => appliedCategories.includes(cat));
+        row.appliedAdstockLag = appliedForBucket.map(cat => {
+          anyApplied = true;
+          const est = computeAdstockLagEstimate(accountId, cat);
+          return { rawCategory: cat, ...est, decision: decisions[cat] };
+        });
+      });
+      const adstockLagExportNote = anyApplied
+        ? `appliedAdstockLag fields are this build's own empirical, single-parameter grid-search estimates of lag and adstock decay from the account's own logged data — not a fitted MMM model — approved for inclusion here by a human reviewer (see each entry's decision.decidedBy/decidedAt/reason). Provided as directional signal only; your own modeling process should derive its own parameters.`
+        : null;
+
+      return { rows: exportRows, adstockLagExportNote };
+}
+function mmmPartnerCsv(rows){
+  const q = v => '"' + String(v == null ? '' : v).replace(/"/g, '""') + '"';
+  const head = ['period', 'channel', 'spend', 'reach', 'impressions', 'source_categories', 'outcomes', 'approved_lag_and_adstock'];
+  return [head.join(',')].concat(rows.map(r => [r.periodLabel, r.partnerBucketLabel, r.spend, r.reach, r.impressions, (r.rawCategories || []).join(' | '),
+    (r.outcomes || []).map(o => [o.rawCategory, o.outcomeMetric, o.outcomeValue].filter(x => x != null).join(' ')).join(' | '),
+    (r.appliedAdstockLag || []).length ? JSON.stringify(r.appliedAdstockLag.map(a => { const c = Object.assign({}, a); delete c.decision; return c; })) : ''].map(q).join(','))).join('\r\n');
+}
 const EXPORT_FEEDS = [
   { key: 'copy', label: 'Production copy feed', desc: 'Approved Copy Versions by asset spec, for feed-driven render and template tools.', ready: true, formats: ['csv', 'json'] },
   { key: 'creative', label: 'Creative hand-off package', desc: 'Approved creative assets with their approved copy, released by the CMO or Admin, for creative tools and agencies.', ready: true, formats: ['csv', 'json'] },
-  { key: 'mmm', label: 'MMM data file', desc: 'Channel, spend and impressions by period, with how each value was calculated.', ready: false, formats: ['csv'] },
+  { key: 'mmm', label: 'MMM data file', desc: 'Channel, spend, reach and impressions by period, with the source categories behind each line.', ready: true, formats: ['csv', 'json'] },
   { key: 'matchmarket', label: 'DMA match-market feed', desc: 'Test and control markets, match scores and test tracking.', ready: false, formats: ['csv'] }
 ];
 function cleanExportFeeds(v){ const list = Array.isArray(v) ? v : []; return Array.from(new Set(list.map(String).filter(k => EXPORT_FEEDS.some(f => f.key === k)))); }
@@ -61485,7 +61754,12 @@ Submit the rewritten copy with the submit_copy tool.`;
       const now = new Date().toISOString();
       if (decision === 'approved') db.prepare("UPDATE creative_handoffs SET status = 'superseded' WHERE campaignid = ? AND status = 'approved'").run(campaignId);
       db.prepare('UPDATE creative_handoffs SET status = ?, decidedby = ?, decidedbyname = ?, decidedat = ?, decisionnote = ? WHERE id = ?').run(decision, actor.id || null, actor.name || null, now, note || null, handoffId);
-      return sendJson(res, 200, { handoff: creativeHandoffOut(db.prepare('SELECT * FROM creative_handoffs WHERE id = ?').get(handoffId)) });
+      let notified = 0;
+      if (decision === 'approved'){
+        const named = db.prepare('SELECT name, objective FROM campaigns WHERE id = ?').get(campaignId) || {};
+        notified = creativeHandoffNotify(campaign.accountId, named.name || named.objective, h.version);
+      }
+      return sendJson(res, 200, { notified, handoff: creativeHandoffOut(db.prepare('SELECT * FROM creative_handoffs WHERE id = ?').get(handoffId)) });
     }
 
     // POST /api/campaigns/:id/send-to-trafficking — round 73, per direct
@@ -68570,63 +68844,9 @@ Submit the rewritten copy with the submit_copy tool.`;
     if (req.method === 'GET' && parts.length === 4 && parts[0] === 'api' && parts[1] === 'accounts' && parts[3] === 'mmm-partner-export'){
       const accountId = decodeURIComponent(parts[2]);
       if (!requireAccount(req, res, accountId)) return;
-      const account = db.prepare('SELECT mmmIncludedCategoriesJson FROM accounts WHERE accountId = ?').get(accountId);
-      if (!account) return sendJson(res, 404, { error: 'account not found' });
-      const included = account.mmmIncludedCategoriesJson ? JSON.parse(account.mmmIncludedCategoriesJson) : [];
-      const mapping = getMmmCategoryMapping(accountId, included);
-      const bucketByCategory = Object.fromEntries(mapping.map(m => [m.rawCategory, m.partnerBucketLabel]));
-      const { totals, manualRows } = getEffectiveMmmTotals(accountId);
-      const buckets = {}; // key: periodLabel + '||' + bucketLabel
-      totals.forEach(t => {
-        const bucketLabel = bucketByCategory[t.category] || t.category;
-        const key = `${t.periodLabel}||${bucketLabel}`;
-        if (!buckets[key]){
-          buckets[key] = { periodLabel: t.periodLabel, partnerBucketLabel: bucketLabel, spend: 0, reach: 0, impressions: 0, rawCategories: [], outcomes: [] };
-        }
-        const b = buckets[key];
-        if (t.spend != null) b.spend += t.spend;
-        if (t.reach != null) b.reach += t.reach;
-        if (t.impressions != null) b.impressions += t.impressions;
-        if (!b.rawCategories.includes(t.category)) b.rawCategories.push(t.category);
-      });
-      manualRows.forEach(r => {
-        const bucketLabel = bucketByCategory[r.channel] || r.channel;
-        const key = `${r.periodLabel}||${bucketLabel}`;
-        const b = buckets[key];
-        if (b && (r.outcomeMetric != null || r.outcomeValue != null)){
-          b.outcomes.push({ rawCategory: r.channel, outcomeMetric: r.outcomeMetric, outcomeValue: r.outcomeValue });
-        }
-      });
-      const exportRows = Object.values(buckets).sort((a, b) => a.periodLabel === b.periodLabel
-        ? a.partnerBucketLabel.localeCompare(b.partnerBucketLabel)
-        : a.periodLabel.localeCompare(b.periodLabel));
-
-      // Round 132bk — adstock/lag estimates only ever leave the app for a
-      // raw category a human has explicitly marked 'applied' (see
-      // mmm_adstock_lag_decisions above and the analysis-readiness endpoint
-      // below where that decision gets made). 'reference' and 'removed'
-      // categories are left out of the export entirely — reference estimates
-      // stay internal until someone approves them, and removed ones are a
-      // known false read that should never reach a partner. Attached once
-      // per bucket (a bucket can consolidate multiple raw categories, e.g.
-      // OTV+CTV into "Streaming Video" — each applied raw category gets its
-      // own entry so the partner sees exactly which one it's for).
-      const decisions = getMmmAdstockLagDecisions(accountId);
-      const appliedCategories = Object.keys(decisions).filter(cat => decisions[cat].status === 'applied' && included.includes(cat));
-      let anyApplied = false;
-      exportRows.forEach(row => {
-        const appliedForBucket = row.rawCategories.filter(cat => appliedCategories.includes(cat));
-        row.appliedAdstockLag = appliedForBucket.map(cat => {
-          anyApplied = true;
-          const est = computeAdstockLagEstimate(accountId, cat);
-          return { rawCategory: cat, ...est, decision: decisions[cat] };
-        });
-      });
-      const adstockLagExportNote = anyApplied
-        ? `appliedAdstockLag fields are this build's own empirical, single-parameter grid-search estimates of lag and adstock decay from the account's own logged data — not a fitted MMM model — approved for inclusion here by a human reviewer (see each entry's decision.decidedBy/decidedAt/reason). Provided as directional signal only; your own modeling process should derive its own parameters.`
-        : null;
-
-      return sendJson(res, 200, { rows: exportRows, adstockLagExportNote });
+      const data = mmmPartnerData(accountId);
+      if (!data) return sendJson(res, 404, { error: 'account not found' });
+      return sendJson(res, 200, data);
     }
 
     // GET /api/accounts/:id/mmm-analysis-readiness — round 87: a real,
@@ -69541,6 +69761,13 @@ Submit the rewritten copy with the submit_copy tool.`;
         }
         res.writeHead(200, { 'Content-Type': 'text/csv', 'Content-Disposition': `attachment; filename="${accountId}-creative-handoff-${cstamp}.csv"`, 'Access-Control-Expose-Headers': 'Content-Disposition' });
         return res.end(creativeHandoffCsv(crows));
+      }
+      if (feed.key === 'mmm'){
+        const data = mmmPartnerData(accountId) || { rows: [], adstockLagExportNote: null };
+        try { db.prepare('INSERT INTO export_fetch_log (id, accountid, memberid, membername, feed, format, rowcount, createdat) VALUES (?,?,?,?,?,?,?,?)').run(generateId('EXF'), accountId, sess && sess.memberId || null, who.name, feed.key, format, data.rows.length, new Date().toISOString()); } catch (e){}
+        const name = accountId + '-mmm-data-' + new Date().toISOString().slice(0, 10) + '.' + format;
+        res.writeHead(200, { 'Content-Type': format === 'json' ? 'application/json' : 'text/csv', 'Content-Disposition': `attachment; filename="${name}"`, 'Access-Control-Expose-Headers': 'Content-Disposition' });
+        return res.end(format === 'json' ? JSON.stringify(data, null, 2) : mmmPartnerCsv(data.rows));
       }
       const rows = copyFeedRows(accountId, u.searchParams.get('campaignId') || null);
       try { db.prepare('INSERT INTO export_fetch_log (id, accountid, memberid, membername, feed, format, rowcount, createdat) VALUES (?,?,?,?,?,?,?,?)').run(generateId('EXF'), accountId, sess && sess.memberId || null, who.name, feed.key, format, rows.length, new Date().toISOString()); } catch (e){ console.warn('export log failed', e.message); }
