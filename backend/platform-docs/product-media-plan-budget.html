@@ -133,7 +133,6 @@ hr.rule{border:none;border-top:1px solid var(--line);margin:40px 0;}
       <a href="#international">International scope &amp; total-only</a>
       <a href="#taxonomy">Budget category taxonomy</a>
       <a href="#reporting">The reporting view</a>
-      <a href="#dashboards">Dashboards &amp; reporting cards</a>
       <a href="#active-channels">Active Channels gate</a>
     </div>
 
@@ -144,6 +143,9 @@ hr.rule{border:none;border-top:1px solid var(--line);margin:40px 0;}
       <a href="#gaps" class="flag">Known gaps &amp; open items</a>
       <a href="#log">Decision log — this cycle</a>
       <a href="#spend-approval">Budget approval &amp; Spend Authority</a>
+      <a href="#skip-copy">Skipped copy &amp; approval switches</a>
+      <a href="#team-messages">Team messages</a>
+      <a href="#report-downloads">Report downloads</a>
       <a href="#roadmap">Suggested next steps</a>
     </div>
   </nav>
@@ -253,8 +255,7 @@ hr.rule{border:none;border-top:1px solid var(--line);margin:40px 0;}
       <div class="table-wrap">
         <table>
           <thead><tr><th>State</th><th>Status block</th><th>What else is visible</th></tr></thead>
-          <tbody><tr><td class="mono">2026-12-20</td><td>Every dashboard gets one report picker; built-in report cards are replaced (Todd chose &ldquo;Replace with the picker&rdquo; and &ldquo;Role defaults, then personal&rdquo;).</td><td>Built as &sect; 07a. Starting set = what the page showed before, ordered for the role; compressed with Expand; no duplicates; Brain Dump max 4. Native pieces that are not reports stay. Not verified on the deployed site.</td></tr><tr><td class="mono">2026-12-20</td><td>Media Science page data must already be a Data Visualizer card before it moves to the picker.</td><td>Checked: Core elements (with Lead to booking) and Call center calls (with By month) were already cards (<code>ms-core-card</code>, <code>ms-call-card</code>). Top KPI tiles and Website engagement stay native.</td></tr><tr><td class="mono">2026-12-20</td><td>One date window and Compare to for every eligible card; per-card dates removed in the Visualizer.</td><td>Full year 2024&ndash;2028 and previous-year selection live in the bar. Media Science cards draw change figures; four older cards get compare data from the server but do not draw it yet.</td></tr><tr><td class="mono">2026-12-19</td><td>Planning templates are Data Visualizer cards on the page date bar, with no year in their names; year range 2024&ndash;2028.</td><td>The year picker inside the templates was removed; plan year follows the window end.</td></tr><tr><td class="mono">2026-12-19</td><td>Agency spend is not recognized in budget views unless a campaign exists for that channel and month.</td><td>Campaign spend is the record; integrations stay in analytics and planning. Budget Flow shows 0% committed for a year with no campaigns.</td></tr><tr><td class="mono">2026-12-19</td><td>The voice widget reads the screen and can open a report.</td><td><code>screen_context</code>, <code>open_report</code> and <code>get_screen</code> added; ElevenLabs agent configured by Todd. Brain Dump results cannot be opened as a report.</td></tr>
-            <tr><td class="mono">POST /visualize/dashboards/:tab/seed &middot; POST /visualize/dashboards/:tab/cards</td><td>Dashboard picker: first-visit starting set; add or remove one report on one dashboard (no duplicates, Brain Dump max 4). See &sect; 07a.</td></tr>
+          <tbody>
             <tr><td class="mono">2026-10-15</td><td>"The website traffic upload in Train the Brain, View in Portal links to strategy but the data is not available."</td><td>The Website users by month card's View in Portal now opens Budget and Plan and scrolls to the Website users card (where the monthly entry and cost-per-website-user table live) instead of the Strategy tab, which only shows derived forecasts. <code>ttbOpenView</code> gained an optional <code>scrollTo</code> element id.</td></tr>
             <tr><td>No budget, no path picked</td><td>"Setup — how would you like to start?" with three tiles: <b>1. Upload budget</b> · <b>2. Manually add</b> · <b>3. Leverage previous year</b> (International also gets a "Just track a total budget" checkbox — &sect;05)</td><td>Nothing else. Charts, upload card, budget detail, plan steps, Active Channels, Non-Working Media and Upload history are all hidden.</td></tr>
             <tr><td>Upload path</td><td>Compact "Setting up … · Upload" line with a "← Choose a different way" link</td><td>The upload card; the mapping-evaluation screen appears below it once a file is analyzed.</td></tr>
@@ -413,43 +414,6 @@ hr.rule{border:none;border-top:1px solid var(--line);margin:40px 0;}
       </ol>
     </section>
 
-    <section id="dashboards">
-      <h2><span>Dashboards, reporting cards and the date window</span><span class="num">&sect; 07a &mdash; 2026-12-20</span></h2>
-      <p class="lede">Status: built and tested headless with stand-in data; <strong>not yet verified on the deployed site</strong> (portal and server build <code>2026-12-31-window-35</code>).</p>
-      <h3>My reporting cards (the dashboard picker)</h3>
-      <p>Brain Dump, Strategy, Customer Experiences, Growth &amp; Performance and Media Science each show one &ldquo;My reporting cards&rdquo; area. The built-in report cards that used to sit on those pages are gone; every report is a Data Visualizer card chosen from the same list. Each person starts with the reports their dashboard showed before, ordered for their role (Executive, Marketer, Analyst, Creative; the role comes from the profile). The role only trims the starting set where three or more reports are tagged for it. After that the person adds and removes their own; choices are private to the person. Cards show compressed (about 280 px) with <b>Expand</b> (opens in place) and <b>Open in Data Visualizer</b>; gpc cards (ROAS, pacing, KPI, execution, booked revenue, budget allocations, media mix, forecast) are already compact and Expand opens the full view. A report cannot be added twice to the same dashboard. Brain Dump keeps its limit of four and starts from what the person had saved to home. &ldquo;Reset to the starting set&rdquo; is in the picker.</p>
-      <div class="table-wrap"><table>
-        <thead><tr><th>Dashboard</th><th>Starting reports (mount keys)</th><th>Left native</th></tr></thead>
-        <tbody>
-          <tr><td>Media Science</td><td>Core elements incl. Lead to booking (<code>ms-core-card</code>), Call center calls incl. By month (<code>ms-call-card</code>)</td><td>Top KPI tiles, Website engagement, analysis-due list, &ldquo;What this page is reading&rdquo;, tools</td></tr>
-          <tr><td>Strategy</td><td>sbook, sbud, smix, sfore, strat-price, strat-audience, strat-coverage, strat-rolling</td><td>Demand note, forecast/scenario buttons, news, tools</td></tr>
-          <tr><td>Customer Experiences</td><td>cx-rep (Reputation and the brand space)</td><td>Top KPI tiles, Sent to Creative, news</td></tr>
-          <tr><td>Growth &amp; Performance</td><td>gp-view, roas, pacing, kpi, ops, cx-media</td><td>Campaigns in motion, Marketing Calendar, source links, tools</td></tr>
-          <tr><td>Brain Dump</td><td>Whatever the person had saved to home (none by default)</td><td>Everything else on the page</td></tr>
-        </tbody></table></div>
-      <p><b>How it is stored.</b> In the existing per-person pins (<code>account_card_pins</code>), one row per person, dashboard and report. First visit calls <code>POST /visualize/dashboards/:tab/seed</code> once (marker kept in user preferences as <code>dashSeeded</code>); later changes call <code>POST /visualize/dashboards/:tab/cards {ref,on}</code>, which touches only that dashboard. The Visualizer&rsquo;s &ldquo;Save to dashboard&rdquo; now lists every dashboard and writes the same pins. Saved charts (not reports) still appear above under &ldquo;Saved to your dashboard&rdquo;.</p>
-      <h3>One date window for every card</h3>
-      <p>Inside the Data Visualizer the date bar at the top of the page is the only date control. It offers the usual presets, custom dates, <b>Full year</b> (2024&ndash;2028) and <b>Compare to</b> (none, the previous period, or the same dates last year). The cards&rsquo; own date selects, custom-date fields and the Channel Media Mix toggle are hidden there. On dashboards the compact cards keep their own date select, as before.</p>
-      <ul>
-        <li><b>On the bar with compare drawn:</b> the eight gpc report cards, Website engagement by channel group, Marketing budget by year (by category and by month; other views say compare is not drawn), and the Planning templates (Budget Flow, Budget Tracking, Plan Pacing, Marketing Loop Spend Distribution, Media Mix, ROAS, Monthly Budget by Channel; plan year = year the window ends in, names carry no year).</li>
-        <li><b>Month-granular, compare drawn as change figures:</b> Media Science Core elements (channel table, Lead to booking by type) and Call center calls (categories, skills, all calls). The server returns the comparison as <code>data.compare</code> when asked with <code>cmpAsOf</code>; the By month table has no compare.</li>
-        <li><b>Month-granular, compare data returned but not yet drawn:</b> Price and volume, Audience growth, Creative and media together, Performance and lifecycle. Forecast against the plan target is always the plan year; Rolling 18 months is not windowed by definition.</li>
-        <li>Website engagement shows an explicit message when the window has no rows, with the months on file.</li>
-      </ul>
-      <h3>Budget spend recognition</h3>
-      <p>Budget views recognize agency spend only where a campaign exists for that channel and month; campaign spend is the record. Integrations and uploads stay in analytics, KPIs and planning. This is why Budget Flow can show 0% committed and $0 completed for a year with no campaigns.</p>
-      <h3>Voice and the screen</h3>
-      <p>The widget on any page now passes what the person is looking at (page, report, window, compare) to the Brain as <code>screen_context</code>, and the typed Ask bar sends the same as <code>screen</code>. Two client tools exist on the ElevenLabs agent: <code>open_report</code> (report required; window, from, to, compare optional) opens a library report with that window, and <code>get_screen</code> reads the current screen. A Brain Dump answer cannot be opened as a report because it is not a Data Visualizer card.</p>
-      <h3>Open items</h3>
-      <ul>
-        <li>Verify all of the above on the deployed site; publish the ElevenLabs agent and test a spoken request.</li>
-        <li>Alternative chart types are not offered on any card; compare is not yet drawn on the four cards listed above.</li>
-        <li>The Budget Flow analyst readout can be written from the page before it loads and read wrongly (&ldquo;no actual budget figures&rdquo;); fix pending.</li>
-        <li>Budget scenario planning limited to a ROAS target, one price or performance question and one capacity question is <b>not built</b>; the Goal Planner&rsquo;s sentence card is the nearest feature. Awaiting go-ahead.</li>
-        <li>Manage Budget restructure (annual plan baseline, High/Medium/Low scenarios, completing the budget) awaiting go-ahead.</li>
-      </ul>
-    </section>
-
     <section id="active-channels">
       <h2><span>Active Channels gate</span><span class="num">&sect; 08</span></h2>
       <p>The Active Channels tiles (<code>state.activeChannels</code>, persisted on
@@ -579,7 +543,14 @@ hr.rule{border:none;border-top:1px solid var(--line);margin:40px 0;}
       <div class="table-wrap">
         <table>
           <thead><tr><th>Date</th><th>Ask</th><th>Resolution</th></tr></thead>
-          <tbody><tr><td class="mono">2026-12-17</td><td>Budget flow with history: two percentage drop-downs (revenue change, ROAS change); the AI Brain recommends how to reach the number from the bottom and top 10% of spend, as a daily program and not only in budgets.</td><td><strong>Scoped, not built.</strong> Checked for overlap: <em>already covered</em> &mdash; MMM Model Allocations (next-dollar return, response curves, reallocation with test-first list), Kaizen step toward research on this page, channel benchmark tiers A/B/GAP, the Brain&rsquo;s per-line CHANNEL/KPI FIT flag, Daily Brief and the Brain Dump weekly standup. <em>Not covered</em> &mdash; a ranking of every spend line by return that names the bottom and top 10% of spend, a read of whether the plan&rsquo;s ROAS target is reachable from those moves, and a daily refresh of that ranking. Decision (revised same day): the bottom and top 10% are ranked <strong>within a like-for-like peer group only</strong> &mdash; CTV line against CTV line, Search ad group against Search ad group, a Direct Mail list against another Direct Mail list. Different channels are never ranked against each other, because that comparison needs MMM, which most accounts do not have (it is an enterprise layer). The ranking is part of the comparative analytics flow first, then feeds the Daily Brief and the budget flow. Cross-channel moves in the budget come from what the account has on file (its own history, benchmark tiers, Kaizen steps) and are labelled assumed unless MMM Model Allocations is running; where it is, its result is shown beside them. ROAS is an output (revenue &divide; spend), so the budget shows the spend implied by the two answers. Accounts without history start in Train the Brain.</td></tr><tr><td class="mono">2026-12-17</td><td>"Meta should have a dedicated doc."</td><td>Meta (reports, benchmarks, optimization plan, Relevance Read, how the Brain learns) now has its own Product doc, <a href="lib:product-meta">Meta (Facebook and Instagram)</a>, under this group. Meta reports are Data Visualizer cards and dashboards carry the small card. Not verified on the deployed site.</td></tr><tr><td class="mono">2026-12-16</td><td>Competitor price compare (Dec 1&ndash;11 build and later changes).</td><td>Competitor advertised price per day against the client&rsquo;s price paid per day, by departure month and region, lives in the competitor card (Train the Brain &rsaquo; Competitive Positioning), not in the plan screens. The client side reads the transaction file (future sailings, 20 or more guests per cell, outliers dropped). Travel and cruise is the only industry with a working comparison; retail and automotive are scoped and parked. Full detail in Company Profile &amp; Team &sect; 03a.</td></tr>
+          <tbody><tr><td class="mono">2026-12-30</td><td>Commentary on each PowerPoint slide.</td><td>Each chart and table slide carries a short line written from the figures. No AI and no good or bad judgment. See &sect; 12e.</td></tr>
+<tr><td class="mono">2026-12-30</td><td>Keep tables on one page in PDFs.</td><td>A table that fits on one page is never split. A longer one repeats its title and column names.</td></tr>
+<tr><td class="mono">2026-12-30</td><td>Client header and Verilume footer on report PDFs.</td><td>Replaces the earlier no-Verilume-branding rule for report PDFs only. PowerPoint stays client-branded only.</td></tr>
+<tr><td class="mono">2026-12-30</td><td>Branded PowerPoint for every report, with a "View report" link.</td><td>Built for every Data Visualizer report. See &sect; 12e.</td></tr>
+<tr><td class="mono">2026-12-30</td><td>PDF downloads include charts, not only tables.</td><td>Applied to all Data Visualizer reports. See &sect; 12e.</td></tr>
+<tr><td class="mono">2026-12-30</td><td>Team messages: page, file and report links; delete and unread; send from anywhere; notice of new messages; share without saving first; no duplicate links.</td><td>Built in the Team panel. See &sect; 12d.</td></tr>
+<tr><td class="mono">2026-12-30</td><td>Skipping copy removed the landing page score and the final approved campaign; approval requirements need to be optional.</td><td>Final Approval stays open for skipped copy. Nothing is scored without copy. Budget and copy approval each have a switch. See &sect; 12c.</td></tr>
+<tr><td class="mono">2026-12-17</td><td>Budget flow with history: two percentage drop-downs (revenue change, ROAS change); the AI Brain recommends how to reach the number from the bottom and top 10% of spend, as a daily program and not only in budgets.</td><td><strong>Scoped, not built.</strong> Checked for overlap: <em>already covered</em> &mdash; MMM Model Allocations (next-dollar return, response curves, reallocation with test-first list), Kaizen step toward research on this page, channel benchmark tiers A/B/GAP, the Brain&rsquo;s per-line CHANNEL/KPI FIT flag, Daily Brief and the Brain Dump weekly standup. <em>Not covered</em> &mdash; a ranking of every spend line by return that names the bottom and top 10% of spend, a read of whether the plan&rsquo;s ROAS target is reachable from those moves, and a daily refresh of that ranking. Decision (revised same day): the bottom and top 10% are ranked <strong>within a like-for-like peer group only</strong> &mdash; CTV line against CTV line, Search ad group against Search ad group, a Direct Mail list against another Direct Mail list. Different channels are never ranked against each other, because that comparison needs MMM, which most accounts do not have (it is an enterprise layer). The ranking is part of the comparative analytics flow first, then feeds the Daily Brief and the budget flow. Cross-channel moves in the budget come from what the account has on file (its own history, benchmark tiers, Kaizen steps) and are labelled assumed unless MMM Model Allocations is running; where it is, its result is shown beside them. ROAS is an output (revenue &divide; spend), so the budget shows the spend implied by the two answers. Accounts without history start in Train the Brain.</td></tr><tr><td class="mono">2026-12-17</td><td>"Meta should have a dedicated doc."</td><td>Meta (reports, benchmarks, optimization plan, Relevance Read, how the Brain learns) now has its own Product doc, <a href="lib:product-meta">Meta (Facebook and Instagram)</a>, under this group. Meta reports are Data Visualizer cards and dashboards carry the small card. Not verified on the deployed site.</td></tr><tr><td class="mono">2026-12-16</td><td>Competitor price compare (Dec 1&ndash;11 build and later changes).</td><td>Competitor advertised price per day against the client&rsquo;s price paid per day, by departure month and region, lives in the competitor card (Train the Brain &rsaquo; Competitive Positioning), not in the plan screens. The client side reads the transaction file (future sailings, 20 or more guests per cell, outliers dropped). Travel and cruise is the only industry with a working comparison; retail and automotive are scoped and parked. Full detail in Company Profile &amp; Team &sect; 03a.</td></tr>
 
             <tr><td class="mono">2026-09-05 · R1</td><td>"The ask from a client POV is confusing… easier mapping process and/or a sample upload template. Users should not need to reimport."</td><td>Fixed the Working/Non-Working token regex that silently bucketed $1.3M of non-working spend as working on the real 2025 file; added category rules for "digital"/"communications"; sample CSV template; reopen-without-reimport (backend returns grid + confirmed mapping).</td></tr>
             <tr><td class="mono">2026-09-05 · R2</td><td>"We only need to map working media… show the client's category first and our assumption next to it as a drop-down… show actual amounts per month… allow total-only per category."</td><td>Shared category ledger; Non-Working pass-through; side-by-side label + editable dropdown per Working category; expandable Jan–Dec per row; only Working categories block confirm. Also fixed the dead Delete button on duplicate uploads.</td></tr>
@@ -662,6 +633,57 @@ hr.rule{border:none;border-top:1px solid var(--line);margin:40px 0;}
         <p>Any non-requester with enough authority can answer, not only the named approver (a CMO can answer a request routed to a Director); the log records who did. Legacy account-level logins with no named person cannot answer. The audit log has no edit route in the application, but a database administrator could still change rows; a stronger tamper-evidence step is not built.</p></div>
     </section>
 
+    <section id="skip-copy">
+      <h2><span>Skipped copy &amp; approval switches</span><span class="num">&sect; 12c &mdash; 2026-12-30</span></h2>
+      <span class="pill pill--warning" style="margin-bottom:14px;">Delivered 2026-12-30; tested on sample data only, not confirmed live</span>
+      <p>A campaign can skip copy and go to Trafficking. This covers what still applies to it, and how an account turns approval requirements off.</p>
+      <div class="table-wrap"><table>
+<thead><tr><th>Piece</th><th>How it works</th></tr></thead>
+<tbody>
+<tr><td>Skip copy</td><td>"Create and Skip Copy" on the stand-alone placement form opens Trafficking with the chosen format. Copy can be skipped without losing the path to Final Approval. Undo skip removes the choice.</td></tr>
+<tr><td>Final Approval</td><td>No longer marked complete by skipping. No copy approval is required. The user can enter the landing page address and optional final copy, then mark QA &amp; Approval complete.</td></tr>
+<tr><td>Scoring</td><td>With no copy, nothing is scored: no landing page, content, image or overall relevance score. A key message or objective is not copy. A skipped campaign never uses Ad Library copy.</td></tr>
+<tr><td>What the client sees</td><td>"Copy was not included in this campaign. We did not scan the landing page for campaign alignment." (Trafficking and Final Approval)</td></tr>
+<tr><td>Approval switches</td><td>Train the Brain &gt; Team, on the "Team and org chart" card: Require budget approval and Require copy approval. Both on by default, Admin only, changes logged. <code>accounts.budgetapprovaloff</code> / <code>copyapprovaloff</code>; <code>GET/PATCH /api/accounts/:id/spend-controls</code>. Budget off also turns off the Spend Authority trafficking check in &sect; 12b. CMO/Admin creative release is unchanged.</td></tr>
+</tbody></table></div>
+<div class="card card--warning"><div class="card-title">Limits to know</div>
+        <p>Each account sets its own switches; nothing was changed on existing accounts.</p></div>
+    </section>
+
+    <section id="team-messages">
+      <h2><span>Team messages</span><span class="num">&sect; 12d &mdash; 2026-12-30</span></h2>
+      <span class="pill pill--warning" style="margin-bottom:14px;">Delivered 2026-12-30; tested on sample data only, not confirmed live</span>
+      <p>The Team panel, for messages about a campaign or general messages. It sits here because it opens from campaign work and Data Visualizer.</p>
+      <div class="table-wrap"><table>
+<thead><tr><th>Piece</th><th>How it works</th></tr></thead>
+<tbody>
+<tr><td>Send and reply</td><td>To (Everyone or a teammate), About (General or a campaign), and Reply on every thread. "To" tags the person; messages are not private.</td></tr>
+<tr><td>Attach</td><td>Link this page, Add a report, Attach a file (PDF, image, Word, Excel, PowerPoint, CSV or text, 2 MB). Up to 5 per note, each item once. The chart on screen can be shared without saving first; sharing saves it to the chart library.</td></tr>
+<tr><td>Delete and unread</td><td>Authors delete their own notes and files. "Unread" tag and count on the Team icon; "Mark all as read".</td></tr>
+<tr><td>New message notice</td><td>Email to the person picked or replied to (never Everyone or yourself), at most one per person every 5 minutes, with a link and no message text. An open portal checks every minute.</td></tr>
+<tr><td>Endpoints and tables</td><td><code>/api/campaigns/:id/team-files</code>, <code>/api/accounts/:id/team-notes</code>, <code>POST /api/accounts/:id/team-notify</code>; tables <code>team_note_files</code>, <code>team_general_notes</code>.</td></tr>
+</tbody></table></div>
+<div class="card card--warning"><div class="card-title">Limits to know</div>
+        <p>Read state is kept per browser and there are no read receipts. A teammate with an out-of-date page who saves could restore a deleted campaign note. Email delivery has not been tested.</p></div>
+    </section>
+
+    <section id="report-downloads">
+      <h2><span>Report downloads: PDF and PowerPoint</span><span class="num">&sect; 12e &mdash; 2026-12-30</span></h2>
+      <span class="pill pill--warning" style="margin-bottom:14px;">Delivered 2026-12-30; tested on sample data only, not confirmed live</span>
+      <p>Applies to Data Visualizer and report cards.</p>
+      <div class="table-wrap"><table>
+<thead><tr><th>Piece</th><th>How it works</th></tr></thead>
+<tbody>
+<tr><td>PDF contents</td><td>Charts and tiles as pictures, then the data tables. If the pictures fail, the PDF still downloads with tables and says so. The Executive scorecard downloads the same way.</td></tr>
+<tr><td>PDF branding</td><td>Every page: client logo, color and name (from Brand Core). Footer: Verilume logo, "Created" date (Eastern), page n of N.</td></tr>
+<tr><td>PDF tables</td><td>A table that fits on one page is never split; a longer one repeats its title and column names.</td></tr>
+<tr><td>PowerPoint</td><td>Client branding only. Cover, Analysis, chart slides, table slides (up to 18 rows stay on one slide), Footnotes. Each chart and table slide has a commentary line written from the figures. <code>POST /api/accounts/:id/report-deck</code>.</td></tr>
+<tr><td>View report link</td><td>Reads "View" plus the report name and opens that report in the portal, with the viewer's current default dates.</td></tr>
+</tbody></table></div>
+<div class="card card--warning"><div class="card-title">Limits to know</div>
+        <p>Charts in the deck are pictures, not editable PowerPoint charts (Excel keeps the native chart). Some fixed-height cards (KPI Story, Demand Pacing) cut off the bottom of a chart on screen and in the download. SVG client logos are left out. Battle Brief and Trends PDFs are unchanged. Not opened in Microsoft PowerPoint.</p></div>
+    </section>
+
     <section id="learning">
       <h2><span>Agentic Training Inputs (continuous learning)</span><span class="num">&sect; 12a</span></h2>
       <p><b>2026-09-06 review.</b> The card is now "Agentic Training Inputs", framed as always on — every completed budget and results period, the company profile, market data and external macro events feed the next agentic recommendation. Four columns: a red/green status dot, the input, the date it was last updated (each input reports its own <code>updatedAt</code>), and an Add / Review link that routes to the step where the input lives (<code>route</code>). The year's revenue entry moved out of this card onto the Budget detail.</p>
@@ -700,7 +722,7 @@ hr.rule{border:none;border-top:1px solid var(--line);margin:40px 0;}
       verified on 2026-09-12 (Store Trade Area — numeric wealth match), with a
       2026-09-23 touch to &sect;10 noting the legacy-casing fix to
       <code>media_plans.goalBackwardSolveJson</code> found during a full
-      production column audit. Update this document as the Product changes — it's
+      production column audit. &sect;12c to &sect;12e were added on 2026-12-30 and are not yet confirmed live. Update this document as the Product changes — it's
       meant to be the living reference, not a point-in-time snapshot.
     </div>
 
