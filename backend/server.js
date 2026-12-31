@@ -22788,7 +22788,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-sepack-216';
+const BUILD_STAMP = '2026-12-31-sepack-217';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -29881,7 +29881,43 @@ function brainDumpContextBlock(accountId, question){
   const cw = d.external && d.external.competitors;
   if (cw && Array.isArray(cw.events) && cw.events.length) lines.push('- Competitor events this week (external sources): ' + cw.events.slice(0, 5).map(x => `${x.competitor}: ${x.headline}${x.date ? ' (' + x.date + ')' : ''}`).join('; '));
   if (cw && Array.isArray(cw.changes) && cw.changes.length) lines.push('- Changes to monitored competitor profiles: ' + cw.changes.slice(0, 5).map(x => x.line).join(' '));
+  try {
+    const cards = (bdDecorate(accountId, Object.assign({}, d)).cards || []).filter(c => c && c.title);
+    if (cards.length) lines.push('BRAIN DUMP CARDS (what is on screen; rating is positive, neutral, negative or none):');
+    cards.forEach(c => {
+      const parts = [`- ${c.title} (${c.rating || 'none'}): ${c.text || ''}`];
+      if (c.since) parts.push('Since last week: ' + c.since);
+      if (c.measures && c.measures.length) parts.push('Figures: ' + c.measures.slice(0, 6).map(x => `${x.label} ${x.value}${x.note ? ' (' + x.note + ')' : ''}`).join('; ') + '.');
+      if (c.segments && c.segments.length) parts.push('Income groups: ' + c.segments.map(g => `${g.label}${g.yours ? ' (this account\'s customers)' : ''} ${g.effect}. ${g.why}`).join(' '));
+      if (c.fed) parts.push(`Federal Reserve minutes, meeting of ${c.fed.meeting}: ${c.fed.demand} ${c.fed.rates}`);
+      lines.push(parts.join(' ').slice(0, 1100));
+    });
+  } catch (e){ console.warn('[voice/ask] brain dump cards failed:', e.message); }
   if (news.length) lines.push('- News from outside (external sources, not this account\'s data): ' + news.slice(0, 6).map(x => `${x.title}${x.label ? ' (' + x.label + ')' : ''}`).join('; '));
+  return lines.join('\n');
+}
+// Market drivers with their weights, so voice can say what moved the outside rating and why.
+function marketDriversContextBlock(accountId){
+  const st = cxState(accountId), r = st && st.result; if (!r || !Array.isArray(r.drivers) || !r.drivers.length) return '';
+  const b = r.balance || cxBalance(r.drivers), call = b.vote > 0 ? 'helping' : b.vote < 0 ? 'hurting' : 'mixed';
+  const lines = [`MARKET DRIVERS (as of ${String(st.ranAt || '').slice(0, 10)}, refreshed weekly). By weight ${b.helpShare}% help and ${b.hurtShare}% hurt, which counts as ${call}. Each weight is 0 to 100: how many of the AI models raised it, its impact (high, medium, low) and how soon it applies. One side must lead by 20 points to be called. An event after this date is not in the list.`];
+  r.drivers.slice().sort((x, y) => (y.weight || 0) - (x.weight || 0)).slice(0, 14).forEach(d => lines.push(`- ${d.effect === 'disagree' ? 'models disagree' : d.effect} (weight ${d.weight}, impact ${d.impact || 'not rated yet'}, ${d.when}): ${d.title}. ${String(d.summary || '').slice(0, 180)}`));
+  return lines.join('\n');
+}
+// What named competitors advertise, and the search spend estimate. The same figures as Ads & Spend on each competitor card.
+function competitorAdsContextBlock(accountId){
+  const v = adtView(accountId);
+  if (!v.competitors.length) return 'COMPETITOR ADS: no ad check on file. It runs from Ads & Spend on a competitor card in Competitive Positioning.';
+  const money = q => !q ? 'not estimated' : q.none ? 'none found' : q.spend ? 'about $' + Number(q.spend).toLocaleString('en-US') + ' a month' : 'too small to estimate';
+  const lines = ['COMPETITOR ADS AND SEARCH SPEND (shown under Ads & Spend on each competitor card). Search spend is a modeled estimate for Google search only, not reported spend; say so when you give it. It shows no reach or results. Ad counts stop at 120 per country.'];
+  v.competitors.forEach(c => {
+    const where = [['US', 'US'], ['CA', 'Canada']].map(p => { const d = c.countries[p[0]]; if (!d || d.running == null) return ''; return `${p[1]}: search spend ${money(d.search)}; ${d.running} ads running now, ${d.activeCount} active in the last 30 days, ${d.longRunners} long runners, ${d.stopped} recently stopped`; }).filter(Boolean);
+    const read = c.read || {};
+    lines.push(`- ${c.name}. ${where.join('. ')}.${read.offers && read.offers.length ? ' Offers seen: ' + read.offers.slice(0, 4).join('; ') + '.' : ''}${read.messages && read.messages.length ? ' Messages: ' + read.messages.slice(0, 3).join('; ') + '.' : ''}`);
+  });
+  const t = v.trends;
+  if (t){ if (t.common && t.common.length) lines.push('- Shared by two or more competitors: ' + t.common.join('; ')); if (t.outliers && t.outliers.length) lines.push('- Only one is doing: ' + t.outliers.join('; ')); if (t.actions && t.actions.length) lines.push('- Tests to consider: ' + t.actions.map(a => a.action + ' (value ' + a.value + ', difficulty ' + a.difficulty + ')').join('; ')); }
+  if (v.own && v.own.length) lines.push('- This account\'s own site, estimated the same way, to compare with actual spend: ' + v.own.map(x => `${x.country === 'US' ? 'US' : 'Canada'} ${money(x.search)}`).join('; '));
   return lines.join('\n');
 }
 // ---- Truth Lab: generative A/B test drafting (2026-10-07) ----
@@ -30139,6 +30175,8 @@ function voiceContextBundle(accountId, opts){
   try { const tb = teamContextBlock(accountId, o.question); if (tb) blocks.push(tb); } catch (e){ console.warn('[voice/ask] team context failed:', e.message); }
   try { blocks.push(agentContextBlock(accountId, o.question)); } catch (e){ console.warn('[voice/ask] agent context failed:', e.message); }
   try { blocks.push(brainDumpContextBlock(accountId, o.question)); } catch (e){ console.warn('[voice/ask] brain dump context failed:', e.message); }
+  try { const md = marketDriversContextBlock(accountId); if (md) blocks.push(md); } catch (e){ console.warn('[voice/ask] market drivers context failed:', e.message); }
+  try { blocks.push(competitorAdsContextBlock(accountId)); } catch (e){ console.warn('[voice/ask] competitor ads context failed:', e.message); }
   if (o.training && o.memberId){ try { const tb = trainingContextBlock(accountId, o.memberId); if (tb) blocks.push(tb); } catch (e){ console.warn('[voice/ask] training context failed:', e.message); } }
   try { const pg = productGuideBlock(o.training ? 'Growth home training library skills assessment career plan 1:1 coach ' + (o.question || '') : o.question); if (pg) blocks.push(pg); } catch (e){ console.warn('[voice/ask] product guide failed:', e.message); }
   try {
@@ -30219,6 +30257,10 @@ function vlVoiceSafe(v, key){
 
 // [name, other ways people say it (split by |), definition]
 const VOICE_GLOSSARY = [
+  ['Active last 30 days', 'active ads', 'Active last 30 days is the number of a competitor\'s ads seen at any point in the past 30 days, including ones that started earlier.'],
+  ['Long runner', 'long runners|long running ad', 'A long runner is an ad still running after at least 30 days and three times that competitor\'s usual run. It hints that the ad is working but does not prove it.'],
+  ['Estimated search spend', 'competitor spend|search spend estimate', 'Estimated search spend is a modeled monthly figure for Google search only. It is not reported spend and leaves out display and video.'],
+  ['Driver weight', 'market driver weight|weighted drivers', 'Driver weight is a score from 0 to 100 built from how many models raised a market driver, how big its impact is and how soon it applies.'],
   ['ROAS', 'return on ad spend|return on spend', 'ROAS is gross revenue divided by marketing spend. A higher number is better.'],
   ['CAC', 'customer acquisition cost|acquisition cost|cost per acquisition', 'CAC is marketing spend divided by unique transactions. Transactions do not carry a customer ID yet, so it is cost per transaction, not per new customer. Lower is better.'],
   ['Cost per lead', 'cpl', 'Cost per lead is spend divided by leads.'],
