@@ -11907,7 +11907,7 @@ window.ciChipsHtml=function(e,i,n){var c=e._chips||(e._chips={sum:true});
  setTimeout(function(){document.querySelectorAll(".vl-brief").forEach(function(d){if(typeof vlBriefRow==="function")d.innerHTML=vlBriefRow(d.getAttribute("data-comp"))});seFill();if(window.ciSwotFill)window.ciSwotFill();if(window.vlAdsFill)window.vlAdsFill()},0);
  return '<div class="ci-chips" role="group" aria-label="Competitor sections">'+bar+'</div>'+KEYS.map(function(k){return '<div class="ci-panel" data-pk="'+k[0]+'" style="display:'+(c[k[0]]?"block":"none")+';">'+panels[k[0]]+'</div>'}).join("")};
 window.ciChipTog=function(btn,i,k){try{var e=state.positioning.competitors[i];if(e)e._chips={};var body=btn.parentElement.parentElement;var ps=body.children;var wasOpen=false;for(var x=0;x<ps.length;x++){var d=ps[x].getAttribute&&ps[x].getAttribute("data-pk");if(d===k)wasOpen=ps[x].style.display!=="none"}
-var bs=btn.parentElement.children;for(var y=0;y<bs.length;y++){var bk=bs[y].getAttribute("data-k");var on=(bk===k)&&!wasOpen;bs[y].setAttribute("aria-expanded",on?"true":"false");if(e&&on)e._chips[bk]=true}
+var bs=btn.parentElement.children;for(var y=0;y<bs.length;y++){var bk=bs[y].getAttribute("data-k");var on=(bk===k)&&!wasOpen;bs[y].setAttribute("aria-expanded",on?"true":"false");if(e&&on)e._chips[bk]=true}if(k==="ads"&&!wasOpen&&e&&window.vlAdsOpen)window.vlAdsOpen(e.name||"");
 for(var z=0;z<ps.length;z++){var pk=ps[z].getAttribute&&ps[z].getAttribute("data-pk");if(pk)ps[z].style.display=(pk===k&&!wasOpen)?"block":"none"}}catch(err){console.warn("chip toggle",err)}};
 })();
 (function(){var BUSY={},TM={};
@@ -13283,7 +13283,7 @@ function mount(){var b=document.querySelector("#ctBattleBriefModule .module-body
 function tabs(){var t=document.getElementById("vlAtTabs");if(!t)return;t.innerHTML=[["brief","Battle Brief"],["ads","Ad Trends"]].map(function(x){return'<button type="button" role="tab" aria-selected="'+(TAB===x[0])+'" class="'+(TAB===x[0]?"btn-primary":"btn-ghost")+'" onclick="vlAtTab(\''+x[0]+'\')">'+x[1]+'</button>'}).join("")}
 window.vlAtTab=function(k){TAB=k;var b=document.querySelector("#ctBattleBriefModule .module-body");if(!b)return;b.classList.toggle("vl-at-on",k==="ads");document.getElementById("vlAtPanel").style.display=k==="ads"?"block":"none";tabs();if(k==="ads"){reset();draw();if(!D&&!LOADING)load()}fit()};
 function named(){return((state.positioning&&state.positioning.competitors)||[]).filter(function(c){return(c.name||"").trim()}).slice(0,5).map(function(c){return{name:c.name.trim(),website:(c.websiteUrl||"").trim()}})}
-async function load(){var co=state.companyId;LOADING=true;try{var r=await zo(base(),{timeoutMs:6e4});var j=await r.json();if(co!==state.companyId)return;if(!r.ok)throw 0;D=j;ERR="";if(D.running)poll()}catch(e){ERR="We're checking a process. Please check again in a few minutes."}LOADING=false;draw()}
+async function load(){var co=state.companyId;LOADING=true;try{var r=await zo(base(),{timeoutMs:6e4});var j=await r.json();if(co!==state.companyId)return;if(!r.ok)throw 0;D=j;ERR="";if(D.running)poll()}catch(e){ERR="We're checking a process. Please check again in a few minutes."}LOADING=false;draw();auto()}
 function poll(){clearTimeout(TIMER);TIMER=setTimeout(function(){if(FOR===state.companyId)load()},5000)}
 window.vlAtRun=async function(){if(BUSY)return;var list=named();if(!list.length){ERR="Add a competitor in section 2 first.";draw();return}BUSY=true;ERR="";NOTE="";draw();
   try{var r=await zo(base(),{method:"POST",timeoutMs:12e4,headers:{"Content-Type":"application/json"},body:JSON.stringify({competitors:list})});var j=await r.json();if(!j.ok)ERR=j.error||"We're checking a process. Please check again in a few minutes.";else{D=j;NOTE=j.note||"";if(j.running)poll()}}catch(e){ERR="We're checking a process. Please check again in a few minutes."}BUSY=false;draw()};
@@ -13302,7 +13302,7 @@ function comp(c){var d=c.countries[CC]||{};var meta="https://www.facebook.com/ad
   if(d.error)o+='<p class="hint">'+esc(d.error)+"</p>";
   if(!d.list)return o+"</div>";
   var q=d.search,where=CC==="US"?"US":"Canada",num=function(n){return Number(n).toLocaleString("en-US")};
-  if(q)o+='<div style="border:1px solid var(--line);border-radius:8px;padding:8px;margin-bottom:8px;"><div style="font-weight:700;">Estimated search spend ('+where+"): "+(q.none?"none found":"about $"+num(q.spend)+" a month")+"</div>"+(q.none?"":"<div>About "+num(q.visits)+" visits a month from "+num(q.terms)+" paid search results.</div>")+'<div class="hint">A modeled estimate for Google search only, not reported spend. It leaves out display and YouTube'+(CC==="CA"?", and covers English searches only":"")+".</div></div>";
+  if(q)o+='<div style="border:1px solid var(--line);border-radius:8px;padding:8px;margin-bottom:8px;"><div style="font-weight:700;">Estimated search spend ('+where+"): "+(q.none?"none found":q.spend?"about $"+num(q.spend)+" a month":"too small to estimate")+"</div>"+(q.none?"":"<div>About "+num(q.visits)+" visits a month from "+num(q.terms)+" paid search results.</div>")+'<div class="hint">A modeled estimate for Google search only, not reported spend. It leaves out display and YouTube'+(CC==="CA"?", and covers English searches only":"")+".</div></div>";
   if(!d.total)return o+'<p class="hint">No Google ads found for this website '+(CC==="US"?"in the US":"in Canada")+" in the past year.</p></div>";
   var f=Object.keys(d.formats).map(function(k){return d.formats[k]+" "+k}).join(", ");
   o+='<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:8px;margin-bottom:8px;">'+[["Running now",d.running],["New in 30 days",d.newCount],["Recently stopped",d.stopped],["Long runners",d.longRunners],["Usual run",d.medianDays?d.medianDays+" days":"n/a"]].map(function(x){return'<div style="border:1px solid var(--line);border-radius:8px;padding:8px;"><div style="font-size:1.125rem;font-weight:700;">'+esc(x[1])+'</div><div class="hint">'+x[0]+"</div></div>"}).join("")+"</div>";
@@ -13317,10 +13317,13 @@ function runBar(){var run=D&&D.running;return'<div class="btn-row" style="margin
 function cardHtml(name){var o=runBar();if(ERR)o+='<p class="hint">'+esc(ERR)+"</p>";
   if(!D)return o+(ERR?"":'<p class="hint">Loading...</p>');
   var c=D.competitors.filter(function(x){return key(x.name)===key(name)})[0];
-  if(!c)return o+'<p class="hint">No ads checked for this competitor yet.</p>';
+  if(!c)return o+'<p class="hint">'+(D.running||BUSY?"Checking now. This competitor's ads will appear here.":"No ads checked for this competitor yet.")+"</p>";
   return o+'<div class="btn-row" style="margin:8px 0 6px;">'+chips([["US","United States"],["CA","Canada"]],CC,"vlAtCountry")+'</div><div class="btn-row" style="margin-bottom:6px;">'+chips([["running","Running now"],["new","New"],["long","Long runners"],["stopped","Stopped"]],VIEW,"vlAtView")+'</div><p class="hint">Running means seen in the last 10 days. New means first seen in the last 30. A long runner has run at least 30 days and 3 times this competitor\'s usual run. It does not show reach or results.</p>'+comp(c)}
 function drawCards(){var els=document.querySelectorAll(".vl-ads");if(!els.length||FOR!==state.companyId)return;els.forEach(function(el){el.innerHTML=cardHtml(el.getAttribute("data-comp"));var b=el.closest(".module-body");if(b&&b.parentElement.classList.contains("open"))b.style.maxHeight="none"})}
 function reset(){if(FOR!==state.companyId){D=null;ERR="";NOTE="";FOR=state.companyId;LOADING=false}}
+var WANT=null,AUTO={};
+function auto(){if(WANT==null||!D||BUSY||D.running||D.configured===false)return;var n=key(WANT);WANT=null;var have=D.competitors.some(function(x){return key(x.name)===n});if(!have&&n&&!AUTO[FOR+"|"+n]){AUTO[FOR+"|"+n]=1;window.vlAtRun()}}
+window.vlAdsOpen=function(name){reset();WANT=name;if(D)auto();else if(!LOADING)load()};
 window.vlAdsFill=function(){reset();drawCards();if(!D&&!LOADING)load()};
 function draw(){drawCards();var p=document.getElementById("vlAtPanel");if(!p||TAB!=="ads")return;
   var run=D&&D.running;
