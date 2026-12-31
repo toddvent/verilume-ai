@@ -13310,6 +13310,7 @@ function comp(c){var d=c.countries[CC]||{};var meta="https://www.facebook.com/ad
   if(c.read)o+=(c.read.takeaway?"<p style=\"margin:6px 0;\">"+esc(c.read.takeaway)+"</p>":"")+(c.read.offers.length?h("Offers seen (US and Canada)")+ul(c.read.offers):"")+(c.read.messages.length?h("Messages seen (US and Canada)")+ul(c.read.messages):"");
   var list=d.list.filter(function(a){return VIEW==="new"?a.active30:VIEW==="long"?a.outlier:VIEW==="stopped"?(!a.running):a.running});
   list.sort(function(a,b){return VIEW==="long"||VIEW==="running"?(b.days||0)-(a.days||0):VIEW==="new"?(b.last||0)-(a.last||0):(b.last||0)-(a.last||0)});
+  o+='<div class="btn-row" style="margin:12px 0 6px;">'+chips([["running","Running now"],["new","Active last 30 days"],["long","Long runners"],["stopped","Stopped"]],VIEW,"vlAtView")+'</div><p class="hint">Running means seen in the last 10 days. Active last 30 days means seen at any point in the last 30. A long runner has run at least 30 days and 3 times this competitor\'s usual run. It does not show reach or results.</p>';
   o+=list.length?'<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:8px;">'+list.slice(0,8).map(function(a){return card(a,c.read)}).join("")+"</div>"+(list.length>8?'<p class="hint">Showing 8 of '+list.length+".</p>":""):'<p class="hint">No ads in this view.</p>';
   return o+"</div>"}
 function key(n){return String(n||"").toLowerCase().replace(/[^a-z0-9]+/g," ").trim()}
@@ -13318,7 +13319,7 @@ function cardHtml(name){var o=runBar();if(ERR)o+='<p class="hint">'+esc(ERR)+"</
   if(!D)return o+(ERR?"":'<p class="hint">Loading...</p>');
   var c=D.competitors.filter(function(x){return key(x.name)===key(name)})[0];
   if(!c)return o+'<p class="hint">'+(D.running||BUSY?"Checking now. This competitor's ads will appear here.":"No ads checked for this competitor yet.")+"</p>";
-  return o+'<div class="btn-row" style="margin:8px 0 6px;">'+chips([["US","United States"],["CA","Canada"]],CC,"vlAtCountry")+'</div><div class="btn-row" style="margin-bottom:6px;">'+chips([["running","Running now"],["new","Active last 30 days"],["long","Long runners"],["stopped","Stopped"]],VIEW,"vlAtView")+'</div><p class="hint">Running means seen in the last 10 days. Active last 30 days means seen at any point in the last 30. A long runner has run at least 30 days and 3 times this competitor\'s usual run. It does not show reach or results.</p>'+comp(c)}
+  return o+'<div class="btn-row" style="margin:8px 0 6px;">'+chips([["US","United States"],["CA","Canada"]],CC,"vlAtCountry")+'</div>'+comp(c)}
 function drawCards(){var els=document.querySelectorAll(".vl-ads");if(!els.length||FOR!==state.companyId)return;els.forEach(function(el){el.innerHTML=cardHtml(el.getAttribute("data-comp"));var b=el.closest(".module-body");if(b&&b.parentElement.classList.contains("open"))b.style.maxHeight="none"})}
 function reset(){if(FOR!==state.companyId){D=null;ERR="";NOTE="";FOR=state.companyId;LOADING=false}}
 var WANT=null,AUTO={};
