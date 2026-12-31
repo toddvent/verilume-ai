@@ -22788,7 +22788,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-sepack-210';
+const BUILD_STAMP = '2026-12-31-sepack-213';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -28037,7 +28037,49 @@ async function macroRefresh(){
 function macroCpi(now){
   try { const row = db.prepare("SELECT valuejson FROM macro_series WHERE id = 'cpi'").get(); const v = row && JSON.parse(row.valuejson); return v && (now.getUTCFullYear() * 12 + now.getUTCMonth()) - v.index <= 4 ? v : null; } catch (e){ return null; }
 }
-function startMacroFeed(){ setTimeout(macroRefresh, 20000); const t = setInterval(macroRefresh, 12 * 3600000); if (t.unref) t.unref(); }
+// ---- Federal Reserve minutes (2026-12-31): read once when a new set is released, compared with the meeting before ----
+const FED_CALENDAR = 'https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm';
+const fedUrl = d => 'https://www.federalreserve.gov/monetarypolicy/fomcminutes' + d + '.htm';
+function fedDates(html){ return [...new Set((String(html || '').match(/fomcminutes\d{8}\.htm/g) || []).map(x => x.slice(11, 19)))].sort().reverse(); }
+function fedBody(html){
+  let t = String(html || '').replace(/<(script|style|nav|header|footer)[\s\S]*?<\/\1>/gi, ' ').replace(/<[^>]+>/g, ' ').replace(/&nbsp;|&#160;/g, ' ').replace(/&amp;/g, '&').replace(/&#?\w+;/g, ' ').replace(/\s+/g, ' ');
+  const a = t.search(/Developments in Financial Markets/i); if (a > 0) t = t.slice(a);
+  const b = t.search(/Notation Vote|Attendance /); if (b > 2000) t = t.slice(0, b);
+  return t.slice(0, 40000);
+}
+async function fedText(url){ const r = await fetch(url, { signal: AbortSignal.timeout(20000) }); if (!r.ok) throw new Error('HTTP ' + r.status + ' from ' + url); return r.text(); }
+let fedBusy = false, fedCheckedAt = 0;
+async function fedRefresh(){
+  if (fedBusy || !process.env.ANTHROPIC_API_KEY || Date.now() - fedCheckedAt < 6 * 3600000) return;
+  fedBusy = true;
+  try {
+    const dates = fedDates(await fedText(FED_CALENDAR)); if (!dates.length) throw new Error('no minutes listed');
+    fedCheckedAt = Date.now();
+    const row = db.prepare("SELECT valuejson FROM macro_series WHERE id = 'fomc'").get();
+    let have = null; try { have = row && JSON.parse(row.valuejson); } catch (e){}
+    if (have && have.date === dates[0]) return;
+    const now = fedBody(await fedText(fedUrl(dates[0]))), before = dates[1] ? fedBody(await fedText(fedUrl(dates[1]))) : '';
+    if (now.length < 2000) throw new Error('the minutes page could not be read');
+    const str = { type: 'string', description: 'One plain sentence, at most 30 words.' };
+    const o = await callClaudeForJSON({ model: ANTHROPIC_STANDARD_MODEL, maxTokens: 1200, timeoutMs: 120000, toolName: 'submit_minutes', toolDescription: 'Summarize the Federal Reserve minutes.',
+      schema: { type: 'object', properties: { rates: str, jobs: str, inflation: str, demand: str, changed: str }, required: ['rates', 'jobs', 'inflation', 'demand', 'changed'] },
+      content: 'These are minutes of the US Federal Open Market Committee. Summarize the LATEST minutes for a marketing leader with no economics background. rates: what was decided and what officials signalled. jobs: their view of the labor market. inflation: their view of prices. demand: what this is likely to mean for consumer spending (your reading, say "likely"). changed: the main difference from the PREVIOUS minutes. Use only what the minutes say, apart from the demand reading. Do not use em dashes.\n\nLATEST MINUTES:\n' + now + '\n\nPREVIOUS MINUTES:\n' + before });
+    const clean = x => String(x || '').trim().slice(0, 260);
+    const v = { date: dates[0], url: fedUrl(dates[0]), rates: clean(o.rates), jobs: clean(o.jobs), inflation: clean(o.inflation), demand: clean(o.demand), changed: before ? clean(o.changed) : '' };
+    db.prepare("INSERT INTO macro_series (id, valuejson, fetchedat) VALUES ('fomc', ?, ?) ON CONFLICT(id) DO UPDATE SET valuejson = excluded.valuejson, fetchedat = excluded.fetchedat").run(JSON.stringify(v), new Date().toISOString());
+    console.log('[macro] Federal Reserve minutes read: ' + dates[0]);
+  } catch (e){ console.warn('[macro] Federal Reserve minutes not updated:', e && e.message); }
+  finally { fedBusy = false; }
+}
+// Minutes from a meeting more than four months ago are not shown.
+function fedLatest(now){
+  try {
+    const row = db.prepare("SELECT valuejson FROM macro_series WHERE id = 'fomc'").get(); const v = row && JSON.parse(row.valuejson);
+    if (!v || !v.date) return null; const d = Date.UTC(+v.date.slice(0, 4), +v.date.slice(4, 6) - 1, +v.date.slice(6, 8));
+    return now - d < 124 * 86400000 ? Object.assign({ meeting: MACRO_MON[+v.date.slice(4, 6) - 1] + ' ' + +v.date.slice(6, 8) + ', ' + v.date.slice(0, 4) }, v) : null;
+  } catch (e){ return null; }
+}
+function startMacroFeed(){ const run = () => { macroRefresh(); fedRefresh(); }; setTimeout(run, 20000); const t = setInterval(run, 6 * 3600000); if (t.unref) t.unref(); }
 // Who buys: higher income, middle and lower income, or both. From the wealth tiers on Company Overview, then the industry label.
 function bdCustomerTier(account){
   let w = []; try { const raw = account && account.wealth; w = Array.isArray(raw) ? raw : JSON.parse(raw || '[]'); } catch (e){ w = String(account && account.wealth || '').split(','); }
@@ -28234,7 +28276,7 @@ function bdCards(accountId, now){
   card('lifecycle', 'Lifecycle Marketing', [], c => { c.rating = 'neutral'; c.placeholder = true; c.text = 'To be added in the future.'; });
 
   card('outside', 'Outside Our Control', [{ label: 'Market drivers', tab: 'dataScientist' }, { label: 'Competitor ad trends', step: 'competitivePositioning' }], c => {
-    c.v = 2;
+    c.v = 3; c.stamp = bdOutsideStamp(accountId, now);
     const votes = [], said = [], macro = [];
     const tier = bdCustomerTier(account);
     const cpi = macroCpi(now);
@@ -28243,12 +28285,22 @@ function bdCards(accountId, now){
       m(c, 'Inflation in US consumer prices', cpi.yoy + '%', cpi.month + ' against a year earlier' + (cpi.before != null ? ', was ' + cpi.before + '% the month before' : '') + '. Source: US Bureau of Labor Statistics');
       said.push(`inflation is ${cpi.yoy}%`); macro.push(`Inflation: US consumer prices are up ${cpi.yoy}% on a year earlier (${cpi.month}).`);
     }
+    const fed = fedLatest(now);
+    if (fed){ c.fed = { meeting: fed.meeting, url: fed.url, rates: fed.rates, jobs: fed.jobs, inflation: fed.inflation, demand: fed.demand, changed: fed.changed }; macro.push(`Federal Reserve minutes (${fed.meeting}): ${fed.rates} ${fed.demand}`); }
     try {
       const run = db.prepare("SELECT resultjson, finishedat FROM consensus_runs WHERE accountid = ? AND kind = 'drivers' AND status = 'ok' ORDER BY startedat DESC").get(accountId);
       if (run && now - new Date(run.finishedat) < 45 * 86400000){
         const dr = (JSON.parse(run.resultjson) || {}).drivers || [];
         c.facts = dr.filter(x => x.effect === 'helps' || x.effect === 'hurts').slice(0, 10).map(x => `${x.effect === 'helps' ? 'Helps' : 'Hurts'}: ${x.title}. ${String(x.summary || x.why || '').slice(0, 200)}`);
-        const mine = dr.find(x => x.theme === 'customer' && (x.effect === 'helps' || x.effect === 'hurts'));
+        const groups = ((JSON.parse(run.resultjson) || {}).segments || []).map(g => Object.assign({}, g, { yours: !!tier && tier.indexOf(g.key) >= 0 }));
+        const own = groups.filter(g => g.yours);
+        if (groups.length) c.segments = groups;
+        if (own.length){
+          const all = e => own.every(g => g.effect === e), e = all('helps') ? 1 : all('hurts') ? -1 : 0;
+          votes.push(e); m(c, 'Your customers: ' + tier, e > 0 ? 'Helps' : e < 0 ? 'Hurts' : 'Mixed', 'as of ' + String(run.finishedat).slice(0, 10));
+          said.push(`customer spending ${e > 0 ? 'helps' : e < 0 ? 'hurts' : 'is mixed'}`); own.forEach(g => macro.push(`${g.label} households: ${g.effect}. ${g.why}`));
+        }
+        const mine = !groups.length && dr.find(x => x.theme === 'customer' && (x.effect === 'helps' || x.effect === 'hurts'));
         if (mine && tier){
           votes.push(mine.effect === 'helps' ? 1 : -1); m(c, 'Your customers: ' + tier, (mine.effect === 'helps' ? 'Helps: ' : 'Hurts: ') + mine.title, 'as of ' + String(run.finishedat).slice(0, 10));
           said.push(`customer spending ${mine.effect === 'helps' ? 'helps' : 'hurts'}`); macro.push(`Customer spending (${tier}): ${mine.effect === 'helps' ? 'helps' : 'hurts'}. ${mine.title}. ${String(mine.summary || '').slice(0, 200)}`);
@@ -28354,12 +28406,17 @@ function bdPriorities(accountId, now){
   return out;
 }
 // Adds the cards and priorities to what the Brain Dump screen reads. Cards stay fixed with the posted edition; priorities are live.
+// The newest drivers run and Fed minutes behind the outside card, so it updates when either arrives.
+function bdOutsideStamp(accountId, now){
+  let run = null; try { run = db.prepare("SELECT id FROM consensus_runs WHERE accountid = ? AND kind = 'drivers' AND status = 'ok' ORDER BY startedat DESC").get(accountId); } catch (e){}
+  const fed = fedLatest(now); return (run ? run.id : '') + '|' + (fed ? fed.date : '');
+}
 function bdDecorate(accountId, bd){
   const now = new Date(); const out = bd || { posted: false, nextRun: 'Mondays after the weekly curated news refresh' };
   try {
     if (out.posted && out.facts){
       const saved = out.facts._cards || [];
-      const stale = c => (c.key === 'brand' || c.key === 'outside') && c.v !== 2; // both cards changed what they measure
+      const stale = c => (c.key === 'brand' && c.v !== 2) || (c.key === 'outside' && (c.v !== 3 || c.stamp !== bdOutsideStamp(accountId, now)));
       if (!['fulfill', 'lifecycle'].every(k => saved.some(c => c.key === k)) || saved.some(stale)){
         // Keeps what was posted and adds cards introduced since, in today's order.
         out.facts._cards = bdCards(accountId, now).map(f => { const old = saved.find(c => c.key === f.key); return old && !stale(old) ? Object.assign({}, old, { title: f.title }) : f; });
@@ -28378,6 +28435,7 @@ async function postBrainDump(accountId){
   let prevFacts = null; try { prevFacts = prevRow ? JSON.parse(aliasVal(prevRow, 'factsJson')) : null; } catch (e) {}
   const facts = buildBrainDumpFacts(accountId, now, prevFacts);
   await macroRefresh();
+  fedRefresh(); // not awaited: reading new minutes can take a minute
   try { facts._cards = await bdOverviews(await bdCardsWritten(accountId, now)); } catch (e){ console.warn('[bd-cards]', e && e.message); }
   let prevComp = null; try { const pe = db.prepare('SELECT externalJson FROM brain_dump_weeks WHERE accountId = ? AND weekStart < ? ORDER BY weekStart DESC').get(accountId, weekStart); const pj = pe && JSON.parse(aliasVal(pe, 'externalJson') || 'null'); prevComp = pj && pj.competitors || null; } catch (e) {}
   const w = await writeBrainDumpText(facts); const ext = bdExternalFromIntelligence(accountId); ext.news = newsPicksForBrainDump(accountId);
@@ -31693,36 +31751,7 @@ async function sendMemberInvite(memberId, { accountId, name, email, invitedByNam
 // hand using Node's built-in crypto (RS256 JWT signing) and fetch, the same
 // primitives this file already uses everywhere else.
 //
-// One-time setup once a real service account exists (full walkthrough in
-// cxmedia-data-integration-architecture.md's round-91 addendum):
-//   1. Google Cloud Console → enable the "Google Analytics Data API" on a
-//      project → IAM & Admin → Service Accounts → create one → Keys →
-//      Add Key → JSON. Download the key file.
-//   2. In Google Analytics (analytics.google.com) → the client's account →
-//      Admin → Property Access Management → add the service account's
-//      client_email as a Viewer on that property. This is the actual
-//      data-access grant — it happens in Google Analytics, not here.
-//   3. Start this server with GA4_SERVICE_ACCOUNT_KEY_JSON set to the full
-//      contents of that downloaded JSON key file (as a single-line string),
-//      e.g.: GA4_SERVICE_ACCOUNT_KEY_JSON="$(cat key.json)" node backend/server.js
-//   4. That's it — getGa4Report() below activates automatically for any
-//      account whose analyticsGa4PropertyId is on file (set via the
-//      Analytics Integrations card, or directly per Example Voyages's round-90 demo
-//      activation). No restart-order dependency, no other config.
-const GA4_SERVICE_ACCOUNT_KEY_JSON = process.env.GA4_SERVICE_ACCOUNT_KEY_JSON || '';
-let ga4ServiceAccount = null;
-if (GA4_SERVICE_ACCOUNT_KEY_JSON){
-  try {
-    const parsed = JSON.parse(GA4_SERVICE_ACCOUNT_KEY_JSON);
-    if (parsed.client_email && parsed.private_key){
-      ga4ServiceAccount = parsed;
-    } else {
-      console.warn('GA4_SERVICE_ACCOUNT_KEY_JSON is set but missing client_email/private_key — GA4 stays not_configured.');
-    }
-  } catch (e){
-    console.warn('GA4_SERVICE_ACCOUNT_KEY_JSON is set but is not valid JSON — GA4 stays not_configured.', e.message);
-  }
-}
+// Google Analytics is read one way only, for every client: the client's own Connect with Google sign-in (2026-12-31).
 
 function base64url(input){
   return Buffer.from(input).toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
@@ -31918,45 +31947,6 @@ function insertLoginMfaVerification(member, channel, target, sendResult){
 // ("pull on a schedule, not on-demand"), this also keeps a short report
 // cache per property (ga4ReportCache below) so a page reload doesn't cost a
 // fresh Data API call every time.
-let ga4TokenCache = { token: null, expiresAt: 0 };
-
-async function getGa4AccessToken(){
-  if (!ga4ServiceAccount) return null;
-  const now = Math.floor(Date.now() / 1000);
-  if (ga4TokenCache.token && ga4TokenCache.expiresAt - 60 > now){
-    return ga4TokenCache.token;
-  }
-  const header = { alg: 'RS256', typ: 'JWT' };
-  const claims = {
-    iss: ga4ServiceAccount.client_email,
-    scope: 'https://www.googleapis.com/auth/analytics.readonly',
-    aud: 'https://oauth2.googleapis.com/token',
-    iat: now,
-    exp: now + 3600
-  };
-  const unsigned = `${base64url(JSON.stringify(header))}.${base64url(JSON.stringify(claims))}`;
-  const signer = crypto.createSign('RSA-SHA256');
-  signer.update(unsigned);
-  signer.end();
-  const signature = signer.sign(ga4ServiceAccount.private_key).toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-  const jwt = `${unsigned}.${signature}`;
-
-  const resp = await fetch('https://oauth2.googleapis.com/token', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    body: new URLSearchParams({
-      grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer',
-      assertion: jwt
-    })
-  });
-  const data = await resp.json().catch(() => ({}));
-  if (!resp.ok || !data.access_token){
-    throw new Error((data && (data.error_description || data.error)) || `Google token endpoint responded ${resp.status}`);
-  }
-  ga4TokenCache = { token: data.access_token, expiresAt: now + (data.expires_in || 3600) };
-  return data.access_token;
-}
-
 // Short report cache (15 minutes) per property — Section 9's "pull on a
 // schedule, never on-demand/real-time" principle, applied even at this
 // small scale rather than calling the Data API on every dashboard load.
@@ -31969,11 +31959,13 @@ const GA4_CACHE_TTL_MS = 15 * 60 * 1000;
 // tier) needs Claude to interpret, not the raw event-level data Section 9
 // explicitly recommends against storing/pulling.
 async function fetchGa4Report(propertyId, accountId){
-  const cached = ga4ReportCache.get(propertyId);
+  const cacheKey = accountId + '|' + propertyId; // never share a cached report between accounts
+  const cached = ga4ReportCache.get(cacheKey);
   if (cached && Date.now() - cached.at < GA4_CACHE_TTL_MS){
     return cached.report;
   }
-  const accessToken = accountId ? await ga4TokenForAccount(accountId) : await getGa4AccessToken();
+  const accessToken = await ga4TokenForAccount(accountId);
+  if (!accessToken) throw new Error('Google Analytics is not connected for this account.');
   const resp = await fetch(`https://analyticsdata.googleapis.com/v1beta/properties/${encodeURIComponent(propertyId)}:runReport`, {
     method: 'POST',
     headers: {
@@ -32023,7 +32015,7 @@ async function fetchGa4Report(propertyId, accountId){
     byChannel: Object.entries(byChannel).map(([channel, v]) => ({ channel, ...v })).sort((a, b) => b.sessions - a.sessions),
     fetchedAt: new Date().toISOString()
   };
-  ga4ReportCache.set(propertyId, { at: Date.now(), report });
+  ga4ReportCache.set(cacheKey, { at: Date.now(), report });
   return report;
 }
 
@@ -32258,7 +32250,8 @@ function ga4GeoPrep(kind, rows){
 // One GA4 report for a date window. `set` = null for the base daily report, else a GA4_DETAIL_SETS entry.
 let ga4PausedUntil = 0;
 async function fetchGa4Set(propertyId, fromDay, toDay, set, tokenIn){
-  const accessToken = tokenIn || await getGa4AccessToken();
+  const accessToken = tokenIn;
+  if (!accessToken) throw new Error('Google Analytics is not connected for this account.');
   const dims = set ? set.dims : ['sessionDefaultChannelGroup', 'sessionSourceMedium', 'sessionCampaignName'];
   const mets = set ? set.metrics : ['sessions', 'engagedSessions', 'totalUsers', 'keyEvents'];
   const LIMIT = 100000, MAXPAGES = set ? 10 : 20; let offset = 0; const rows = []; let truncated = false, sampled = false;
@@ -32693,7 +32686,7 @@ async function pdGa4Tick(){
     WHERE s.enabled = 1 AND a.analyticsGa4PropertyId IS NOT NULL AND a.analyticsGa4PropertyId != '' AND a.archivedAt IS NULL`).all();
   const fmt = new Intl.DateTimeFormat('en-CA', { timeZone: PD_TZ });
   for (const acct of accounts){
-    if (!ga4ServiceAccount && !ga4OauthConn(acct.accountId)) continue;
+    if (!ga4OauthConn(acct.accountId)) continue;
     const last = db.prepare("SELECT startedat FROM ga4_pull_runs WHERE accountid = ? AND status IN ('ok','partial') ORDER BY startedat DESC LIMIT 1").get(acct.accountId);
     const sets = pdHistorySettings(acct.accountId).sets;
     const pending = ['base'].concat(sets).some(k => !db.prepare('SELECT doneat FROM ga4_backfill_state WHERE accountid = ? AND kind = ? AND doneat IS NOT NULL').get(acct.accountId, k));
@@ -34270,9 +34263,9 @@ async function googleResources(conn){
   if (conn.product === 'gsc') return googleListGscSites(token);
   return conn.product === 'ga4' ? googleListGa4Properties(token) : googleListAdsCustomers(token);
 }
-// The GA4 pulls read with the client's own Google login when they used Connect with Google; otherwise the Verilume service account.
+// The GA4 pulls read with the client's own Google login from Connect with Google.
 function ga4OauthConn(accountId){ const c = googleConn(accountId, 'ga4'); return c && c.tokenenc && c.status === 'connected' ? c : null; }
-async function ga4TokenForAccount(accountId){ const c = ga4OauthConn(accountId); return c ? googleAccessToken(c) : getGa4AccessToken(); }
+async function ga4TokenForAccount(accountId){ const c = ga4OauthConn(accountId); return c ? googleAccessToken(c) : null; }
 
 const GADS_BACKFILL_DAYS = 760, GADS_REPULL_DAYS = 28;
 // Batched save (200 rows per statement, last copy wins on a repeated key, row by row if a batch is refused), chunked so the server stays responsive.
@@ -34652,7 +34645,7 @@ function pdBuildDaily(accountId, fromDay, toDay){
 // until the five SNOWFLAKE_* env vars below are all set on the server.
 //
 // Auth: Snowflake key-pair JWT (RS256), the same shape GA4's
-// getGa4AccessToken() above uses for its own JWT — no snowflake-sdk (or
+// the app uses for its own JWTs — no snowflake-sdk (or
 // any other) npm dependency needed, this file's existing minimal-
 // dependency convention (hand-rolled JWT via the already-required
 // `crypto` + global `fetch`) covers it, same as GA4. Queries run through
@@ -34672,7 +34665,7 @@ function pdBuildDaily(accountId, fromDay, toDay){
 //      key-pair auth docs.
 //   3. Set SNOWFLAKE_ACCOUNT_IDENTIFIER, SNOWFLAKE_USERNAME,
 //      SNOWFLAKE_PRIVATE_KEY (the PEM, single-line with \n escapes — same
-//      convention as GA4_SERVICE_ACCOUNT_KEY_JSON's private_key field),
+//      convention as a JSON key file's private_key field),
 //      SNOWFLAKE_PRIVATE_KEY_PASSPHRASE (only if the key is encrypted —
 //      leave unset otherwise), and SNOWFLAKE_WAREHOUSE (and optionally
 //      SNOWFLAKE_ROLE) as Vercel environment variables.
@@ -38886,13 +38879,40 @@ async function cxGroup(items){
     content: 'Group the market drivers below. Put two items in one group only when they describe the same underlying driver, even if one says it helps and another says it hurts. Every id belongs to exactly one group; an item with no match is a group of one. Add nothing that is not in the items. Do not use em dashes.\n\n' + JSON.stringify(items.map(x => ({ id: x.id, category: x.category, title: x.title, effect: x.effect, why: x.why }))) });
   return o && o.groups;
 }
+// Which household income groups are helped or hurt. A short question of its own, so the driver answers are not cut off.
+const CX_GROUPS = [['higher', 'Higher income'], ['middle', 'Middle income'], ['lower', 'Lower income']];
+function cxSegPrompt(ind, now, fed){
+  return `You are a market analyst. Today is ${now.toISOString().slice(0, 10)}. Industry: ${ind.label}${ind.naics ? ` (NAICS ${ind.naics})` : ''}. Market: United States. The US economy is K-shaped: households at different incomes are behaving differently.
+Search the web for current conditions. For each of three household groups (higher income, middle income, lower income), judge whether current conditions help, hurt or are neutral for demand in this industry over the next 12 months.${fed ? ` The latest Federal Reserve minutes (meeting of ${fed.meeting}): ${fed.rates} ${fed.jobs} ${fed.inflation}` : ''}
+Do not use em dashes. Reply with JSON only, no other text:
+{"higher":{"effect":"helps|hurts|neutral","why":"one sentence, at most 25 words","source":"the source URL"},"middle":{"effect":"","why":"","source":""},"lower":{"effect":"","why":"","source":""}}`;
+}
+function cxSegParse(text, cited){
+  const t = String(text || ''); const a = t.indexOf('{'), b = t.lastIndexOf('}'); if (a < 0 || b <= a) return null;
+  let j = null; try { j = JSON.parse(t.slice(a, b + 1)); } catch (e){ return null; }
+  const out = {}; CX_GROUPS.forEach(g => { const x = j[g[0]], effect = String(x && x.effect || '').trim().toLowerCase(); if (['helps', 'hurts', 'neutral'].indexOf(effect) >= 0) out[g[0]] = { effect, why: String(x.why || '').trim().slice(0, 220), url: cxSource(String(x.source || ''), cited) }; });
+  return Object.keys(out).length === 3 ? out : null;
+}
+// The effect most models gave, only when it is more than half of them. Counted here, not by a model.
+function cxSegTally(list){
+  if (list.length < 2) return [];
+  return CX_GROUPS.map(g => {
+    const count = {}; list.forEach(x => { count[x[g[0]].effect] = (count[x[g[0]].effect] || 0) + 1; });
+    const top = Object.keys(count).sort((a, b) => count[b] - count[a])[0], agreed = count[top] * 2 > list.length;
+    const same = list.map(x => x[g[0]]).filter(x => x.effect === top), pick = same.find(x => x.url) || same[0];
+    return { key: g[0], label: g[1], effect: agreed ? top : 'mixed', why: agreed ? pick.why : 'The models do not agree on this group.', url: agreed ? pick.url : null, agree: count[top], of: list.length };
+  });
+}
 async function cxRunDrivers(accountId, runId){
-  const finish = (status, result, error) => db.prepare('UPDATE consensus_runs SET status = ?, finishedat = ?, resultjson = ?, errortext = ? WHERE id = ?').run(status, new Date().toISOString(), result ? JSON.stringify(result) : null, error ? String(error).slice(0, 300) : null, runId);
+  const save = (status, result, error) => db.prepare('UPDATE consensus_runs SET status = ?, finishedat = ?, resultjson = ?, errortext = ? WHERE id = ?').run(status, new Date().toISOString(), result ? JSON.stringify(result) : null, error ? String(error).slice(0, 300) : null, runId);
+  const finish = (status, result, error) => { save(status, result, error); try { rcPurgeAccount(accountId); } catch (e){} }; // so the Brain Dump shows the new drivers straight away
   try {
     const account = db.prepare('SELECT * FROM accounts WHERE accountId = ?').get(accountId);
     const ind = cxIndustry(account); if (!ind) return finish('failed', null, 'No industry is on file.');
     const tier = bdCustomerTier(account); const prompt = cxPrompt(ind, new Date(), tier);
     const providers = CX_PROVIDERS.filter(p => process.env[p[1]]);
+    const fed = fedLatest(new Date()), segPrompt = cxSegPrompt(ind, new Date(), fed);
+    const segRun = Promise.all(providers.map(async p => { try { const r = await aicAsk(p[0], segPrompt); return cxSegParse(r.text, r.cited); } catch (e){ return null; } }));
     const answers = await Promise.all(providers.map(async p => {
       try { const r = await aicAsk(p[0], prompt); const drivers = cxParse(r.text); drivers.forEach(d => { d.url = cxSource(d.source, r.cited); }); return { provider: p[0], drivers }; }
       catch (e){ console.warn('[consensus] ' + p[0] + ' did not answer:', e.message); return { provider: p[0], drivers: [] }; }
@@ -38902,7 +38922,8 @@ async function cxRunDrivers(accountId, runId){
     const items = []; got.forEach((a, i) => a.drivers.forEach((d, j) => items.push(Object.assign({ id: `m${i + 1}.${j + 1}`, provider: a.provider }, d))));
     const groups = await cxGroup(items);
     if (!Array.isArray(groups) || !groups.length) return finish('failed', null, 'The answers could not be grouped.');
-    finish('ok', { industry: ind.label, naics: ind.naics, customer: tier, answered: got.length, asked: providers.length, drivers: cxTally(items, groups, got.length) }, null);
+    const segments = cxSegTally((await segRun).filter(Boolean));
+    finish('ok', { industry: ind.label, naics: ind.naics, customer: tier, segments, answered: got.length, asked: providers.length, drivers: cxTally(items, groups, got.length) }, null);
   } catch (e){ console.warn('[consensus] run failed:', e.message); try { finish('failed', null, 'The run could not be completed.'); } catch (e2){} }
 }
 function cxRows(accountId){ return db.prepare("SELECT * FROM consensus_runs WHERE accountid = ? AND kind = 'drivers' ORDER BY startedat DESC").all(accountId); }
@@ -38925,7 +38946,7 @@ function cxAutoTick(){
   try {
     for (const id of wjPaidAccounts()){
       const s = cxState(id); if (!s.paid || !s.industry || s.running) continue;
-      const last = cxRows(id)[0]; const old = last && last.status === 'ok' && String(last.resultjson || '').indexOf('"customer"') < 0; // saved before income group and inflation were asked
+      const last = cxRows(id)[0]; const old = last && last.status === 'ok' && String(last.resultjson || '').indexOf('"segments"') < 0; // saved before the income group table was asked
       if (last && !old && Date.now() - Date.parse(last.startedat) < 7 * 86400000) continue;
       cxStart(id); return;
     }
@@ -48674,7 +48695,7 @@ async function handleRequestInner(req, res) {
           hubspot: !!process.env.HUBSPOT_ACCESS_TOKEN,           // CRM sync
           census: !!process.env.CENSUS_API_KEY,                  // demographics
           cloudmersive: !!process.env.CLOUDMERSIVE_API_KEY, clamav: (()=>{ try { return checkClamscanAvailable(); } catch(e){ return false; } })(),      // upload virus/PII scan
-          ga4: !!process.env.GA4_SERVICE_ACCOUNT_KEY_JSON,       // Google Analytics inbound
+          ga4: !!process.env.GOOGLE_OAUTH_CLIENT_ID,              // Google Analytics inbound (Connect with Google)
           snowflake: !!(process.env.SNOWFLAKE_ACCOUNT_IDENTIFIER && process.env.SNOWFLAKE_USERNAME && process.env.SNOWFLAKE_PRIVATE_KEY),
           adminApiToken: !!process.env.ADMIN_API_TOKEN,          // ops endpoints
           cronSecret: !!process.env.CRON_SECRET                  // scheduled jobs
@@ -48837,8 +48858,8 @@ async function handleRequestInner(req, res) {
         {
           key: 'ga4',
           label: 'GA4 analytics data pull',
-          envVars: ['GA4_SERVICE_ACCOUNT_KEY_JSON'],
-          configured: !!GA4_SERVICE_ACCOUNT_KEY_JSON,
+          envVars: ['GOOGLE_OAUTH_CLIENT_ID', 'GOOGLE_OAUTH_CLIENT_SECRET'],
+          configured: googleOauthReady(),
           detail: 'Live GA4 Data API reporting for connected accounts.'
         },
         {
@@ -54553,7 +54574,7 @@ Submit your response via the campaign_intake_turn tool.`;
     // GET /api/accounts/:id/ga4-report — round 91, the real GA4 pull behind
     // Website Traffic Analysis (Advanced Analytics). Returns one of three
     // honest states, never a fabricated number:
-    //   - configured:false — GA4_SERVICE_ACCOUNT_KEY_JSON isn't set on this
+    //   - configured:false — this account has not used Connect with Google
     //     server yet (the default, matching HubSpot's not_configured state).
     //   - configured:true, connected:false — credential exists, but this
     //     account has no analyticsGa4PropertyId on file (pathway not GA4,
@@ -54569,7 +54590,7 @@ Submit your response via the campaign_intake_turn tool.`;
       if (!requireAccount(req, res, accountId)) return;
       const account = db.prepare('SELECT * FROM accounts WHERE accountId = ?').get(accountId);
       if (!account) return sendJson(res, 404, { error: 'account not found' });
-      if (!ga4ServiceAccount && !ga4OauthConn(accountId)){
+      if (!ga4OauthConn(accountId)){
         return sendJson(res, 200, { configured: false, connected: false });
       }
       if (!account.analyticsGa4PropertyId){
@@ -54640,12 +54661,14 @@ Submit your response via the campaign_intake_turn tool.`;
         const conn = googleConn(accountId, product);
         if (!conn || !conn.tokenenc) return sendJson(res, 200, { accounts: [] });
         try { return sendJson(res, 200, { accounts: await googleResources(conn) }); }
-        catch (e){ return sendJson(res, 200, { accounts: [], needsReconnect: !!e.googleInvalid, error: 'Google did not return your accounts. Try Connect with Google again.' }); }
+        catch (e){ console.error('[google-oauth] account list failed:', accountId, product, e && e.message); return sendJson(res, 200, { accounts: [], needsReconnect: !!e.googleInvalid, error: 'Google did not return your list just now. Refresh the page, or press Connect with Google again.' }); }
       }
       if (parts[3] === 'google-connection' && req.method === 'GET') return sendJson(res, 200, googleConnectionView(accountId, product));
       if (parts[3] === 'google-connection' && req.method === 'DELETE'){
         const conn = googleConn(accountId, product);
-        if (conn && conn.tokenenc){ const t = metaOpen(conn.tokenenc); if (t) fetch('https://oauth2.googleapis.com/revoke', { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ token: t }).toString() }).catch(() => {}); }
+        // Google cancels every grant this person gave Verilume when one token is revoked, so only revoke when no other connection uses the same login.
+        const shared = conn && conn.email && db.prepare('SELECT 1 AS x FROM account_google_connections WHERE lower(email) = lower(?) AND NOT (accountid = ? AND product = ?)').get(conn.email, accountId, product);
+        if (conn && conn.tokenenc && !shared){ const t = metaOpen(conn.tokenenc); if (t) fetch('https://oauth2.googleapis.com/revoke', { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ token: t }).toString() }).catch(() => {}); }
         db.prepare('DELETE FROM account_google_connections WHERE accountid = ? AND product = ?').run(accountId, product);
         googleTokenCache.delete(accountId + '|' + product);
         if (product === 'ga4') db.prepare("UPDATE accounts SET analyticsStatus = 'not_started' WHERE accountId = ? AND analyticsPathway = 'ga4'").run(accountId);
@@ -55119,7 +55142,7 @@ Submit your response via the campaign_intake_turn tool.`;
           db.prepare('DELETE FROM ga4_backfill_state WHERE accountid = ?').run(accountId);  // re-check the new window; days already stored are skipped
         }
         // Turning it on (or adding a set) starts the pull now rather than waiting for the next hourly look; the page shows progress.
-        if (wantOn && (ga4ServiceAccount || ga4OauthConn(accountId))){
+        if (wantOn && ga4OauthConn(accountId)){
           try { pdQueueGa4Account(account, false); } catch (e){ console.error('[ga4-daily] queue failed:', accountId, e && e.message); }
         }
       }
@@ -55128,7 +55151,7 @@ Submit your response via the campaign_intake_turn tool.`;
       const base = db.prepare('SELECT MIN(day) AS first, MAX(day) AS last, COUNT(DISTINCT day) AS days FROM account_ga4_daily WHERE accountid = ?').get(accountId);
       const detail = db.prepare('SELECT kind, MIN(day) AS first, MAX(day) AS last, COUNT(*) AS n FROM account_ga4_detail WHERE accountid = ? GROUP BY kind').all(accountId);
       return sendJson(res, 200, {
-        configured: !!ga4ServiceAccount || googleOauthReady(), viaGoogle: !!ga4OauthConn(accountId), serviceAccountEmail: (ga4ServiceAccount && !ga4OauthConn(accountId)) ? ga4ServiceAccount.client_email : null,
+        configured: googleOauthReady(), viaGoogle: !!ga4OauthConn(accountId),
         propertyOnFile: !!account.analyticsGa4PropertyId, propertyId: account.analyticsGa4PropertyId || null, timeZone: PD_TZ, historyMonths: st.historyMonths, windowChoices: [3, 6, 13, 25],
         enabled: st.enabled, sets: st.sets, activatedAt: st.activatedAt,
         available: Object.keys(GA4_DETAIL_SETS).filter(k => !GA4_DETAIL_SETS[k].internal).map(k => ({ key: k, label: GA4_DETAIL_SETS[k].label, help: GA4_DETAIL_SETS[k].help })),
@@ -55182,11 +55205,11 @@ Submit your response via the campaign_intake_turn tool.`;
       if (pdDaysBetween(from, to) > 400) return sendJson(res, 400, { error: 'range is limited to 400 days' });
       const lastRun = db.prepare('SELECT startedat, finishedat, status, fromday, today, rowsstored, truncated, sampled, message FROM ga4_pull_runs WHERE accountid = ? ORDER BY startedat DESC LIMIT 1').get(accountId) || null;
       const coverage = db.prepare('SELECT MIN(day) AS first, MAX(day) AS last, COUNT(DISTINCT day) AS days FROM account_ga4_daily WHERE accountid = ?').get(accountId);
-      return sendJson(res, 200, { timeZone: PD_TZ, from, to, ga4: { configured: !!ga4ServiceAccount, lastRun, coverage }, rows: pdBuildDaily(accountId, from, to) });
+      return sendJson(res, 200, { timeZone: PD_TZ, from, to, ga4: { configured: !!ga4OauthConn(accountId), lastRun, coverage }, rows: pdBuildDaily(accountId, from, to) });
     }
     if (parts.length === 5 && parts[0] === 'api' && parts[1] === 'ops' && parts[2] === 'accounts' && parts[4] === 'ga4-daily-pull' && req.method === 'POST'){
       if (!adminTokenOk(req)) return sendJson(res, 401, { error: 'unauthorized' });
-      if (!ga4ServiceAccount) return sendJson(res, 200, { configured: false });
+      if (!ga4OauthConn(decodeURIComponent(parts[3]))) return sendJson(res, 200, { configured: false });
       const account = db.prepare('SELECT * FROM accounts WHERE accountId = ?').get(decodeURIComponent(parts[3]));
       if (!account || !account.analyticsGa4PropertyId) return sendJson(res, 404, { error: 'account or GA4 property not found' });
       const u = new URL(req.url, 'http://x');
