@@ -22788,7 +22788,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-sepack-214';
+const BUILD_STAMP = '2026-12-31-sepack-216';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -45242,14 +45242,14 @@ async function adtSearch(domain, location){
 // Running = shown in the last 10 days. New = first shown in the last 30. Long runner = still running, at least 30 days, and 3 times this competitor's middle run length.
 function adtStats(ads, now){
   now = now || Date.now();
-  const list = ads.map(a => Object.assign({}, a, { days: a.first && a.last ? Math.max(1, Math.round((a.last - a.first) / adtDay) + 1) : null, running: !!a.last && now - a.last <= 10 * adtDay, isNew: !!a.first && now - a.first <= 30 * adtDay }));
+  const list = ads.map(a => Object.assign({}, a, { days: a.first && a.last ? Math.max(1, Math.round((a.last - a.first) / adtDay) + 1) : null, running: !!a.last && now - a.last <= 10 * adtDay, isNew: !!a.first && now - a.first <= 30 * adtDay, active30: !!a.last && now - a.last <= 30 * adtDay }));
   const d = list.map(a => a.days).filter(Boolean).sort((a, b) => a - b);
   const median = d.length ? (d.length % 2 ? d[(d.length - 1) / 2] : Math.round((d[d.length / 2 - 1] + d[d.length / 2]) / 2)) : null;
   list.forEach(a => { a.times = median && a.days ? Math.round(a.days / median * 10) / 10 : null; a.outlier = !!(a.running && a.days >= 30 && a.times >= 3); });
   const formats = {}; list.filter(a => a.running).forEach(a => { formats[a.format] = (formats[a.format] || 0) + 1; });
   const months = [];
   for (let k = 5; k >= 0; k--){ const m = new Date(now); m.setUTCDate(1); m.setUTCMonth(m.getUTCMonth() - k); const key = m.toISOString().slice(0, 7); months.push({ month: key, started: list.filter(a => a.first && new Date(a.first).toISOString().slice(0, 7) === key).length }); }
-  return { list, total: list.length, running: list.filter(a => a.running).length, newCount: list.filter(a => a.isNew).length, stopped: list.filter(a => !a.running && a.last && now - a.last <= 40 * adtDay).length, longRunners: list.filter(a => a.outlier).length, medianDays: median, formats, months, capped: ads.length >= 120 };
+  return { list, total: list.length, running: list.filter(a => a.running).length, newCount: list.filter(a => a.isNew).length, activeCount: list.filter(a => a.active30).length, stopped: list.filter(a => !a.running && a.last && now - a.last <= 40 * adtDay).length, longRunners: list.filter(a => a.outlier).length, medianDays: median, formats, months, capped: ads.length >= 120 };
 }
 async function adtPicture(url){
   try {
@@ -45287,7 +45287,7 @@ async function adtTrendRead(account, reads){
 }
 async function adtRun(accountId, account, competitors){
   const job = adtJobs.get(accountId);
-  const keep = new Set(competitors.map(c => c.name).concat(['__trends']));
+  const keep = new Set(competitors.map(c => c.name).concat(['__trends', '__own']));
   adtRows(accountId).forEach(r => { if (!keep.has(r.cname)) db.prepare('DELETE FROM competitor_ad_trends WHERE accountid = ? AND cname = ?').run(accountId, r.cname); });
   const reads = []; let done = 0;
   for (const c of competitors){
@@ -45323,14 +45323,26 @@ function adtCompetitors(accountId, list){
     const p = profiles.find(x => ciKey(aliasVal(x, 'competitorName')) === ciKey(name));
     const domain = dfsHost(String(c && c.website || '').trim() || (p && aliasVal(p, 'websiteUrl')) || '');
     return { name, domain: /^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(domain) ? domain : '' };
-  }).filter(c => c.name && c.name !== '__trends' && !seen.has(ciKey(c.name)) && seen.add(ciKey(c.name))).slice(0, 5);
+  }).filter(c => c.name && c.name !== '__trends' && c.name !== '__own' && !seen.has(ciKey(c.name)) && seen.add(ciKey(c.name))).slice(0, 5);
+}
+// The account's own site, estimated the same way as a competitor's, so the estimate can be checked against actual spend.
+async function adtOwn(accountId, account){
+  if (!process.env.DATAFORSEO_LOGIN || !process.env.DATAFORSEO_PASSWORD) return;
+  const domain = dfsHost(String(account.websiteUrl || '').trim()); if (!/^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(domain || '')) return;
+  for (const [cc, loc] of ADT_COUNTRIES){
+    const prev = db.prepare("SELECT ranat, domain FROM competitor_ad_trends WHERE accountid = ? AND cname = '__own' AND country = ?").get(accountId, cc);
+    if (prev && prev.domain === domain && Date.now() - Date.parse(prev.ranat) < 7 * adtDay) continue;
+    try { const q = await adtSearch(domain, loc); adtSave(accountId, '__own', cc, domain, true, null, { search: q.search }, q.cost || 0); }
+    catch (e){ console.error('[ad-trends] own site ' + cc + ': ' + (e && e.message)); }
+  }
 }
 function adtView(accountId){
   const rows = adtRows(accountId); const read = r => { try { return r && r.datajson ? JSON.parse(r.datajson) : null; } catch (e){ return null; } };
-  const names = [...new Set(rows.filter(r => r.cname !== '__trends').map(r => r.cname))];
+  const names = [...new Set(rows.filter(r => r.cname !== '__trends' && r.cname !== '__own').map(r => r.cname))];
   const job = adtJobs.get(accountId);
   return { configured: !!(process.env.DATAFORSEO_LOGIN && process.env.DATAFORSEO_PASSWORD), running: !!job, step: job ? job.step : null,
     trends: read(rows.find(r => r.cname === '__trends')),
+    own: ADT_COUNTRIES.map(([cc]) => { const r = rows.find(x => x.cname === '__own' && x.country === cc), d = read(r); return d && d.search ? { country: cc, domain: r.domain, checkedAt: r.ranat, search: d.search } : null; }).filter(Boolean),
     competitors: names.map(name => {
       const mine = rows.filter(r => r.cname === name); const countries = {};
       ADT_COUNTRIES.forEach(([cc]) => { const r = mine.find(x => x.country === cc); if (!r) return; const d = read(r); countries[cc] = Object.assign({ checkedAt: r.ranat, error: r.ok ? null : r.errortext }, d ? Object.assign(adtStats(d.ads || []), { search: d.search || null }) : {}); });
@@ -45342,10 +45354,10 @@ function adtView(accountId){
 async function adtWeeklyTick(){
   try {
     if (!process.env.DATAFORSEO_LOGIN || !process.env.DATAFORSEO_PASSWORD) return;
-    const accts = db.prepare('SELECT accountid, MAX(ranat) AS t FROM competitor_ad_trends GROUP BY accountid').all().filter(r => Date.now() - Date.parse(r.t) > 6.5 * adtDay).slice(0, 3);
+    const accts = db.prepare("SELECT accountid, MAX(ranat) AS t FROM competitor_ad_trends WHERE cname <> '__own' GROUP BY accountid").all().filter(r => Date.now() - Date.parse(r.t) > 6.5 * adtDay).slice(0, 3);
     for (const a of accts){
       const account = db.prepare('SELECT * FROM accounts WHERE accountId = ?').get(a.accountid); if (!account) continue;
-      const seen = new Map(); adtRows(a.accountid).forEach(r => { if (r.cname !== '__trends' && !seen.has(r.cname)) seen.set(r.cname, { name: r.cname, website: r.domain }); });
+      const seen = new Map(); adtRows(a.accountid).forEach(r => { if (r.cname !== '__trends' && r.cname !== '__own' && !seen.has(r.cname)) seen.set(r.cname, { name: r.cname, website: r.domain }); });
       await adtStart(a.accountid, account, adtCompetitors(a.accountid, [...seen.values()]));
     }
   } catch (e){ console.error('[ad-trends] weekly: ' + (e && e.message)); }
@@ -56094,12 +56106,13 @@ Submit your response via the campaign_intake_turn tool.`;
         if (!competitors.length) return sendJson(res, 400, { ok: false, error: 'Add at least one competitor first.' });
         if (!adtJobs.has(accountId)){
           // One manual run an hour is enough; the records change daily at most.
-          const last = db.prepare('SELECT MAX(ranat) AS t FROM competitor_ad_trends WHERE accountid = ? AND ok = 1').get(accountId);
+          const last = db.prepare("SELECT MAX(ranat) AS t FROM competitor_ad_trends WHERE accountid = ? AND ok = 1 AND cname <> '__own'").get(accountId);
           const have = new Set(adtRows(accountId).filter(r => r.ok).map(r => r.cname + '|' + (r.domain || '')));
           if (last && last.t && Date.now() - Date.parse(last.t) < 3600000 && competitors.every(c => !c.domain || have.has(c.name + '|' + c.domain))) return sendJson(res, 200, Object.assign({ ok: true, note: 'Checked less than an hour ago. Showing those results.' }, adtView(accountId)));
           adtStart(accountId, account, competitors);
         }
       }
+      await adtOwn(accountId, account);
       return sendJson(res, 200, Object.assign({ ok: true }, adtView(accountId)));
     }
     if (req.method === 'POST' && parts.length === 4 && parts[0] === 'api' && parts[1] === 'accounts' && parts[3] === 'competitor-trend'){
