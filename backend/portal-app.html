@@ -11873,7 +11873,7 @@ window.vlEventsDismiss=async function(id){try{await zo(base()+"/competitor-event
 @media (prefers-reduced-motion:reduce){.ci-chip::after{transition:none}}
 </style>
 <script id="vl-chips">(function(){
-var KEYS=[["sum","Executive Summary"],["obs","Observations"],["price","Price & Promotion"],["ads","Ads & Spend"],["brief","Battle Brief"],["se","Search Everywhere"]];
+var KEYS=[["sum","Executive Summary"],["obs","Observations"],["price","Price & Promotion"],["ads","Ads"],["brief","Battle Brief"],["se","Search Everywhere"]];
 var esc=function(x){return String(x==null?"":x).replace(/[&<>"']/g,function(c){return{"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]})};
 var SE=null,SEBUSY=false;
 function norm(s){return String(s||"").toLowerCase().replace(/[^a-z0-9]+/g," ").trim()}
@@ -13306,7 +13306,7 @@ function comp(c){var d=c.countries[CC]||{};var meta="https://www.facebook.com/ad
   if(d.error)o+='<p class="hint">'+esc(d.error)+"</p>";
   if(!d.list)return o+"</div>";
   var q=d.search,where=CC==="US"?"US":"Canada",num=function(n){return Number(n).toLocaleString("en-US")};
-  if(q)o+='<div style="border:1px solid var(--line);border-radius:8px;padding:8px;margin-bottom:8px;"><div style="font-weight:700;">Estimated search spend ('+where+"): "+(q.none?"none found":q.spend?"about $"+num(q.spend)+" a month":"too small to estimate")+"</div>"+(q.none?"":"<div>About "+num(q.visits)+" visits a month from "+num(q.terms)+" paid search results.</div>")+'<div class="hint">A modeled estimate for Google search only, not reported spend. It leaves out display and YouTube'+(CC==="CA"?", and covers English searches only":"")+".</div></div>";
+  if(q)o+='<p class="hint" style="margin:0 0 8px;">'+(q.none?"No paid search terms seen":"Seen on "+num(q.terms)+" paid search terms")+" ("+where+"). This is a partial view of Google search.</p>";
   if(!d.total)return o+'<p class="hint">No Google ads found for this website '+(CC==="US"?"in the US":"in Canada")+" in the past year.</p></div>";
   var f=Object.keys(d.formats).map(function(k){return d.formats[k]+" "+k}).join(", ");
   o+='<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:8px;margin-bottom:8px;">'+[["Running now",d.running],["Active last 30 days",d.activeCount],["Recently stopped",d.stopped],["Long runners",d.longRunners],["Usual run",d.medianDays?d.medianDays+" days":"n/a"]].map(function(x){return'<div style="border:1px solid var(--line);border-radius:8px;padding:8px;"><div style="font-size:1.125rem;font-weight:700;">'+esc(x[1])+'</div><div class="hint">'+x[0]+"</div></div>"}).join("")+"</div>";
@@ -13332,14 +13332,13 @@ window.vlAdsOpen=function(name){reset();WANT=name;if(D)auto();else if(!LOADING)l
 window.vlAdsFill=function(){reset();drawCards();if(!D&&!LOADING)load()};
 function draw(){drawCards();var p=document.getElementById("vlAtPanel");if(!p||TAB!=="ads")return;
   var run=D&&D.running;
-  var o='<p>What your named competitors share in their advertising, and what only one is doing. Each competitor\'s own ads and estimated search spend are under Ads &amp; Spend in its card above.</p>'+runBar();
+  var o='<p>What your named competitors share in their advertising, and what only one is doing. Each competitor\'s own ads are under Ads in its card above.</p>'+runBar();
   if(ERR)o+='<p class="hint">'+esc(ERR)+"</p>";
   if(!D){p.innerHTML=o+(ERR?"":'<p class="hint">Loading...</p>');fit();return}
   var t=D.trends;
   if(t)o+=h("Across competitors (US and Canada)")+(t.common.length?'<p class="hint" style="margin:0;">Shared by two or more</p>'+ul(t.common):"")+(t.outliers.length?'<p class="hint" style="margin:0;">Only one is doing this</p>'+ul(t.outliers):"")
     +(t.actions.length?h("What you could test")+t.actions.map(function(a){return'<div style="border:1px solid var(--line);border-radius:8px;padding:10px;margin-bottom:6px;"><b>'+esc(a.action)+"</b><div>Problem: "+esc(a.problem)+"</div><div>Value: "+esc(a.value)+" · Difficulty: "+esc(a.difficulty)+"</div><div>How to start: "+esc(a.start)+"</div></div>"}).join(""):"");
   if(!t)o+='<p class="hint">'+(D.competitors.length?"No comparison yet.":"No ads checked yet.")+"</p>";
-  if(D.own&&D.own.length)o+=h("Your own site, estimated the same way")+'<p class="hint" style="margin:0 0 4px;">'+esc(D.own[0].domain)+". Compare with your actual Google Search ad spend for the past month to see how far off the estimate is.</p>"+ul(D.own.map(function(x){return(x.country==="US"?"United States":"Canada")+": "+(x.search.none?"none found":x.search.spend?"about $"+Number(x.search.spend).toLocaleString("en-US")+" a month":"too small to estimate")}));
   p.innerHTML=o;fit()}
 var st=document.createElement("style");st.textContent="#ctBattleBriefModule .module-body.vl-at-on>:not(.vl-at-keep){display:none!important}";document.head.appendChild(st);
 var go=function(){mount();if(FOR&&FOR!==state.companyId&&TAB==="ads")vlAtTab("brief")};

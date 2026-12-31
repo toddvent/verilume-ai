@@ -22787,7 +22787,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-sepack-218';
+const BUILD_STAMP = '2026-12-31-sepack-219';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -29903,20 +29903,19 @@ function marketDriversContextBlock(accountId){
   r.drivers.slice().sort((x, y) => (y.weight || 0) - (x.weight || 0)).slice(0, 14).forEach(d => lines.push(`- ${d.effect === 'disagree' ? 'models disagree' : d.effect} (weight ${d.weight}, impact ${d.impact || 'not rated yet'}, ${d.when}): ${d.title}. ${String(d.summary || '').slice(0, 180)}`));
   return lines.join('\n');
 }
-// What named competitors advertise, and the search spend estimate. The same figures as Ads & Spend on each competitor card.
+// What named competitors advertise. The same figures as the Ads tab on each competitor card. No spend figures.
 function competitorAdsContextBlock(accountId){
   const v = adtView(accountId);
-  if (!v.competitors.length) return 'COMPETITOR ADS: no ad check on file. It runs from Ads & Spend on a competitor card in Competitive Positioning.';
-  const money = q => !q ? 'not estimated' : q.none ? 'none found' : q.spend ? 'about $' + Number(q.spend).toLocaleString('en-US') + ' a month' : 'too small to estimate';
-  const lines = ['COMPETITOR ADS AND SEARCH SPEND (shown under Ads & Spend on each competitor card). Search spend is a modeled estimate for Google search only, not reported spend; say so when you give it. It shows no reach or results. Ad counts stop at 120 per country.'];
+  if (!v.competitors.length) return 'COMPETITOR ADS: no ad check on file. It runs from the Ads tab on a competitor card in Competitive Positioning.';
+  const seen = q => !q ? 'paid search not checked' : q.none ? 'no paid search terms seen' : `seen on ${q.terms} paid search terms (partial)`;
+  const lines = ['COMPETITOR ADS (shown under the Ads tab on each competitor card). Verilume has no reliable competitor spend figure: never give or guess one, and do not scale any number to estimate it. It shows no reach or results. Ad counts stop at 120 per country.'];
   v.competitors.forEach(c => {
-    const where = [['US', 'US'], ['CA', 'Canada']].map(p => { const d = c.countries[p[0]]; if (!d || d.running == null) return ''; return `${p[1]}: search spend ${money(d.search)}; ${d.running} ads running now, ${d.activeCount} active in the last 30 days, ${d.longRunners} long runners, ${d.stopped} recently stopped`; }).filter(Boolean);
+    const where = [['US', 'US'], ['CA', 'Canada']].map(p => { const d = c.countries[p[0]]; if (!d || d.running == null) return ''; return `${p[1]}: ${seen(d.search)}; ${d.running} ads running now, ${d.activeCount} active in the last 30 days, ${d.longRunners} long runners, ${d.stopped} recently stopped`; }).filter(Boolean);
     const read = c.read || {};
     lines.push(`- ${c.name}. ${where.join('. ')}.${read.offers && read.offers.length ? ' Offers seen: ' + read.offers.slice(0, 4).join('; ') + '.' : ''}${read.messages && read.messages.length ? ' Messages: ' + read.messages.slice(0, 3).join('; ') + '.' : ''}`);
   });
   const t = v.trends;
   if (t){ if (t.common && t.common.length) lines.push('- Shared by two or more competitors: ' + t.common.join('; ')); if (t.outliers && t.outliers.length) lines.push('- Only one is doing: ' + t.outliers.join('; ')); if (t.actions && t.actions.length) lines.push('- Tests to consider: ' + t.actions.map(a => a.action + ' (value ' + a.value + ', difficulty ' + a.difficulty + ')').join('; ')); }
-  if (v.own && v.own.length) lines.push('- This account\'s own site, estimated the same way, to compare with actual spend: ' + v.own.map(x => `${x.country === 'US' ? 'US' : 'Canada'} ${money(x.search)}`).join('; '));
   return lines.join('\n');
 }
 // ---- Truth Lab: generative A/B test drafting (2026-10-07) ----
@@ -30258,7 +30257,7 @@ function vlVoiceSafe(v, key){
 const VOICE_GLOSSARY = [
   ['Active last 30 days', 'active ads', 'Active last 30 days is the number of a competitor\'s ads seen at any point in the past 30 days, including ones that started earlier.'],
   ['Long runner', 'long runners|long running ad', 'A long runner is an ad still running after at least 30 days and three times that competitor\'s usual run. It hints that the ad is working but does not prove it.'],
-  ['Estimated search spend', 'competitor spend|search spend estimate', 'Estimated search spend is a modeled monthly figure for Google search only. It is not reported spend and leaves out display and video.'],
+  ['Competitor spend', 'competitor spend|search spend estimate', 'Verilume does not show competitor spend. The available estimates did not come close to real spend, so only the ads and how long they have run are shown.'],
   ['Driver weight', 'market driver weight|weighted drivers', 'Driver weight is a score from 0 to 100 built from how many models raised a market driver, how big its impact is and how soon it applies.'],
   ['ROAS', 'return on ad spend|return on spend', 'ROAS is gross revenue divided by marketing spend. A higher number is better.'],
   ['CAC', 'customer acquisition cost|acquisition cost|cost per acquisition', 'CAC is marketing spend divided by unique transactions. Transactions do not carry a customer ID yet, so it is cost per transaction, not per new customer. Lower is better.'],
@@ -45273,12 +45272,13 @@ async function adtPull(domain, location){
     pic: i.preview_image && adtPicHost(i.preview_image.url) ? i.preview_image.url : null, url: adtPicHost(i.url) ? i.url : null }));
   return { ads, cost: r.cost };
 }
-// Modeled monthly paid search figures for a website. Search only; an estimate, never reported spend.
+// Paid search presence for a website: how many search terms it was seen on. The source's modeled spend and visits
+// are not kept or shown: checked against real spend on 2026-12-31 they were short by about 37 times.
 async function adtSearch(domain, location){
   const r = await dfsCall('dataforseo_labs/google/domain_rank_overview/live', { target: domain, location_code: location, language_code: 'en' });
   const m = r.result && r.result.items && r.result.items[0] && r.result.items[0].metrics; const p = m && m.paid;
   const n = v => Math.max(0, Math.round(Number(v) || 0));
-  return { search: p && (p.count || p.etv) ? { spend: n(p.estimated_paid_traffic_cost), visits: n(p.etv), terms: n(p.count) } : { none: true }, cost: r.cost };
+  return { search: p && (p.count || p.etv) ? { terms: n(p.count) } : { none: true }, cost: r.cost };
 }
 // Running = shown in the last 10 days. New = first shown in the last 30. Long runner = still running, at least 30 days, and 3 times this competitor's middle run length.
 function adtStats(ads, now){
@@ -45366,27 +45366,17 @@ function adtCompetitors(accountId, list){
     return { name, domain: /^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(domain) ? domain : '' };
   }).filter(c => c.name && c.name !== '__trends' && c.name !== '__own' && !seen.has(ciKey(c.name)) && seen.add(ciKey(c.name))).slice(0, 5);
 }
-// The account's own site, estimated the same way as a competitor's, so the estimate can be checked against actual spend.
-async function adtOwn(accountId, account){
-  if (!process.env.DATAFORSEO_LOGIN || !process.env.DATAFORSEO_PASSWORD) return;
-  const domain = dfsHost(String(account.websiteUrl || '').trim()); if (!/^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(domain || '')) return;
-  for (const [cc, loc] of ADT_COUNTRIES){
-    const prev = db.prepare("SELECT ranat, domain FROM competitor_ad_trends WHERE accountid = ? AND cname = '__own' AND country = ?").get(accountId, cc);
-    if (prev && prev.domain === domain && Date.now() - Date.parse(prev.ranat) < 7 * adtDay) continue;
-    try { const q = await adtSearch(domain, loc); adtSave(accountId, '__own', cc, domain, true, null, { search: q.search }, q.cost || 0); }
-    catch (e){ console.error('[ad-trends] own site ' + cc + ': ' + (e && e.message)); }
-  }
-}
+// Older stored checks still hold the dropped figures; only the term count leaves the server.
+function adtTerms(q){ return !q ? null : q.none ? { none: true } : { terms: q.terms }; }
 function adtView(accountId){
   const rows = adtRows(accountId); const read = r => { try { return r && r.datajson ? JSON.parse(r.datajson) : null; } catch (e){ return null; } };
   const names = [...new Set(rows.filter(r => r.cname !== '__trends' && r.cname !== '__own').map(r => r.cname))];
   const job = adtJobs.get(accountId);
   return { configured: !!(process.env.DATAFORSEO_LOGIN && process.env.DATAFORSEO_PASSWORD), running: !!job, step: job ? job.step : null,
     trends: read(rows.find(r => r.cname === '__trends')),
-    own: ADT_COUNTRIES.map(([cc]) => { const r = rows.find(x => x.cname === '__own' && x.country === cc), d = read(r); return d && d.search ? { country: cc, domain: r.domain, checkedAt: r.ranat, search: d.search } : null; }).filter(Boolean),
     competitors: names.map(name => {
       const mine = rows.filter(r => r.cname === name); const countries = {};
-      ADT_COUNTRIES.forEach(([cc]) => { const r = mine.find(x => x.country === cc); if (!r) return; const d = read(r); countries[cc] = Object.assign({ checkedAt: r.ranat, error: r.ok ? null : r.errortext }, d ? Object.assign(adtStats(d.ads || []), { search: d.search || null }) : {}); });
+      ADT_COUNTRIES.forEach(([cc]) => { const r = mine.find(x => x.country === cc); if (!r) return; const d = read(r); countries[cc] = Object.assign({ checkedAt: r.ranat, error: r.ok ? null : r.errortext }, d ? Object.assign(adtStats(d.ads || []), { search: adtTerms(d.search) }) : {}); });
       const first = mine.find(x => x.domain);
       return { name, domain: first ? first.domain : '', countries, read: read(mine.find(x => x.country === 'READ')) };
     }) };
@@ -56153,7 +56143,7 @@ Submit your response via the campaign_intake_turn tool.`;
           adtStart(accountId, account, competitors);
         }
       }
-      await adtOwn(accountId, account);
+
       return sendJson(res, 200, Object.assign({ ok: true }, adtView(accountId)));
     }
     if (req.method === 'POST' && parts.length === 4 && parts[0] === 'api' && parts[1] === 'accounts' && parts[3] === 'competitor-trend'){
