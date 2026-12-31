@@ -22787,7 +22787,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-sepack-221';
+const BUILD_STAMP = '2026-12-31-sepack-222';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -35059,6 +35059,14 @@ function applyApiSecurityHeaders(req, res){
   res.setHeader('Referrer-Policy', 'no-referrer');
   res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
 }
+// 2026-12-31 (per Todd): an end date can never be before the start date. Same day is fine.
+const END_BEFORE_START = 'The end date is before the start date.';
+function endBeforeStart(start, end){
+  const iso = v => { const s = String(v || '').trim(); let m = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/); if (m) return m[1] + '-' + m[2].padStart(2, '0') + '-' + m[3].padStart(2, '0'); m = s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/); return m ? m[3] + '-' + m[1].padStart(2, '0') + '-' + m[2].padStart(2, '0') : ''; };
+  const a = iso(start), b = iso(end);
+  return !!(a && b && b < a);
+}
+
 function sendJson(res, status, obj){
   if (status >= 500 && res.req) { const where = res.req.method + ' ' + String(res.req.url || '').split('?')[0]; const m = String((obj && obj.error) || 'Server error ' + status); setImmediate(() => { alertSend({ source: 'server reply ' + status, where, message: m }); }); }
   const body = JSON.stringify(obj);
@@ -57432,6 +57440,7 @@ Submit your response via the campaign_intake_turn tool.`;
       // nothing to send yet — so this now accepts an empty objective (the
       // `objective` column stays NOT NULL, satisfied by ''), same honest
       // "collected later" pattern the rest of this stage already uses.
+      if (endBeforeStart(body.startDate, body.endDate)) return sendJson(res, 400, { error: END_BEFORE_START });
       const campaignId = generateId('CMP');
       const now = new Date().toISOString();
       // Round 132c17 — Campaign Code (see generateCampaignCode()'s comment).
@@ -57649,6 +57658,12 @@ Submit your response via the campaign_intake_turn tool.`;
       if (!existing) return sendJson(res, 404, { error: 'campaign not found' });
       if (!requireAccount(req, res, existing.accountId)) return;
       const body = await readBody(req);
+      {
+        const s = body.startDate !== undefined ? body.startDate : existing.startDate;
+        const e = body.endDate !== undefined ? body.endDate : existing.endDate;
+        const moved = (body.startDate !== undefined && body.startDate !== existing.startDate) || (body.endDate !== undefined && body.endDate !== existing.endDate);
+        if (moved && endBeforeStart(s, e)) return sendJson(res, 400, { error: END_BEFORE_START });
+      }
       const merged = {
         // 2026-09-21 — Campaign Name previously had NO update path after
         // creation at all (same original gap keyMessage/startDate/endDate/
@@ -58182,6 +58197,7 @@ Submit your response via the campaign_intake_turn tool.`;
       const actorName = typeof body.actorName === 'string' ? body.actorName : '';
       if (!body.channel) throw { status: 400, error: 'channel is required' };
       if (['brand search', 'remarketing'].includes(String(body.channel).trim().toLowerCase())) throw { status: 400, error: 'Brand Search and Remarketing are never budgeted on a campaign. Their ads and site links are built in Creative.' };
+      if (endBeforeStart(body.hitDate, body.endDate)) throw { status: 400, error: END_BEFORE_START };
       const detailsJson = (body.detailsJson && typeof body.detailsJson === 'object') ? body.detailsJson : {};
       let status = body.status === 'submitted' || body.status === 'approved' ? body.status : 'draft';
       const entryId = generateId('CPD');
@@ -58360,6 +58376,12 @@ Submit your response via the campaign_intake_turn tool.`;
       const existing = db.prepare('SELECT * FROM channel_planning_details WHERE id = ? AND campaignId = ?').get(entryId, campaignId);
       if (!existing) return sendJson(res, 404, { error: 'channel planning entry not found' });
       const body = await readBody(req);
+      {
+        const s = body.hitDate !== undefined ? body.hitDate : existing.hitDate;
+        const e = body.endDate !== undefined ? body.endDate : existing.endDate;
+        const moved = (body.hitDate !== undefined && body.hitDate !== existing.hitDate) || (body.endDate !== undefined && body.endDate !== existing.endDate);
+        if (moved && endBeforeStart(s, e)) return sendJson(res, 400, { error: END_BEFORE_START });
+      }
       const actorRole = body.actorRole === 'cx_ops' ? 'cx_ops' : 'client';
       const actorName = typeof body.actorName === 'string' ? body.actorName : '';
       const existingDetails = existing.detailsJson ? JSON.parse(existing.detailsJson) : {};
@@ -61071,6 +61093,7 @@ Write 2-4 sentences telling the Copywriter team the shape of this campaign — w
             if (!ex || ex.accountId !== accountId) preErrors.push({ index, row: index + 1, campaignId: row.verilumeCampaignId || null, error: `line id ${idr.lineId} not found on this account` });
           }
         } else if (!row.channel) preErrors.push({ index, row: index + 1, campaignId: null, error: 'channel is required' });
+        if (row && endBeforeStart(row.hitDate, row.endDate)) preErrors.push({ index, row: index + 1, campaignId: row.verilumeCampaignId || null, error: END_BEFORE_START });
       });
       if (preErrors.length) return sendJson(res, 400, { error: `Not saved: ${preErrors.length} of ${rows.length} row${rows.length === 1 ? '' : 's'} need fixing. Nothing was changed.`, saved: 0, errors: preErrors });
       const wroteLineIds = []; const wroteCampaignIds = []; const beforeImages = new Map(); const fileMap = new Map(); let wroteBatch = null;
@@ -61126,6 +61149,7 @@ Write 2-4 sentences telling the Copywriter team the shape of this campaign — w
       rows.forEach((row, index) => {
         if (idRowIndexes.has(index)) return;
         if (!row || !row.channel){ ungroupedErrors.push({ index, ok: false, error: 'channel is required' }); return; }
+        if (endBeforeStart(row.hitDate, row.endDate)){ ungroupedErrors.push({ index, ok: false, error: END_BEFORE_START }); return; }
         const key = groupKeyFor(row);
         if (!groups.has(key)){
           groups.set(key, {
