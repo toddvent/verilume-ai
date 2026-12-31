@@ -146,6 +146,8 @@ hr.rule{border:none;border-top:1px solid var(--line);margin:40px 0;}
       <a href="#skip-copy">Skipped copy &amp; approval switches</a>
       <a href="#team-messages">Team messages</a>
       <a href="#report-downloads">Report downloads</a>
+      <a href="#standup">Brain Dump standup</a>
+      <a href="#consensus">Verilume Consensus</a>
       <a href="#roadmap">Suggested next steps</a>
     </div>
   </nav>
@@ -543,7 +545,18 @@ hr.rule{border:none;border-top:1px solid var(--line);margin:40px 0;}
       <div class="table-wrap">
         <table>
           <thead><tr><th>Date</th><th>Ask</th><th>Resolution</th></tr></thead>
-          <tbody><tr><td class="mono">2026-12-30</td><td>Commentary on each PowerPoint slide.</td><td>Each chart and table slide carries a short line written from the figures. No AI and no good or bad judgment. See &sect; 12e.</td></tr>
+          <tbody><tr><td class="mono">2026-12-31</td><td>Add the Federal Reserve minutes, and show which customer income segments current conditions help or hurt more than others.</td><td>Built (sepack-213), tested locally with stand-in data, not yet confirmed live. The server reads the newest FOMC minutes from federalreserve.gov once per release and summarizes rates, jobs, prices, likely demand and the change from the meeting before. Outside Our Control shows a table for higher, middle and lower income households (helps, hurts, neutral or mixed), decided by majority of the models that answered, with a reason and source, and marks the groups the company sells to; those groups drive that part of the rating. The table is a second question to each model, so Market Drivers model usage roughly doubles. The card now updates when a newer drivers run or minutes release arrives. Age or generation segments are not built.</td></tr><tr><td class="mono">2026-12-31</td><td>Brain Dump is weekly: say what moved since last week, and add outside conditions such as inflation and how luxury versus middle and lower income buyers are spending.</td><td>Built (sepack-209), tested locally with sample data, not yet confirmed live. Each card compares its figures with the previous weekly post and shows "Since last week" or "No new data since last week"; ratings still use the longer windows. Outside Our Control adds US consumer price inflation from the Bureau of Labor Statistics public API (3% or higher counts against, a judgment threshold) and a sourced Market Drivers finding about the income group the company sells to (higher, middle and lower, or both), taken from the Company Overview wealth tiers and industry. Only the group label is sent to the models. Market Drivers now refresh weekly instead of every 30 days, which raises model usage about four times for that job.</td></tr><tr><td class="mono">2026-12-31</td><td>With the approval switches on the closed Team card, the way into team management was hidden behind a click on the card header.</td><td>Release 200: a "Manage team and org chart" button on the closed card opens the team list and org chart. Tested on sample data, not yet confirmed live.</td></tr>
+<tr><td class="mono">2026-12-30</td><td>The "From Campaign Creation" recap showed no reach or impressions.</td><td>Release 199: both added from the channel lines; an estimate is labelled as one when there is no line. Tested on sample data, not yet confirmed live.</td></tr>
+<tr><td class="mono">2026-12-30</td><td>Brain Dump is for collaboration and conversation; goals, at risk, outside and decisions are not needed weekly. Creative assets are optional.</td><td>Release 198: each section is 3 to 4 generated sentences on the previous 7 days only; this replaces the standup blocks in &sect; 12f. Assets and creative due dates are reported only for campaigns that selected copy. Tested on sample data, not yet confirmed live.</td></tr>
+<tr><td class="mono">2026-12-30</td><td>"Run and post now" saved the new Brain Dump but the screen kept the old one: the portal stopped waiting after 12 seconds, so the stored copy was never cleared.</td><td>Release 197: the portal waits up to 3 minutes; Brain Dump and Verilume Consensus are no longer served from stored copies; stored copies clear even if the browser stops waiting. Tested on sample data, not yet confirmed live.</td></tr>
+<tr><td class="mono">2026-12-30</td><td>Media Science contests as "Verilume Consensus": one view of consensus and outliers instead of separate blind options.</td><td>Market Drivers built first. Client data for later views is limited to percentages or scaled figures; "with drivers" results show as a range beside the forecast, which is not changed. See &sect; 12g.</td></tr>
+<tr><td class="mono">2026-12-31</td><td>Brain Dump opens with six rating cards (positive, neutral, negative brain), then the assistant, then Top 5 campaign priorities. The earlier weekly write-up is behind "Open the full Brain Dump".</td><td>Todd: &ldquo;Build it.&rdquo; 100 is on target; 105+ positive, 95 to 104 neutral, under 95 negative. Cards fixed with the posted edition; priorities live. Release sepack-203, delivered, not yet confirmed live.</td></tr>
+<tr><td class="mono">2026-12-31</td><td>Each card&rsquo;s detail adds a written &ldquo;This week&rdquo; overview. The news (&ldquo;From outside&rdquo;) shows at the bottom of the Brain Dump again.</td><td>Todd. Overview uses only the card&rsquo;s own facts and adds no numbers. Release sepack-205, delivered, not yet confirmed live.</td></tr>
+<tr><td class="mono">2026-12-31</td><td>&ldquo;Media Plans&rdquo; renamed &ldquo;Media Planning&rdquo;. New cards: Demand Fulfillment (key events per engaged session, leads that became transactions, against the same months a year earlier) and Lifecycle Marketing (neutral placeholder; will read internal email click-to-open and transactions).</td><td>Todd. Eight cards. Release sepack-206, delivered, not yet confirmed live.</td></tr>
+<tr><td>2026-12-31</td><td>Brain Dump, Brand Positioning: rated on Search Everywhere monitoring (SEO search clicks against last year, AEO questions answered, GEO share of AI answers citing the site). Project counts removed, since campaigns are covered in Media Planning. Review ratings and website issues stay in the card detail only.</td><td>Todd. Release sepack-208, delivered, not yet confirmed live.</td></tr>
+<tr><td>2026-12-31</td><td>Verilume Consensus (12g): market drivers are weighted by how many models raised them, impact (high, medium, low) and timing, instead of counted equally. A side must lead by 20 points of the weighted total.</td><td>Todd. Release sepack-214, not yet confirmed live.</td></tr>
+<tr><td class="mono">2026-12-30</td><td>Rethink the Brain Dump as a departmental standup.</td><td>Strategy, Customer Experiences, Growth &amp; Performance and Media Science each show goal, what changed, at risk, outside and decisions. See &sect; 12f.</td></tr>
+<tr><td class="mono">2026-12-30</td><td>Commentary on each PowerPoint slide.</td><td>Each chart and table slide carries a short line written from the figures. No AI and no good or bad judgment. See &sect; 12e.</td></tr>
 <tr><td class="mono">2026-12-30</td><td>Keep tables on one page in PDFs.</td><td>A table that fits on one page is never split. A longer one repeats its title and column names.</td></tr>
 <tr><td class="mono">2026-12-30</td><td>Client header and Verilume footer on report PDFs.</td><td>Replaces the earlier no-Verilume-branding rule for report PDFs only. PowerPoint stays client-branded only.</td></tr>
 <tr><td class="mono">2026-12-30</td><td>Branded PowerPoint for every report, with a "View report" link.</td><td>Built for every Data Visualizer report. See &sect; 12e.</td></tr>
@@ -684,6 +697,39 @@ hr.rule{border:none;border-top:1px solid var(--line);margin:40px 0;}
         <p>Charts in the deck are pictures, not editable PowerPoint charts (Excel keeps the native chart). Some fixed-height cards (KPI Story, Demand Pacing) cut off the bottom of a chart on screen and in the download. SVG client logos are left out. Battle Brief and Trends PDFs are unchanged. Not opened in Microsoft PowerPoint.</p></div>
     </section>
 
+    <section id="standup">
+      <h2><span>Brain Dump departmental standup</span><span class="num">&sect; 12f &mdash; 2026-12-30</span></h2>
+      <p><b>Replaced on 2026-12-30 (release 198):</b> the goal, changed, at risk, outside and decisions blocks described below are no longer shown. Each section is now 3 to 4 sentences about the previous 7 days.</p>
+      <span class="pill pill--warning" style="margin-bottom:14px;">Delivered 2026-12-30; tested on sample data only, not confirmed live</span>
+      <p>Strategy, Customer Experiences, Growth &amp; Performance and Media Science each report five items under a short Brain headline. Organic Growth and AI Brain learnings are unchanged.</p>
+      <div class="table-wrap"><table>
+        <thead><tr><th>Piece</th><th>How it works</th></tr></thead>
+        <tbody>
+          <tr><td>Five items</td><td>Goal, What changed, At risk, Outside (competitor events, price and offer moves, competitor review ratings), Decisions (agent recommendations and targets awaiting approval).</td></tr>
+          <tr><td>Customer Experiences</td><td>Leads with campaigns and planned impressions for the next 90 days, then website engagement, sales calls and booking rate, and reviews. Relevance Score appears only when copy has been scored.</td></tr>
+          <tr><td>Skipped copy</td><td>Campaigns that skipped copy are not counted as missing assets or late creative.</td></tr>
+          <tr><td>Months</td><td>Website, call and lead comparisons use finished months only.</td></tr>
+          <tr><td>Names</td><td>Long ad and file names are shortened; Meta lines give a count instead of ad names.</td></tr>
+          <tr><td>Timing</td><td>A new layout appears when the next edition is posted (Monday, or "Run and post now").</td></tr>
+        </tbody></table></div>
+    </section>
+
+    <section id="consensus">
+      <h2><span>Verilume Consensus: Market Drivers</span><span class="num">&sect; 12g &mdash; 2026-12-30</span></h2>
+      <span class="pill pill--warning" style="margin-bottom:14px;">Delivered 2026-12-30; tested with stand-in model answers only, not run against the live models</span>
+      <p>Economic, geopolitical and competitive drivers for the account's industry. Opens from the Contest window under Media Science and from Data Visualizer.</p>
+      <div class="table-wrap"><table>
+        <thead><tr><th>Piece</th><th>How it works</th></tr></thead>
+        <tbody>
+          <tr><td>What is sent</td><td>Industry and NAICS code only, to up to five models with web search on.</td></tr>
+          <tr><td>Grouping</td><td>Claude groups matching drivers; the server counts them. Consensus: more than half, same direction. Split: two or more without that. Outlier: one model. Fewer than three answers: no result.</td></tr>
+          <tr><td>Sources</td><td>A link is kept only when that model's own search returned the page or site.</td></tr>
+          <tr><td>Cadence</td><td>Monthly, plus "Run now" once a day. Paid plans.</td></tr>
+          <tr><td>Endpoints and table</td><td><code>GET/POST /api/accounts/:id/consensus/drivers</code>; table <code>consensus_runs</code>.</td></tr>
+          <tr><td>Not built</td><td>Performance Outlook and Media Mix.</td></tr>
+        </tbody></table></div>
+    </section>
+
     <section id="learning">
       <h2><span>Agentic Training Inputs (continuous learning)</span><span class="num">&sect; 12a</span></h2>
       <p><b>2026-09-06 review.</b> The card is now "Agentic Training Inputs", framed as always on — every completed budget and results period, the company profile, market data and external macro events feed the next agentic recommendation. Four columns: a red/green status dot, the input, the date it was last updated (each input reports its own <code>updatedAt</code>), and an Add / Review link that routes to the step where the input lives (<code>route</code>). The year's revenue entry moved out of this card onto the Budget detail.</p>
@@ -722,7 +768,7 @@ hr.rule{border:none;border-top:1px solid var(--line);margin:40px 0;}
       verified on 2026-09-12 (Store Trade Area — numeric wealth match), with a
       2026-09-23 touch to &sect;10 noting the legacy-casing fix to
       <code>media_plans.goalBackwardSolveJson</code> found during a full
-      production column audit. &sect;12c to &sect;12e were added on 2026-12-30 and are not yet confirmed live. Update this document as the Product changes — it's
+      production column audit. &sect;12c to &sect;12g were added on 2026-12-30 and are not yet confirmed live. Update this document as the Product changes — it's
       meant to be the living reference, not a point-in-time snapshot.
     </div>
 
