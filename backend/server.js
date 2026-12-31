@@ -22786,7 +22786,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-sepack-201';
+const BUILD_STAMP = '2026-12-31-sepack-203';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -28005,11 +28005,209 @@ function readBrainDump(accountId, weekStart){
   try { return { posted: true, weekStart: aliasVal(row, 'weekStart'), postedAt: aliasVal(row, 'postedAt') || aliasVal(row, 'createdAt'), facts: JSON.parse(aliasVal(row, 'factsJson')), text: JSON.parse(aliasVal(row, 'textJson') || '{}'), external: JSON.parse(aliasVal(row, 'externalJson') || 'null'), writtenBy: aliasVal(row, 'writtenBy') }; } catch (e){ return null; }
 }
 // Run and post this week's edition (scheduled after the curated-news refresh, or by hand).
+// ---- Brain Dump rating cards and Top 5 campaign priorities (Todd, 2026-12-31). 100 = on target; 105 or more is positive,
+// 95 to 104 neutral, under 95 negative. A card with too little data says so and gets no rating.
+const bdRate = i => i == null ? 'none' : i >= 105 ? 'positive' : i >= 95 ? 'neutral' : 'negative';
+const bdClip = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+function bdCards(accountId, now){
+  const today = now.toISOString().slice(0, 10), day = n => new Date(now.getTime() + n * 86400000).toISOString().slice(0, 10);
+  const num = x => Math.round(x).toLocaleString('en-US'), pct = v => (v >= 0 ? '+' : '') + (Math.round(v * 10) / 10) + '%';
+  const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  const nowI = now.getUTCFullYear() * 12 + now.getUTCMonth();
+  const ymI = k => Number(k.slice(0, 4)) * 12 + Number(k.slice(5, 7)) - 1;
+  const ymK = i => Math.floor(i / 12) + '-' + String(i % 12 + 1).padStart(2, '0');
+  const mName = i => MON[i % 12] + ' ' + Math.floor(i / 12);
+  let account = null, D = null;
+  try { account = db.prepare('SELECT * FROM accounts WHERE accountId = ?').get(accountId); } catch (e){}
+  try { D = r1Data(accountId); } catch (e){ console.warn('[bd-cards] data:', e && e.message); }
+  const cards = [];
+  const card = (key, title, links, fn) => {
+    const c = { key, title, links, index: null, rating: 'none', text: 'Not enough data to rate this yet.', measures: [] };
+    try { fn(c); } catch (e){ console.warn('[bd-cards] ' + key + ':', e && e.message); c.index = null; }
+    if (c.index != null){ c.index = Math.round(c.index); c.rating = c.rating !== 'none' ? c.rating : bdRate(c.index); }
+    c.text = String(c.text).slice(0, 100);
+    cards.push(c);
+  };
+  const m = (c, label, value, note) => c.measures.push({ label, value, note: note || '' });
+
+  card('brand', 'Brand Positioning', [{ label: 'Search Everywhere', step: 'searchDash' }, { label: 'Reputation', step: 'reputation' }], c => {
+    const parts = [], said = [];
+    try {
+      const v = seDashSaved(accountId, account); const k = v && v.page && v.page.cards && v.page.cards.clicks;
+      if (k && k.changePct != null){ parts.push(bdClip(100 + Number(k.changePct), 50, 150)); m(c, 'Unpaid Google clicks, against last year', pct(Number(k.changePct))); said.push(`search clicks ${pct(Number(k.changePct))}`); }
+    } catch (e){}
+    try {
+      const own = reviewBusinesses(accountId, account).find(b => b.own); const since = new Date(now.getTime() - 7 * 86400000).toISOString();
+      if (own) Object.keys(REVIEW_PLATFORMS).forEach(pl => {
+        const mine = reviewRows(accountId, pl).filter(r => r.status === 'ok' && r.rating != null && r.business === own.name);
+        const cur = mine[mine.length - 1], before = mine.filter(r => String(r.postedat) < since).pop(); if (!cur || !before) return;
+        const d = Number(cur.rating) - Number(before.rating); parts.push(bdClip(100 + d * 100, 80, 120));
+        m(c, REVIEW_PLATFORMS[pl].label + ' rating', String(Number(cur.rating)), d ? 'was ' + Number(before.rating) : 'no change'); if (d) said.push(`${REVIEW_PLATFORMS[pl].label} rating ${d > 0 ? 'up' : 'down'}`);
+      });
+    } catch (e){}
+    try {
+      const runs = db.prepare('SELECT done, total, resultjson FROM site_page_checks WHERE accountid = ? ORDER BY claimedat DESC').all(accountId).filter(r => r.resultjson && Number(r.done) >= Number(r.total)).slice(0, 2)
+        .map(r => Object.keys((JSON.parse(r.resultjson) || {}).found || {}));
+      if (runs.length === 2){
+        const fixed = runs[1].filter(x => !runs[0].includes(x)).length, fresh = runs[0].filter(x => !runs[1].includes(x)).length;
+        parts.push(100 + (fixed + fresh ? (fixed - fresh) / (fixed + fresh) * 20 : 0));
+        m(c, 'Website issues since the previous scan', `${fixed} fixed, ${fresh} new`); if (fixed || fresh) said.push(`${fixed} site issues fixed, ${fresh} new`);
+      }
+    } catch (e){}
+    try {
+      const since = new Date(now.getTime() - 7 * 86400000).toISOString();
+      const done = db.prepare('SELECT status, updated FROM marketing_projects WHERE accountId = ?').all(accountId).filter(r => /done|complete/i.test(String(r.status || '')) && String(r.updated) >= since).length;
+      const late = db.prepare('SELECT status, due FROM marketing_project_tasks WHERE accountId = ?').all(accountId).filter(r => r.due && String(r.due).slice(0, 10) < today && !/done|complete/i.test(String(r.status || ''))).length;
+      if (done || late){ parts.push(100 + (done - late) / (done + late) * 20); m(c, 'Projects', `${done} finished this week, ${late} tasks overdue`); said.push(`${done} projects finished, ${late} tasks overdue`); }
+    } catch (e){}
+    if (!parts.length) return;
+    c.index = parts.reduce((a, b) => a + b, 0) / parts.length;
+    const t = said.slice(0, 2).join('; '); c.text = t ? t.charAt(0).toUpperCase() + t.slice(1) + '.' : 'Search, review and website signals held steady.';
+  });
+
+  card('media', 'Media Plans', [{ label: 'Budgets and planning', step: 'mediaplan' }, { label: 'Marketing calendar', step: 'marketingCalendar' }], c => {
+    if (!D) return; const w = r1Window(D, today, day(89));
+    let spend = 0; D.camps.forEach(x => { const lo = x.s > today ? x.s : today, hi = x.e < day(89) ? x.e : day(89); if (lo <= hi && x.budget != null) spend += x.budget * (pdDaysBetween(lo, hi) + 1) / x.days; });
+    if (!(w.plan.budget > 0) || !(w.plan.revenue > 0)){ c.text = 'No annual plan covers the next 90 days, so spend cannot be compared yet.'; return; }
+    c.index = spend / w.plan.budget * 100;
+    m(c, 'Campaign spend planned, next 90 days', '$' + num(spend)); m(c, 'Media budget in the annual plan, same days', '$' + num(w.plan.budget)); m(c, 'Planned revenue, same days', '$' + num(w.plan.revenue));
+    c.text = `Campaigns cover ${Math.round(c.index)}% of the planned media budget for the next 90 days.`;
+  });
+
+  card('demand', 'Demand Pacing', [{ label: 'Media Science', tab: 'dataScientist' }], c => {
+    if (!D) return;
+    const sumBy = (rows, f, val) => { const o = {}; rows.filter(f).forEach(r => { const i = Number(r.year) * 12 + Number(r.month) - 1; o[i] = (o[i] || 0) + (Number(val(r)) || 0); }); return o; };
+    const rows = db.prepare('SELECT year, month, leadType, count FROM account_lead_counts WHERE accountId = ?').all(accountId);
+    const hv = r => /high|value/i.test(String(aliasVal(r, 'leadType') || ''));
+    const eng = {}; D.ga4.forEach(r => { const i = ymI(r.day); eng[i] = (eng[i] || 0) + r.eng; });
+    const planMonths = (keys, pk) => { let t = 0; for (const i of keys){ const w = r1Window(D, ymK(i) + '-01', ymK(i) + '-' + String(r1Dim(Math.floor(i / 12), i % 12 + 1)).padStart(2, '0')); let v = 0, any = false; pk.forEach(k => { if (w.plan[k] != null){ v += w.plan[k]; any = true; } }); if (!any) return null; t += v; } return t > 0 ? t : null; };
+    let wsum = 0, isum = 0, said = [], core = false;
+    [['Direct calls', 40, sumBy(D.calls, () => true, r => r.calls), ['calls']], ['High value leads', 30, sumBy(rows, hv, r => r.count), ['value']],
+     ['Other leads', 20, sumBy(rows, r => !hv(r), r => r.count), ['growth', 'prospect']], ['Engaged sessions', 10, eng, null]].forEach(([label, weight, by, pk]) => {
+      const keys = Object.keys(by).map(Number).filter(i => i < nowI && i >= nowI - 6 && by[i] > 0).sort((a, b) => a - b).slice(-3); if (!keys.length) return;
+      const actual = keys.reduce((s, i) => s + by[i], 0);
+      let base = pk ? planMonths(keys, pk) : null, against = 'plan';
+      if (base == null){ if (!keys.every(i => by[i - 12] > 0)) return; base = keys.reduce((s, i) => s + by[i - 12], 0); against = 'last year'; }
+      const idx = bdClip(actual / base * 100, 0, 200); wsum += weight; isum += idx * weight; if (label !== 'Engaged sessions') core = true;
+      m(c, label, `${num(actual)}, ${Math.round(idx)}% of ${against}`, mName(keys[0]) + ' to ' + mName(keys[keys.length - 1]));
+      if (said.length < 2) said.push(`${label.toLowerCase()} at ${Math.round(idx)}% of ${against}`);
+    });
+    if (!wsum || !core) return;
+    c.index = isum / wsum; const t = said.join(', '); c.text = t.charAt(0).toUpperCase() + t.slice(1) + '.';
+  });
+
+  card('revenue', 'Revenue Trends', [{ label: 'Strategy dashboard', tab: 'strategy' }], c => {
+    if (!D) return;
+    const have = D.tx.filter(r => Number(r.rv) > 0).map(r => Number(r.year) * 12 + Number(r.month) - 1).filter(i => i < nowI); if (!have.length) return;
+    const last = Math.max(...have); if (last < nowI - 6){ c.text = 'Revenue on file is more than six months old. Load newer months to rate it.'; return; }
+    const y = Math.floor(last / 12); const to = ymK(last) + '-' + String(r1Dim(y, last % 12 + 1)).padStart(2, '0');
+    const w = r1Window(D, y + '-01-01', to);
+    if (!(w.plan.revenue > 0) || w.actual.revenue == null){ c.text = `No ${y} revenue target is on file to compare against.`; return; }
+    c.index = w.actual.revenue / w.plan.revenue * 100;
+    m(c, `Sales and marketing revenue, Jan to ${mName(last)}`, '$' + num(w.actual.revenue)); m(c, 'Annual plan, same months', '$' + num(w.plan.revenue));
+    c.text = `Revenue is at ${Math.round(c.index)}% of the annual plan through ${mName(last)}.`;
+  });
+
+  card('channel', 'Channel Performance', [{ label: 'Direct transactions report', tab: 'dataScientist' }], c => {
+    const settings = getTransactionSettings(accountId), by = {}; let channel = false;
+    guestBookingsCached(accountId).forEach(r => {
+      if (!rowCounts(r, settings) || isCharterRow(r)) return;
+      const i = Number(r.year) * 12 + Number(r.month) - 1; const a = by[i] || (by[i] = { rv: 0, direct: 0 }); const rv = Number(aliasVal(r, 'grossRevenue')) || 0;
+      const ch = String(r.booking_channel || '').trim(); if (ch) channel = true; a.rv += rv; if (/^direct\b/i.test(ch)) a.direct += rv;
+    });
+    if (!channel) return;
+    const keys = Object.keys(by).map(Number).filter(i => i < nowI && i >= nowI - 6 && by[i].rv > 0).sort((a, b) => a - b).slice(-3);
+    if (!keys.length || !keys.every(i => by[i - 12] && by[i - 12].rv > 0)) return;
+    const share = list => { let a = 0, b = 0; list.forEach(i => { a += by[i].direct; b += by[i].rv; }); return a / b * 100; };
+    const cur = share(keys), prior = share(keys.map(i => i - 12)), d = Math.round((cur - prior) * 10) / 10;
+    c.index = prior > 0 ? cur / prior * 100 : 100; c.rating = d >= 1 ? 'positive' : d <= -1 ? 'negative' : 'neutral';
+    const span = mName(keys[0]) + ' to ' + mName(keys[keys.length - 1]);
+    m(c, 'Direct share of revenue', Math.round(cur * 10) / 10 + '%', span); m(c, 'Same months a year earlier', Math.round(prior * 10) / 10 + '%');
+    c.text = `Direct share of revenue is ${Math.round(cur * 10) / 10}%, ${d === 0 ? 'level with' : (d > 0 ? 'up ' : 'down ') + Math.abs(d) + ' points on'} last year.`;
+  });
+
+  card('outside', 'Outside Our Control', [{ label: 'Market drivers', tab: 'dataScientist' }, { label: 'Competitor ad trends', step: 'competitivePositioning' }], c => {
+    const votes = [], said = [];
+    try {
+      const run = db.prepare("SELECT resultjson, finishedat FROM consensus_runs WHERE accountid = ? AND kind = 'drivers' AND status = 'ok' ORDER BY startedat DESC").get(accountId);
+      if (run && now - new Date(run.finishedat) < 45 * 86400000){
+        const dr = (JSON.parse(run.resultjson) || {}).drivers || [];
+        const up = dr.filter(x => x.effect === 'helps').length, down = dr.filter(x => x.effect === 'hurts').length;
+        if (dr.length){ const v = up - down >= 2 ? 1 : down - up >= 2 ? -1 : 0; votes.push(v); m(c, 'Market drivers', `${up} help, ${down} hurt`, 'as of ' + String(run.finishedat).slice(0, 10)); said.push(v > 0 ? 'market drivers help' : v < 0 ? 'market drivers hurt' : 'market drivers are mixed'); }
+      }
+    } catch (e){}
+    try {
+      const ads = new Map(); let fresh = false;
+      db.prepare("SELECT ranat, datajson FROM competitor_ad_trends WHERE accountid = ? AND country IN ('US', 'CA') AND ok = 1").all(accountId).forEach(r => {
+        if (now - new Date(r.ranat) > 10 * 86400000) return; fresh = true; ((JSON.parse(r.datajson || '{}')).ads || []).forEach(a => ads.set(a.id, a.first)); });
+      if (fresh){
+        let wk = 0, before = 0; ads.forEach(f => { if (!f) return; const age = (now - f) / 86400000; if (age <= 7) wk++; else if (age <= 35) before++; });
+        const avg = before / 4;
+        if (avg >= 1){ const ch = (wk - avg) / avg; const v = ch >= 0.25 ? -1 : ch <= -0.25 ? 1 : 0; votes.push(v); m(c, 'New competitor ads this week', String(wk), 'four week average ' + Math.round(avg * 10) / 10); said.push(v < 0 ? 'competitor ads are up' : v > 0 ? 'competitor ads are down' : 'competitor ads are steady'); }
+      }
+    } catch (e){}
+    if (!votes.length){ c.text = 'Run Market Drivers or Ad Trends to rate outside pressure.'; return; }
+    const sum = votes.reduce((a, b) => a + b, 0), v = sum > 0 ? 1 : sum < 0 ? -1 : 0;
+    c.index = 100 + v * 10; c.rating = v > 0 ? 'positive' : v < 0 ? 'negative' : 'neutral';
+    c.text = (v > 0 ? 'Tailwind: ' : v < 0 ? 'Headwind: ' : 'Mixed: ') + said.join(' and ') + '.';
+  });
+  return cards;
+}
+// One short generated sentence per rated card. The plain sentence is kept unless the new one fits in 100 characters and adds no numbers.
+async function bdCardsWritten(accountId, now){
+  const cards = bdCards(accountId, now);
+  const rated = cards.filter(c => c.rating !== 'none');
+  if (!rated.length || !process.env.ANTHROPIC_API_KEY) return cards;
+  try {
+    const out = await callClaudeForJSON({ model: ANTHROPIC_STANDARD_MODEL, maxTokens: 700, timeoutMs: 30000, toolName: 'submit_cards', toolDescription: 'Submit the sentences.',
+      schema: { type: 'object', properties: { cards: { type: 'array', items: { type: 'object', properties: { key: { type: 'string' }, text: { type: 'string' } }, required: ['key', 'text'] } } }, required: ['cards'] },
+      content: 'Write one plain sentence of at most 90 characters for each card, saying what drove its rating. Use only the facts given. Do not add or change any number. No dashes, no emoji, no advice. For the key "outside", start with Tailwind:, Headwind: or Mixed: to match the rating.\n\n' + JSON.stringify(rated.map(c => ({ key: c.key, title: c.title, rating: c.rating, plain: c.text, measures: c.measures }))) });
+    (out.cards || []).forEach(x => {
+      const c = rated.find(y => y.key === x.key); const t = String(x.text || '').trim();
+      if (!c || !t || t.length > 100) return;
+      const ok = new Set(bdNumbers(JSON.stringify([c.text, c.measures])));
+      if (bdNumbers(t).every(n => ok.has(n))) c.text = t;
+    });
+  } catch (e){ console.warn('[bd-cards] writing:', e && e.message); }
+  return cards;
+}
+// The next campaigns by start date that are still missing a step (Analysis is not counted). Asset approval only where copy was selected.
+function bdPriorities(accountId, now){
+  const today = now.toISOString().slice(0, 10);
+  const rows = db.prepare('SELECT * FROM campaigns WHERE accountId = ? AND COALESCE(cancelled,0) = 0 AND COALESCE(isAdHoc,0) = 0 AND COALESCE(historicalComplete,0) = 0').all(accountId)
+    .map(c => ({ c, start: String(aliasVal(c, 'startDate') || '').slice(0, 10) })).filter(x => x.start >= today).sort((a, b) => a.start.localeCompare(b.start));
+  const out = [];
+  for (const { c, start } of rows){
+    if (out.length >= 5) break;
+    const missing = [];
+    let lines = 0; try { lines = db.prepare("SELECT status FROM channel_planning_details WHERE campaignId = ?").all(c.id).filter(l => !/cancel|reject/i.test(String(l.status || ''))).length; } catch (e){}
+    if (!lines) missing.push('Media plan');
+    if (!aliasVal(c, 'budgetApprovedAt')) missing.push('Budget approval');
+    if (bdCopySelected(c) && !aliasVal(c, 'pmAssetsApprovedAt')) missing.push('Asset approval');
+    if (!aliasVal(c, 'trafficSentAt')) missing.push('Trafficking');
+    if (!Number(aliasVal(c, 'qaApproved')) && aliasVal(c, 'qaApproved') !== true) missing.push('QA approval');
+    if (missing.length) out.push({ id: c.id, name: bdName(c.name || c.objective || aliasVal(c, 'campaignCode') || 'Untitled campaign'), start, days: bdDays(start, now), missing });
+  }
+  return out;
+}
+// Adds the cards and priorities to what the Brain Dump screen reads. Cards stay fixed with the posted edition; priorities are live.
+function bdDecorate(accountId, bd){
+  const now = new Date(); const out = bd || { posted: false, nextRun: 'Mondays after the weekly curated news refresh' };
+  try {
+    if (out.posted && out.facts){
+      if (!out.facts._cards){ out.facts._cards = bdCards(accountId, now); db.prepare('UPDATE brain_dump_weeks SET factsJson = ? WHERE accountId = ? AND weekStart = ?').run(JSON.stringify(out.facts), accountId, out.weekStart); }
+      out.cards = out.facts._cards;
+    } else out.cards = bdCards(accountId, now);
+  } catch (e){ console.warn('[bd-cards]', e && e.message); }
+  try { out.priorities = bdPriorities(accountId, now); } catch (e){ console.warn('[bd-priorities]', e && e.message); }
+  return out;
+}
 async function postBrainDump(accountId){
   const now = new Date(); const weekStart = bdWeekStart(now);
   const prevRow = db.prepare('SELECT factsJson FROM brain_dump_weeks WHERE accountId = ? AND weekStart < ? ORDER BY weekStart DESC').get(accountId, weekStart);
   let prevFacts = null; try { prevFacts = prevRow ? JSON.parse(aliasVal(prevRow, 'factsJson')) : null; } catch (e) {}
   const facts = buildBrainDumpFacts(accountId, now, prevFacts);
+  try { facts._cards = await bdCardsWritten(accountId, now); } catch (e){ console.warn('[bd-cards]', e && e.message); }
   let prevComp = null; try { const pe = db.prepare('SELECT externalJson FROM brain_dump_weeks WHERE accountId = ? AND weekStart < ? ORDER BY weekStart DESC').get(accountId, weekStart); const pj = pe && JSON.parse(aliasVal(pe, 'externalJson') || 'null'); prevComp = pj && pj.competitors || null; } catch (e) {}
   const w = await writeBrainDumpText(facts); const ext = bdExternalFromIntelligence(accountId); ext.news = newsPicksForBrainDump(accountId);
   try { ext.competitors = await bdCompetitorWatch(accountId, now, prevComp); } catch (e){ console.warn('[brain-dump] competitor watch failed:', e.message); } const iso = now.toISOString();
@@ -44773,6 +44971,13 @@ async function adtPull(domain, location){
     pic: i.preview_image && adtPicHost(i.preview_image.url) ? i.preview_image.url : null, url: adtPicHost(i.url) ? i.url : null }));
   return { ads, cost: r.cost };
 }
+// Modeled monthly paid search figures for a website. Search only; an estimate, never reported spend.
+async function adtSearch(domain, location){
+  const r = await dfsCall('dataforseo_labs/google/domain_rank_overview/live', { target: domain, location_code: location, language_code: 'en' });
+  const m = r.result && r.result.items && r.result.items[0] && r.result.items[0].metrics; const p = m && m.paid;
+  const n = v => Math.max(0, Math.round(Number(v) || 0));
+  return { search: p && (p.count || p.etv) ? { spend: n(p.estimated_paid_traffic_cost), visits: n(p.etv), terms: n(p.count) } : { none: true }, cost: r.cost };
+}
 // Running = shown in the last 10 days. New = first shown in the last 30. Long runner = still running, at least 30 days, and 3 times this competitor's middle run length.
 function adtStats(ads, now){
   now = now || Date.now();
@@ -44830,7 +45035,10 @@ async function adtRun(accountId, account, competitors){
     db.prepare('DELETE FROM competitor_ad_trends WHERE accountid = ? AND cname = ? AND country = ? AND domain <> ?').run(accountId, c.name, 'READ', c.domain);
     const all = new Map(); let checked = 0;
     for (const [cc, loc] of ADT_COUNTRIES){
-      try { const r = await adtPull(c.domain, loc); adtSave(accountId, c.name, cc, c.domain, true, null, { ads: r.ads }, r.cost); r.ads.forEach(a => all.set(a.id, a)); checked++; }
+      let search = null, searchCost = 0;
+      try { const q = await adtSearch(c.domain, loc); search = q.search; searchCost = q.cost || 0; }
+      catch (e){ console.error('[ad-trends] search estimate ' + c.name + ' ' + cc + ': ' + (e && e.message)); }
+      try { const r = await adtPull(c.domain, loc); adtSave(accountId, c.name, cc, c.domain, true, null, { ads: r.ads, search }, (r.cost || 0) + searchCost); r.ads.forEach(a => all.set(a.id, a)); checked++; }
       catch (e){ console.error('[ad-trends] ' + c.name + ' ' + cc + ': ' + (e && e.message)); adtSave(accountId, c.name, cc, c.domain, false, 'Could not be checked this time.', null); if (e && e.stop) throw e; }
     }
     if (!all.size){ if (checked === ADT_COUNTRIES.length) db.prepare('DELETE FROM competitor_ad_trends WHERE accountid = ? AND cname = ? AND country = ?').run(accountId, c.name, 'READ'); continue; }
@@ -44864,7 +45072,7 @@ function adtView(accountId){
     trends: read(rows.find(r => r.cname === '__trends')),
     competitors: names.map(name => {
       const mine = rows.filter(r => r.cname === name); const countries = {};
-      ADT_COUNTRIES.forEach(([cc]) => { const r = mine.find(x => x.country === cc); if (!r) return; const d = read(r); countries[cc] = Object.assign({ checkedAt: r.ranat, error: r.ok ? null : r.errortext }, d ? adtStats(d.ads || []) : {}); });
+      ADT_COUNTRIES.forEach(([cc]) => { const r = mine.find(x => x.country === cc); if (!r) return; const d = read(r); countries[cc] = Object.assign({ checkedAt: r.ranat, error: r.ok ? null : r.errortext }, d ? Object.assign(adtStats(d.ads || []), { search: d.search || null }) : {}); });
       const first = mine.find(x => x.domain);
       return { name, domain: first ? first.domain : '', countries, read: read(mine.find(x => x.country === 'READ')) };
     }) };
@@ -52851,10 +53059,10 @@ async function handleRequestInner(req, res) {
       const weekStart = /^\d{4}-\d{2}-\d{2}$/.test(q.week || '') ? bdWeekStart(new Date(q.week + 'T00:00:00Z')) : (latestPosted ? aliasVal(latestPosted, 'weekStart') : bdWeekStart(new Date()));
       if (parts.length === 4 && req.method === 'GET'){
         const bd = readBrainDump(accountId, /^\d{4}-\d{2}-\d{2}$/.test(q.week || '') ? bdWeekStart(new Date(q.week + 'T00:00:00Z')) : null);
-        return sendJson(res, 200, bd || { posted: false, nextRun: 'Mondays after the weekly curated news refresh' });
+        return sendJson(res, 200, bdDecorate(accountId, bd));
       }
       if (parts.length === 4 && req.method === 'POST'){
-        try { const bd = await postBrainDump(accountId); return sendJson(res, 200, bd); }
+        try { const bd = await postBrainDump(accountId); return sendJson(res, 200, bdDecorate(accountId, bd)); }
         catch (e){ console.warn('[brain-dump] run failed:', e.message); return sendJson(res, 500, { error: 'could not run the Brain Dump', detail: String(e.message || e).slice(0, 300) }); }
       }
       if (parts.length === 5 && req.method === 'GET'){
