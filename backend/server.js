@@ -22787,7 +22787,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-sepack-219';
+const BUILD_STAMP = '2026-12-31-sepack-221';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -47020,7 +47020,7 @@ function redactCandidatesForClient(candidates){
     // .../copy-interview/:interviewId/candidate/:key/expand; null until a
     // client explicitly asks for the long-form version of this candidate.
     longCopy: c.longCopy || null,
-    optimized: !!c.optimized, optimizedFrom: c.optimizedFrom || null, optimizedBefore: (typeof c.optimizedBefore === 'number') ? c.optimizedBefore : null, optimizedChanges: c.optimizedChanges || null, optimizedRounds: c.optimizedRounds || null
+    final: !!c.final, optimized: !!c.optimized, optimizedFrom: c.optimizedFrom || null, optimizedBefore: (typeof c.optimizedBefore === 'number') ? c.optimizedBefore : null, optimizedChanges: c.optimizedChanges || null, optimizedRounds: c.optimizedRounds || null
   }));
 }
 
@@ -47673,6 +47673,16 @@ async function handleRequestInner(req, res) {
         // Cleared when the reply is ended, not on 'finish': a browser that stopped waiting never gets 'finish', but the change was still saved.
         const sotEnd = res.end; let sotDone = false;
         res.end = function(...a){ const out = sotEnd.apply(this, a); if (sotDone) return out; sotDone = true; if (res.statusCode < 400 && !res.vlNoChange){ try { global.__lastPurge = { path: req.method + ' ' + url.pathname, at: new Date().toISOString() }; try { db.prepare('INSERT INTO report_cache_runs (id, ranat, note) VALUES (?,?,?)').run('purge-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6), new Date().toISOString(), 'purge by ' + req.method + ' ' + url.pathname); db.prepare("DELETE FROM report_cache_runs WHERE id LIKE 'purge-%' AND ranat < ?").run(new Date(Date.now() - 6 * 3600 * 1000).toISOString()); } catch (e){} sotInvalidate(sotAcct); } catch (e){ console.warn('[sot] invalidate failed', e.message); } } return out; };
+      }
+    }
+    // 2026-12-31: campaign saves are sent to /api/campaigns/..., which the rule above never saw, so the stored campaign list
+    // kept showing the old version (an approved copy looked unapproved after reopening) until the 3 AM run.
+    if (req.method !== 'GET' && req.method !== 'HEAD' && req.method !== 'OPTIONS' && parts[0] === 'api' && parts[1] === 'campaigns' && parts[2] && !/(activity|audit|telemetry|warm|voice|chat|seen|dismiss|feedback)/i.test(url.pathname)){
+      let cAcct = null;
+      try { const cRow = db.prepare('SELECT accountId FROM campaigns WHERE id = ?').get(decodeURIComponent(parts[2])); cAcct = cRow && aliasVal(cRow, 'accountId'); } catch (e){}
+      if (cAcct){
+        const cEnd = res.end; let cDone = false;
+        res.end = function(...a){ const out = cEnd.apply(this, a); if (cDone) return out; cDone = true; if (res.statusCode < 400 && !res.vlNoChange){ try { sotInvalidate(cAcct); } catch (e){} } return out; };
       }
     }
     // Automatic activity record: every successful change a signed-in client member makes is stored against their member id with a date and time.
@@ -62528,6 +62538,88 @@ Write 2-4 sentences telling the Copywriter team the shape of this campaign — w
     }
 
     // POST /api/campaigns/:id/copy-interview/:interviewId/candidate/:key/optimize — 2026-12-17.
+    // POST /api/campaigns/:id/copy-interview/:interviewId/finalize — 2026-12-31. The client sees one finished version, not the
+    // contest: the best-scored draft is rewritten to fix what the auditor found, borrowing where another draft was stronger,
+    // then scored again by the same auditor. It is kept only if it scores higher; otherwise the best draft is the final.
+    if (req.method === 'POST' && parts.length === 6 && parts[0] === 'api' && parts[1] === 'campaigns' && parts[3] === 'copy-interview' && parts[5] === 'finalize'){
+      const campaignId = decodeURIComponent(parts[2]);
+      const interviewId = decodeURIComponent(parts[4]);
+      const campaign = getCampaignOrIdea(campaignId); const dbx = ccDb(campaign);
+      if (!campaign) return sendJson(res, 404, { error: 'campaign not found' });
+      if (!requireAccount(req, res, campaign.accountId)) return;
+      const account = db.prepare('SELECT * FROM accounts WHERE accountId = ?').get(campaign.accountId);
+      if (!account) return sendJson(res, 404, { error: 'account not found' });
+      const interview = dbx.prepare('SELECT * FROM campaign_copy_interviews WHERE id = ? AND campaignId = ?').get(interviewId, campaignId);
+      if (!interview) return sendJson(res, 404, { error: 'copy not found for this campaign' });
+      let candidates = []; try { candidates = JSON.parse(interview.candidatesJson) || []; } catch (e){ candidates = []; }
+      const done = () => candidates.find(c => c.final);
+      const reply = () => sendJson(res, 200, { available: true, interviewId, candidates: redactCandidatesForClient([done()]), recommendedKey: 'final', audience: interview.audience || null, allowance: allowanceForClient(campaign.accountId) });
+      if (done()) return reply();
+      const scored = candidates.filter(c => c.copy && !c.optimized && typeof c.combinedScore === 'number').sort((a, b) => b.combinedScore - a.combinedScore);
+      const unscored = candidates.filter(c => c.copy);
+      if (!unscored.length) return sendJson(res, 200, { available: false, note: 'No copy came back this time. Please try again.' });
+      const base = scored[0] || unscored[0];
+      let best = Object.assign({}, base), suggestions = [], improved = false;
+      if (process.env.ANTHROPIC_API_KEY && scored.length && base.combinedScore < 98){
+        try {
+          const started = Date.now();
+          const plc = PLACEMENT_BY_INTERVIEW.get(interviewId) || null;
+          const campaignOpt = plc ? Object.assign({}, campaign, { channels: plc.channel, mediaMixJson: null, __placement: plc }) : campaign;
+          const sampleContext = (await brandGuardrailContext(account)) + (await brandWritingSampleContext(account.accountId, { creativeMarket: campaignCreativeMarketScope(campaign) })) + (await creativeJobDecisionContext(account.accountId));
+          const b = base.breakdown || {};
+          const findings = [
+            `Campaign Fit ${base.relevanceScore}/100` + (b.objectiveFit != null ? ` (objective fit ${b.objectiveFit}/40, audience fit ${b.audienceFit}/30, key message use ${b.keyMessageUse}/20, call to action ${b.ctaClarity}/10)` : '') + (base.note ? `: ${base.note}` : ''),
+            `Brand Fit ${base.complianceScore}/100` + (base.brandNote ? `: ${base.brandNote}` : '')
+          ].concat((base.brandDeductions || []).map(d => `- Lost ${d.points} Brand Fit points: ${d.reason}`), (base.flags || []).map(f => `- Flag: ${f}`)).join('\n');
+          const others = scored.slice(1, 5).map((o, i) => `--- Draft ${i + 2}: Campaign Fit ${o.relevanceScore}, Brand Fit ${o.complianceScore}${o.note ? ` (${o.note})` : ''} ---\n${String(o.copy).slice(0, 2500)}`).join('\n\n');
+          const prompt = buildInterviewPrompt(campaignOpt, account, sampleContext, interview.audience || null, {}).replace(/\n*Submit your draft via the submit_copy tool[\s\S]*$/, '') + `
+
+YOU ARE NOW BUILDING THE FINAL VERSION FROM EXISTING DRAFTS.
+Start from the best draft. Fix every finding the auditor raised, and where another draft does something better (an opening, a line, a call to action, a clearer fact), work that strength in so it reads as one piece of copy, not a patchwork.
+
+BEST DRAFT:
+${String(base.copy).slice(0, 5000)}
+
+WHAT THE AUDITOR FOUND:
+${findings}
+
+OTHER DRAFTS:
+${others || '(none)'}
+
+RULES:
+- Use only facts, offers, prices and dates that appear in the brief above. Never invent any.
+- Keep the same format and length limits the brief and placement require, and any exact headline or mandatory phrase word for word.
+- In "changes", list the auditor suggestions you applied, one plain sentence each. Do not mention drafts, writers or models.
+
+Submit the final copy with the submit_copy tool.`;
+          const parsed = await callClaudeForJSON({ model: INTERVIEW_ANTHROPIC_SLOT.model, maxTokens: 2000, content: prompt, toolName: 'submit_copy', toolDescription: 'Submit the final copy and the suggestions applied.', timeoutMs: 55000, schema: { type: 'object', properties: {
+            copy: { type: 'string', description: 'The complete final copy, ready to run.' },
+            changes: { type: 'array', items: { type: 'object', properties: { fix: { type: 'string' } }, required: ['fix'] } } }, required: ['copy', 'changes'] } });
+          const newCopy = enforcePlacementHeadline(typeof parsed.copy === 'string' ? parsed.copy.trim() : '', campaignOpt);
+          if (newCopy && Date.now() - started < 85000){
+            const sc = await scoreDraftCopy(newCopy, campaign, account, sampleContext);
+            if (sc && sc.mode === 'ai' && typeof sc.relevanceScore === 'number' && typeof sc.complianceScore === 'number'){
+              const comb = Math.round((sc.relevanceScore + sc.complianceScore) / 2);
+              if (comb > base.combinedScore){
+                improved = true;
+                suggestions = (Array.isArray(parsed.changes) ? parsed.changes : []).map(c => String(c && c.fix || '').trim().slice(0, 220)).filter(Boolean).slice(0, 6);
+                best = { copy: newCopy, relevanceScore: sc.relevanceScore, complianceScore: sc.complianceScore, combinedScore: comb, note: sc.note, brandNote: sc.brandNote || null, brandDeductions: sc.brandDeductions || null, breakdown: sc.breakdown || null, flags: sc.flags || [], scoreMode: sc.mode };
+              }
+            }
+          }
+        } catch (e){ console.warn('[copy final] ' + interviewId + ':', e && e.message); }
+      }
+      // A second request may have finished while this one was writing.
+      try { candidates = JSON.parse(dbx.prepare('SELECT candidatesJson FROM campaign_copy_interviews WHERE id = ?').get(interviewId).candidatesJson) || candidates; } catch (e){}
+      if (done()) return reply();
+      candidates.push({ key: 'final', label: 'Your copy', blindLabel: 'Your copy', vendor: null, model: null, configured: true, final: true, optimized: true, pending: false, error: null,
+        copy: best.copy, approach: null, longCopy: null, relevanceScore: best.relevanceScore, complianceScore: best.complianceScore, combinedScore: best.combinedScore,
+        note: best.note || null, brandNote: best.brandNote || null, brandDeductions: best.brandDeductions || null, breakdown: best.breakdown || null, flags: best.flags || [], scoreMode: best.scoreMode || null,
+        optimizedChanges: suggestions, optimizedBefore: improved ? base.combinedScore : null });
+      dbx.prepare('UPDATE campaign_copy_interviews SET candidatesJson = ? WHERE id = ?').run(JSON.stringify(candidates), interviewId);
+      return reply();
+    }
+
     // "Raise the scores": takes one draft and the auditor's own findings on it (Campaign Fit breakdown and note, Brand Fit note, the
     // points deducted, and the compliance flags), rewrites it to fix every finding, re-scores it with the same auditor, and repeats
     // (up to 3 rounds) until it reaches 98 or stops improving. The best version is added as one more draft; the original is never changed.
@@ -62776,7 +62868,7 @@ Submit the rewritten copy with the submit_copy tool.`;
         let candidates = [];
         try { candidates = JSON.parse(r.candidatesJson) || []; } catch (e){ candidates = []; }
         return {
-          id: r.id, sourceKey: r.sourceKey, audience: r.audience || null, candidates: redactCandidatesForClient(candidates),
+          id: r.id, sourceKey: r.sourceKey, audience: r.audience || null, candidates: redactCandidatesForClient(candidates.some(c => c.final) ? candidates.filter(c => c.final) : candidates),
           selectedCandidateKey: r.selectedCandidateKey, selectedAt: r.selectedAt, createdAt: r.createdAt
         };
       }) });
