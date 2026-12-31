@@ -11873,7 +11873,7 @@ window.vlEventsDismiss=async function(id){try{await zo(base()+"/competitor-event
 @media (prefers-reduced-motion:reduce){.ci-chip::after{transition:none}}
 </style>
 <script id="vl-chips">(function(){
-var KEYS=[["sum","Executive Summary"],["obs","Observations"],["price","Price & Promotion"],["brief","Battle Brief"],["se","Search Everywhere"]];
+var KEYS=[["sum","Executive Summary"],["obs","Observations"],["price","Price & Promotion"],["ads","Ads & Spend"],["brief","Battle Brief"],["se","Search Everywhere"]];
 var esc=function(x){return String(x==null?"":x).replace(/[&<>"']/g,function(c){return{"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]})};
 var SE=null,SEBUSY=false;
 function norm(s){return String(s||"").toLowerCase().replace(/[^a-z0-9]+/g," ").trim()}
@@ -11899,11 +11899,12 @@ function seFill(){var els=document.querySelectorAll(".ci-se");if(!els.length)ret
  if(SE){draw();return}if(SEBUSY)return;SEBUSY=true;
  zo(Ko+"/api/accounts/"+encodeURIComponent(state.companyId)+"/search-everywhere/ai-citations").then(function(r){return r.ok?r.json():null}).then(function(j){SE=j||{competitorShare:null};SEBUSY=false;draw()}).catch(function(){SE={competitorShare:null};SEBUSY=false;draw()})}
 window.ciChipsHtml=function(e,i,n){var c=e._chips||(e._chips={sum:true});
- var has={sum:!!(n&&n.battleBrief),obs:!!(n&&n.profile),price:true,brief:!!(n&&n.battleBrief),se:true};
+ var has={sum:!!(n&&n.battleBrief),obs:!!(n&&n.profile),price:true,ads:true,brief:!!(n&&n.battleBrief),se:true};
  var bar=KEYS.map(function(k){return '<button type="button" class="ci-chip" data-k="'+k[0]+'" aria-expanded="'+(c[k[0]]?"true":"false")+'" onclick="ciChipTog(this,'+i+',\''+k[0]+'\')">'+k[1]+(has[k[0]]?'':' <small>· not yet</small>')+'</button>'}).join("");
  var panels={sum:sumHtml(n),obs:obsHtml(e,i,n),price:(typeof vlPriceCardHtml==="function"?vlPriceCardHtml(e):"")+'<div class="vl-briefprice" data-comp="'+esc(e.name||"")+'"></div>',
+  ads:'<div class="vl-ads" data-comp="'+esc(e.name||"")+'"></div>',
   brief:briefBar(i,n)+'<div class="vl-brief" data-comp="'+esc(e.name||"")+'"><div class="hint">Loading…</div></div>',se:seHtml(e,n)};
- setTimeout(function(){document.querySelectorAll(".vl-brief").forEach(function(d){if(typeof vlBriefRow==="function")d.innerHTML=vlBriefRow(d.getAttribute("data-comp"))});seFill();if(window.ciSwotFill)window.ciSwotFill()},0);
+ setTimeout(function(){document.querySelectorAll(".vl-brief").forEach(function(d){if(typeof vlBriefRow==="function")d.innerHTML=vlBriefRow(d.getAttribute("data-comp"))});seFill();if(window.ciSwotFill)window.ciSwotFill();if(window.vlAdsFill)window.vlAdsFill()},0);
  return '<div class="ci-chips" role="group" aria-label="Competitor sections">'+bar+'</div>'+KEYS.map(function(k){return '<div class="ci-panel" data-pk="'+k[0]+'" style="display:'+(c[k[0]]?"block":"none")+';">'+panels[k[0]]+'</div>'}).join("")};
 window.ciChipTog=function(btn,i,k){try{var e=state.positioning.competitors[i];if(e)e._chips={};var body=btn.parentElement.parentElement;var ps=body.children;var wasOpen=false;for(var x=0;x<ps.length;x++){var d=ps[x].getAttribute&&ps[x].getAttribute("data-pk");if(d===k)wasOpen=ps[x].style.display!=="none"}
 var bs=btn.parentElement.children;for(var y=0;y<bs.length;y++){var bk=bs[y].getAttribute("data-k");var on=(bk===k)&&!wasOpen;bs[y].setAttribute("aria-expanded",on?"true":"false");if(e&&on)e._chips[bk]=true}
@@ -13271,7 +13272,7 @@ async function vlReportShots(el){
 <script>
 (function(){
 var esc=function(x){return String(x==null?"":x).replace(/[&<>"']/g,function(c){return{"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]})};
-var TAB="brief",D=null,ERR="",NOTE="",BUSY=false,FOR=null,TIMER=null,VIEW="running",CC="US";
+var TAB="brief",D=null,ERR="",NOTE="",BUSY=false,LOADING=false,FOR=null,TIMER=null,VIEW="running",CC="US";
 var base=function(){return Ko+"/api/accounts/"+encodeURIComponent(state.companyId)+"/ad-trends"};
 function fit(){var b=document.querySelector("#ctBattleBriefModule .module-body");var m=document.getElementById("ctBattleBriefModule");if(b&&m&&m.classList.contains("open"))b.style.maxHeight="none"}
 function mount(){var b=document.querySelector("#ctBattleBriefModule .module-body");if(!b)return;if(document.getElementById("vlAtTabs"))return;
@@ -13279,9 +13280,9 @@ function mount(){var b=document.querySelector("#ctBattleBriefModule .module-body
   var p=document.createElement("div");p.id="vlAtPanel";p.className="vl-at-keep";p.style.display="none";
   b.insertBefore(p,b.firstChild);b.insertBefore(t,p);tabs()}
 function tabs(){var t=document.getElementById("vlAtTabs");if(!t)return;t.innerHTML=[["brief","Battle Brief"],["ads","Ad Trends"]].map(function(x){return'<button type="button" role="tab" aria-selected="'+(TAB===x[0])+'" class="'+(TAB===x[0]?"btn-primary":"btn-ghost")+'" onclick="vlAtTab(\''+x[0]+'\')">'+x[1]+'</button>'}).join("")}
-window.vlAtTab=function(k){TAB=k;var b=document.querySelector("#ctBattleBriefModule .module-body");if(!b)return;b.classList.toggle("vl-at-on",k==="ads");document.getElementById("vlAtPanel").style.display=k==="ads"?"block":"none";tabs();if(k==="ads"){if(FOR!==state.companyId){D=null;ERR="";NOTE="";FOR=state.companyId}draw();if(!D)load()}fit()};
+window.vlAtTab=function(k){TAB=k;var b=document.querySelector("#ctBattleBriefModule .module-body");if(!b)return;b.classList.toggle("vl-at-on",k==="ads");document.getElementById("vlAtPanel").style.display=k==="ads"?"block":"none";tabs();if(k==="ads"){reset();draw();if(!D&&!LOADING)load()}fit()};
 function named(){return((state.positioning&&state.positioning.competitors)||[]).filter(function(c){return(c.name||"").trim()}).slice(0,5).map(function(c){return{name:c.name.trim(),website:(c.websiteUrl||"").trim()}})}
-async function load(){var co=state.companyId;try{var r=await zo(base(),{timeoutMs:6e4});var j=await r.json();if(co!==state.companyId)return;if(!r.ok)throw 0;D=j;ERR="";if(D.running)poll()}catch(e){ERR="We're checking a process. Please check again in a few minutes."}draw()}
+async function load(){var co=state.companyId;LOADING=true;try{var r=await zo(base(),{timeoutMs:6e4});var j=await r.json();if(co!==state.companyId)return;if(!r.ok)throw 0;D=j;ERR="";if(D.running)poll()}catch(e){ERR="We're checking a process. Please check again in a few minutes."}LOADING=false;draw()}
 function poll(){clearTimeout(TIMER);TIMER=setTimeout(function(){if(FOR===state.companyId)load()},5000)}
 window.vlAtRun=async function(){if(BUSY)return;var list=named();if(!list.length){ERR="Add a competitor in section 2 first.";draw();return}BUSY=true;ERR="";NOTE="";draw();
   try{var r=await zo(base(),{method:"POST",timeoutMs:12e4,headers:{"Content-Type":"application/json"},body:JSON.stringify({competitors:list})});var j=await r.json();if(!j.ok)ERR=j.error||"We're checking a process. Please check again in a few minutes.";else{D=j;NOTE=j.note||"";if(j.running)poll()}}catch(e){ERR="We're checking a process. Please check again in a few minutes."}BUSY=false;draw()};
@@ -13296,7 +13297,7 @@ function card(a,read){var r=(read&&read.ads&&read.ads[a.id])||null;
   +(r&&r.hook?"<div>"+esc(r.hook)+"</div>":"")+(r&&r.offer?"<div><b>Offer:</b> "+esc(r.offer)+"</div>":"")+(r&&r.cta?"<div><b>Action:</b> "+esc(r.cta)+"</div>":"")
   +(a.url?'<a href="'+esc(a.url)+'" target="_blank" rel="noopener">View ad</a>':"")+"</div>"}
 function comp(c){var d=c.countries[CC]||{};var meta="https://www.facebook.com/ads/library/?active_status=active&ad_type=all&country="+CC+"&q="+encodeURIComponent(c.name);
-  var o='<div style="border-top:1px solid var(--line);padding:14px 0 4px;"><p style="margin:0;font-weight:700;font-size:1rem;">'+esc(c.name)+'</p><p class="hint" style="margin:2px 0 8px;">'+[esc(c.domain),d.checkedAt?"checked "+esc(day(d.checkedAt)):""].filter(Boolean).join(" · ")+' · <a href="'+esc(meta)+'" target="_blank" rel="noopener">Open Meta and Instagram ads</a></p>';
+  var o='<div><p class="hint" style="margin:2px 0 8px;">'+[esc(c.domain),d.checkedAt?"checked "+esc(day(d.checkedAt)):""].filter(Boolean).join(" · ")+' · <a href="'+esc(meta)+'" target="_blank" rel="noopener">Open Meta and Instagram ads</a></p>';
   if(d.error)o+='<p class="hint">'+esc(d.error)+"</p>";
   if(!d.list)return o+"</div>";
   var q=d.search,where=CC==="US"?"US":"Canada",num=function(n){return Number(n).toLocaleString("en-US")};
@@ -13310,17 +13311,25 @@ function comp(c){var d=c.countries[CC]||{};var meta="https://www.facebook.com/ad
   list.sort(function(a,b){return VIEW==="long"||VIEW==="running"?(b.days||0)-(a.days||0):VIEW==="new"?(b.first||0)-(a.first||0):(b.last||0)-(a.last||0)});
   o+=list.length?'<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:8px;">'+list.slice(0,8).map(function(a){return card(a,c.read)}).join("")+"</div>"+(list.length>8?'<p class="hint">Showing 8 of '+list.length+".</p>":""):'<p class="hint">No ads in this view.</p>';
   return o+"</div>"}
-function draw(){var p=document.getElementById("vlAtPanel");if(!p||TAB!=="ads")return;
+function key(n){return String(n||"").toLowerCase().replace(/[^a-z0-9]+/g," ").trim()}
+function runBar(){var run=D&&D.running;return'<div class="btn-row" style="margin-bottom:8px;"><button type="button" class="btn-primary" onclick="vlAtRun()"'+(BUSY||run?" disabled":"")+">"+(run?"Checking...":BUSY?"Starting...":D&&D.competitors.length?"Check all competitors again":"Check ads for all competitors")+'</button><span class="hint">'+esc(run?D.step+". This takes a few minutes; you can leave this page.":NOTE||"Refreshes weekly after the first check.")+"</span></div>"}
+function cardHtml(name){var o=runBar();if(ERR)o+='<p class="hint">'+esc(ERR)+"</p>";
+  if(!D)return o+(ERR?"":'<p class="hint">Loading...</p>');
+  var c=D.competitors.filter(function(x){return key(x.name)===key(name)})[0];
+  if(!c)return o+'<p class="hint">No ads checked for this competitor yet.</p>';
+  return o+'<div class="btn-row" style="margin:8px 0 6px;">'+chips([["US","United States"],["CA","Canada"]],CC,"vlAtCountry")+'</div><div class="btn-row" style="margin-bottom:6px;">'+chips([["running","Running now"],["new","New"],["long","Long runners"],["stopped","Stopped"]],VIEW,"vlAtView")+'</div><p class="hint">Running means seen in the last 10 days. New means first seen in the last 30. A long runner has run at least 30 days and 3 times this competitor\'s usual run. It does not show reach or results.</p>'+comp(c)}
+function drawCards(){var els=document.querySelectorAll(".vl-ads");if(!els.length||FOR!==state.companyId)return;els.forEach(function(el){el.innerHTML=cardHtml(el.getAttribute("data-comp"));var b=el.closest(".module-body");if(b&&b.parentElement.classList.contains("open"))b.style.maxHeight="none"})}
+function reset(){if(FOR!==state.companyId){D=null;ERR="";NOTE="";FOR=state.companyId;LOADING=false}}
+window.vlAdsFill=function(){reset();drawCards();if(!D&&!LOADING)load()};
+function draw(){drawCards();var p=document.getElementById("vlAtPanel");if(!p||TAB!=="ads")return;
   var run=D&&D.running;
-  var o='<p>See what your named competitors are running on Google, YouTube and display in the US and Canada. It shows what runs, for how long, and an estimate of search spend. It does not show reach or results. A long run is a hint that an ad is working, not proof.</p>'
-    +'<div class="btn-row" style="margin-bottom:8px;"><button type="button" class="btn-primary" onclick="vlAtRun()"'+(BUSY||run?" disabled":"")+">"+(run?"Checking...":BUSY?"Starting...":D&&D.competitors.length?"Check again":"Check competitor ads")+'</button><span class="hint">'+esc(run?D.step+". This takes a few minutes; you can leave this page.":NOTE||"Refreshes weekly after the first check.")+"</span></div>";
+  var o='<p>What your named competitors share in their advertising, and what only one is doing. Each competitor\'s own ads and estimated search spend are under Ads &amp; Spend in its card above.</p>'+runBar();
   if(ERR)o+='<p class="hint">'+esc(ERR)+"</p>";
   if(!D){p.innerHTML=o+(ERR?"":'<p class="hint">Loading...</p>');fit();return}
   var t=D.trends;
   if(t)o+=h("Across competitors (US and Canada)")+(t.common.length?'<p class="hint" style="margin:0;">Shared by two or more</p>'+ul(t.common):"")+(t.outliers.length?'<p class="hint" style="margin:0;">Only one is doing this</p>'+ul(t.outliers):"")
     +(t.actions.length?h("What you could test")+t.actions.map(function(a){return'<div style="border:1px solid var(--line);border-radius:8px;padding:10px;margin-bottom:6px;"><b>'+esc(a.action)+"</b><div>Problem: "+esc(a.problem)+"</div><div>Value: "+esc(a.value)+" · Difficulty: "+esc(a.difficulty)+"</div><div>How to start: "+esc(a.start)+"</div></div>"}).join(""):"");
-  if(D.competitors.length){o+='<div class="btn-row" style="margin:12px 0 6px;">'+chips([["US","United States"],["CA","Canada"]],CC,"vlAtCountry")+'</div><div class="btn-row" style="margin-bottom:6px;">'+chips([["running","Running now"],["new","New"],["long","Long runners"],["stopped","Stopped"]],VIEW,"vlAtView")+"</div>";
-    o+='<p class="hint">Running means seen in the last 10 days. New means first seen in the last 30. A long runner has run at least 30 days and 3 times that competitor\'s usual run.</p>'+D.competitors.map(comp).join("")}
+  if(!t)o+='<p class="hint">'+(D.competitors.length?"No comparison yet.":"No ads checked yet.")+"</p>";
   p.innerHTML=o;fit()}
 var st=document.createElement("style");st.textContent="#ctBattleBriefModule .module-body.vl-at-on>:not(.vl-at-keep){display:none!important}";document.head.appendChild(st);
 var go=function(){mount();if(FOR&&FOR!==state.companyId&&TAB==="ads")vlAtTab("brief")};
