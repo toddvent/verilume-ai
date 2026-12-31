@@ -1166,11 +1166,11 @@
   .strat-legend{font:inherit;font-size:0.8125rem;border:1px solid var(--line);background:var(--white);border-radius:980px;padding:4px 12px;cursor:pointer;display:inline-flex;align-items:center;gap:6px;color:var(--ink);}
   .strat-legend i{width:9px;height:9px;border-radius:50%;display:inline-block;} .strat-legend.on{border-color:var(--ink);font-weight:600;}
   .strat-reading{font-size:0.875rem;margin:0 0 6px;line-height:1.5;}
-  #topUrgentModule{background:linear-gradient(180deg,#EEF6F9 0%,#F6FAFC 100%);border:1px solid #CFE3EA;border-top:3px solid var(--cx);border-radius:var(--radius-md);padding:16px 18px 14px;box-shadow:var(--shadow-sm);}
-  #topUrgentModule .table-scroll{background:var(--white);border:1px solid var(--line-hairline);border-radius:12px;padding:2px 10px 4px;}
-  .cmp-manage-btn,#topUrgentModule .btn-ghost{font-family:-apple-system,BlinkMacSystemFont,'Inter','Segoe UI',Roboto,Helvetica,Arial,sans-serif;display:inline-block;padding:8px 18px !important;font-size:0.8125rem !important;font-weight:700;line-height:1.2;border-radius:999px;border:1px solid var(--cx) !important;background:var(--cx) !important;color:var(--white) !important;cursor:pointer;white-space:nowrap;transition:filter var(--dur-fast) var(--ease);}
-  .cmp-manage-btn:hover,#topUrgentModule .btn-ghost:hover{filter:brightness(0.92);}
-  #topUrgentModule .strat-tag,#topUrgentModule .status-badge{font-size:0.8125rem;font-weight:700;padding:5px 12px;border-radius:999px;white-space:nowrap;}
+  #topUrgentModule,  #vlBdUrgent{background:linear-gradient(180deg,#EEF6F9 0%,#F6FAFC 100%);border:1px solid #CFE3EA;border-top:3px solid var(--cx);border-radius:var(--radius-md);padding:16px 18px 14px;box-shadow:var(--shadow-sm);}
+  #topUrgentModule .table-scroll,  #vlBdUrgent .table-scroll{background:var(--white);border:1px solid var(--line-hairline);border-radius:12px;padding:2px 10px 4px;}
+  .cmp-manage-btn,#topUrgentModule .btn-ghost,#vlBdUrgent .btn-ghost{font-family:-apple-system,BlinkMacSystemFont,'Inter','Segoe UI',Roboto,Helvetica,Arial,sans-serif;display:inline-block;padding:8px 18px !important;font-size:0.8125rem !important;font-weight:700;line-height:1.2;border-radius:999px;border:1px solid var(--cx) !important;background:var(--cx) !important;color:var(--white) !important;cursor:pointer;white-space:nowrap;transition:filter var(--dur-fast) var(--ease);}
+  .cmp-manage-btn:hover,#topUrgentModule .btn-ghost:hover,#vlBdUrgent .btn-ghost:hover{filter:brightness(0.92);}
+  #topUrgentModule .strat-tag,#topUrgentModule .status-badge,  #vlBdUrgent .strat-tag,#vlBdUrgent .status-badge{font-size:0.8125rem;font-weight:700;padding:5px 12px;border-radius:999px;white-space:nowrap;}
   .top5-st-market{background:var(--media-tint) !important;border-color:#93B4F5 !important;color:#1D4ED8 !important;}
   .top5-st-analysis{background:var(--advocacy-tint) !important;border-color:#A5B0F0 !important;color:#3730A3 !important;}
   .top5-st-done{background:#E3F4EA !important;border-color:#9DD3B3 !important;color:#1E7A45 !important;}
@@ -2692,9 +2692,9 @@ textarea.prc-copy-ta:focus{outline:2px solid var(--accent,#1f3a5f);outline-offse
 <style id="vl-placement-mode">
 .cmp-brief.brf-placement-skip{display:none!important;}
 .tu-actions{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-top:16px;}
-#topUrgentModule .tu-actions .tu-right{margin-left:auto;background:#fff!important;color:#14213D!important;border:1px solid #E4E0D3!important;}
-#topUrgentModule .tu-actions .tu-right:hover{border-color:#14213D!important;background:#fff!important;}
-#topUrgentModule:not([style*="display:none"]):not([style*="display: none"]) ~ #workstreamGrid .gp-actions{display:none!important;}
+#topUrgentModule .tu-actions .tu-right,#vlBdUrgent .tu-actions .tu-right{margin-left:auto;background:#fff!important;color:#14213D!important;border:1px solid #E4E0D3!important;}
+#topUrgentModule .tu-actions .tu-right:hover,#vlBdUrgent .tu-actions .tu-right:hover{border-color:#14213D!important;background:#fff!important;}
+#topUrgentModule:not([style*="display:none"]):not([style*="display: none"]) ~ #workstreamGrid .gp-actions,#vlBdUrgent:not([style*="display:none"]):not([style*="display: none"]) ~ #workstreamGrid .gp-actions{display:none!important;}
 .brf-ph-only{display:none;}
 .brf-sf-opts{display:flex;flex-wrap:wrap;gap:8px;}
 .brf-sf{font:inherit;font-size:.8125rem;font-weight:600;padding:8px 14px;border-radius:999px;border:1px solid #E4E0D3;background:#fff;color:#5B5647;cursor:pointer;}
@@ -13374,7 +13374,13 @@ function detail(c){return'<div class="strat-card" id="vlBdDetail"><div class="st
   +'<div class="strat-actions">'+(c.links||[]).map(_d).join(" · ")+"</div></div>"}
 function cards(list){var sel=list.filter(function(c){return c.key===open})[0];
   return'<div class="vlbd-grid">'+list.map(function(c){var s=ST[c.rating]||ST.none;return'<button type="button" class="vlbd-card'+(open===c.key?" is-open":"")+'" aria-expanded="'+(open===c.key)+'" onclick="vlBdCard(\''+c.key+'\')"><span class="vlbd-t">'+_0(c.title)+'</span><img alt="" class="'+(c.rating==="none"?"vlbd-none":"")+'" src="'+IMG[c.rating]+'"><span class="vlbd-s" style="color:'+s[0]+'">'+s[1]+'</span><span class="vlbd-x">'+_0(c.text)+"</span>"+(c.since?'<span class="vlbd-x" style="margin-top:8px;font-weight:600;">'+_0(c.since)+"</span>":"")+"</button>"}).join("")+"</div>"+(sel?detail(sel):"")}
-function pri(list){return'<div class="strat-card"><h2>Top 5 campaign execution priorities</h2><p class="strat-sub">Next to start, with steps still open. Analysis is not counted.</p>'+(list.length?list.map(function(p){var when=p.days===0?"starts today":p.days===1?"starts tomorrow":"starts in "+p.days+" days";return'<div class="vlbd-pri"><a class="flink" onclick="cmpManageExistingCampaign(\''+_0(String(p.id).replace(/['\\]/g,""))+'\')">'+_0(p.name)+'</a><span class="strat-sub">'+_0(new Date(p.start+"T00:00:00Z").toLocaleDateString("en-US",{month:"short",day:"numeric",year:"numeric",timeZone:"UTC"}))+", "+when+"</span><span>"+p.missing.map(function(m){return'<span class="vlbd-miss">'+_0(m)+"</span>"}).join("")+"</span></div>"}).join(""):'<p class="strat-sub">No upcoming campaigns are missing a step.</p>')+"</div>"}
+function pri(list){var missing=false;var rows=list.map(function(p){var c=(state.campaigns||[]).filter(function(x){return String(x.id)===String(p.id)})[0];if(!c){missing=true;c={id:p.id,startDate:p.start}}
+    var stage=missing&&!c.name?"":Ec(c),n=Tc(p.start),red=xb(c)||stage!=="In Market"&&n!=null&&n<=0,when=p.start+(n!=null?n<0?" · started "+-n+"d ago":n===0?" · today":" · in "+n+"d":""),cls=stage==="In Market"?"top5-st-market":"top5-st-pre";
+    return"<tr><td>"+_0(c.campaignCode||c.id)+"</td><td>"+_0(p.name)+'<div style="margin-top:6px;">'+p.missing.map(function(m){return'<span class="vlbd-miss">'+_0(m)+"</span>"}).join("")+"</div></td><td>"+(stage?'<span class="strat-tag '+cls+'">'+_0(stage)+"</span>":"—")+"</td><td"+(red?' style="color:#C0273C;font-weight:600;"':"")+">"+_0(when)+"</td><td>"+_0(c.endDate?String(c.endDate).slice(0,10):"—")+'</td><td><button type="button" class="btn-ghost" style="padding:4px 10px;font-size:0.6875rem;white-space:nowrap;" onclick="cmpManageExistingCampaign(\''+_0(String(p.id).replace(/['\\]/g,""))+"')\">Manage Campaign →</button></td></tr>"}).join("");
+  /* campaign list can arrive after the Brain Dump; fill code, stage and end once it does */
+  if(missing&&priTry<6){priTry++;setTimeout(function(){var el=document.getElementById("vlBdPriorities");if(el)el.innerHTML=pri(list)},1500)}
+  return'<div id="vlBdUrgent" class="module open accent-cx"><h2 style="margin:0 0 4px;font-size:1.0625rem;">🔴 Top 5 campaign execution priorities</h2><p class="strat-sub">Next to start, with steps still open. Analysis is not counted.</p>'+(list.length?'<div class="table-scroll"><table class="active-camp-table"><thead><tr><th>Campaign Code</th><th>Campaign Name</th><th>Stage</th><th>Start</th><th>End</th><th></th></tr></thead><tbody>'+rows+"</tbody></table></div>":'<p class="strat-sub">No upcoming campaigns are missing a step.</p>')+"</div>"}
+var priTry=0;
 function decorate(){var e=document.getElementById("brainDumpBody");if(!e||!bd.data||bd.error||!bd.data.cards||document.getElementById("vlBdCards"))return;if(co!==state.companyId){co=state.companyId;open=null;full=false}
   var head=e.querySelector(".bd-head"),after=head;if(after&&after.nextElementSibling&&after.nextElementSibling.classList.contains("bd-working"))after=after.nextElementSibling;
   var box=document.createElement("div");box.id="vlBdCards";box.innerHTML=cards(bd.data.cards);e.insertBefore(box,after?after.nextSibling:e.firstChild);
