@@ -22534,6 +22534,7 @@ function fdInfer(text, card){
 // Reports that already exist. Checked first so the portal does not fill with near-duplicates.
 const FD_REGISTRY = [
   { key: 'call-center-calls', mount: 'ms-call-card', functions: ['Performance Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], title: 'Call center calls', tab: 'dataScientist', tabLabel: 'Leads & Calls', subjects: ['channel'], needs: ['list', 'compare', 'number', 'trend'], words: ['call center', 'calls', 'call volume', 'call counts', 'inbound calls', 'direct calls', 'trade calls', 'group calls', 'service calls'] },
+  { key: 'consensus-drivers', mount: 'consensus-drivers', functions: ['Marketing','Media Science','Strategy'], roles: ['Analyst','Marketer','Executive'], title: 'Market Drivers: Verilume Consensus', tab: 'dataScientist', tabLabel: 'Verilume Consensus', subjects: ['account'], needs: ['list','compare'], words: ['verilume consensus','market drivers','macro economic','macroeconomic','geopolitical','competitive drivers','industry outlook','naics','economy'] },
   { key: 'ga4-daily', mount: 'ga4-daily', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], title: 'Daily website traffic', tab: 'dataScientist', tabLabel: 'Google Analytics (GA4)', subjects: ['channel'], needs: ['list', 'compare', 'number'], words: ['daily website traffic', 'daily sessions', 'sessions by day', 'key events by day'] },
   { key: 'ga4-channels', mount: 'ga4-channels', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], title: 'Website traffic by channel', tab: 'dataScientist', tabLabel: 'Google Analytics (GA4)', subjects: ['channel'], needs: ['list', 'compare', 'number'], words: ['website traffic by channel', 'sessions by channel', 'channel group sessions'] },
   { key: 'ga4-campaigns', mount: 'ga4-campaigns', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], title: 'Website traffic by campaign', tab: 'dataScientist', tabLabel: 'Google Analytics (GA4)', subjects: ['channel'], needs: ['list', 'compare', 'number'], words: ['website campaigns', 'campaign sessions', 'source medium'] },
@@ -22785,7 +22786,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-sepack-195';
+const BUILD_STAMP = '2026-12-31-sepack-197';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -28342,7 +28343,7 @@ function brainLessonActor(req, accountId){
 }
 const BRAIN_LEDGER_LABELS = { voice_guide: ['Brand voice guide', 'Customer Experiences'], website_scan: ['Website scan', 'Train the Brain'], website_profile: ['Website profile', 'Train the Brain'], competitive_positioning: ['Competitive positioning', 'Strategy'], brand_writing_sample_style: ['Writing samples', 'Customer Experiences'], training_digest: ['Training digest', 'Train the Brain'], model_readout_finding: ['Analysis readout', 'Media Science'], video_analysis: ['Video analysis', 'Customer Experiences'], forecast_calibration: ['Forecast calibration', 'Strategy'] };
 // Tables that hold an accountId but are not data sets the Brain consumes (settings, sessions, logs, decisions, caches).
-const CATALOG_EXEMPT = new Set(['team_general_notes', 'team_note_files', 'account_market_facts', 'member_session_tasks', 'account_card_pins', 'account_charts', 'account_notifications', 'account_chart_requests', 'account_pr_profile', 'account_ga4_meta', 'account_plan_scenarios', 'plan_scenario_events', 'mix_benchmark_cpm', 'account_lead_source_channel', 'plan_baseline_drafts', 'plan_scenario_lines', 'scenario_plan_lines', 'account_rate_card_minimums', 'marketing_projects', 'marketing_project_tasks', 'account_learned_cpm', 'reco_generation_log', 'account_channel_product_inputs', 'onboarding_assignments', 'media_tests', 'export_fetch_log', 'creative_handoffs', 'creative_guest_campaigns', 'creative_job_notes', 'gsc_uploads', 'search_brand_terms', 'search_priorities', 'search_group_matches', 'search_reads', 'brain_facts', 'search_questions', 'search_brand_checks', 'search_brand_words', 'brain_fact_changes', 'account_guest_bookings_staging', 'brain_dump_welcome', 'short_links', 'user_preferences', 'creative_brief_requests', 'accounts', 'sessions', 'team_members', 'legal_acceptances', 'trusted_devices', 'voice_tokens', 'password_resets', 'phone_verifications', 'score_history', 'content_score_history', 'self_ratings', 'invoices', 'account_data_access_log', 'ai_brain_contributions', 'ai_brain_contribution_log', 'brain_lessons', 'ai_brain_transparency_items', 'ai_brain_context_cache', 'assessment_ai_calls', 'brain_dump_weeks', 'brain_dump_comments', 'creative_job_decisions', 'pr_corp_comm_decisions', 'mmm_adstock_lag_decisions', 'mmm_adstock_lag_decision_log', 'campaign_recommendation_comments', 'campaign_allocation_draws', 'campaign_mbu_draws', 'account_voice_interviews', 'campaign_copy_interviews', 'pr_copy_interviews', 'creative_job_interviews', 'contest_rankings', 'uploaded_files', 'account_transaction_settings', 'account_lead_form_settings', 'account_taxonomies', 'account_taxonomy_mappings', 'account_category_mapping_memory', 'account_channel_timing_overrides', 'account_active_channels', 'account_priority_models', 'print_specs_custom', 'partner_capability_requests', 'channel_planning_upload_batches', 'account_store_sets', 'market_customer_rows', 'marketing_budget_uploads', 'marketing_budget_category_overrides', 'marketing_budget_category_splits', 'mmm_category_mappings', 'search_optimizations', 'website_audits', 'news_feed_hidden', 'reputation_mentions', 'reputation_sweeps', 'financial_audit_log', 'budget_approval_requests', 'search_guide_ratings', 'search_guide_history', 'coach_needs', 'coach_career', 'coach_plan_items', 'coach_tasks', 'coach_dumps', 'coach_sessions', 'coach_sharing']);
+const CATALOG_EXEMPT = new Set(['consensus_runs', 'team_general_notes', 'team_note_files', 'account_market_facts', 'member_session_tasks', 'account_card_pins', 'account_charts', 'account_notifications', 'account_chart_requests', 'account_pr_profile', 'account_ga4_meta', 'account_plan_scenarios', 'plan_scenario_events', 'mix_benchmark_cpm', 'account_lead_source_channel', 'plan_baseline_drafts', 'plan_scenario_lines', 'scenario_plan_lines', 'account_rate_card_minimums', 'marketing_projects', 'marketing_project_tasks', 'account_learned_cpm', 'reco_generation_log', 'account_channel_product_inputs', 'onboarding_assignments', 'media_tests', 'export_fetch_log', 'creative_handoffs', 'creative_guest_campaigns', 'creative_job_notes', 'gsc_uploads', 'search_brand_terms', 'search_priorities', 'search_group_matches', 'search_reads', 'brain_facts', 'search_questions', 'search_brand_checks', 'search_brand_words', 'brain_fact_changes', 'account_guest_bookings_staging', 'brain_dump_welcome', 'short_links', 'user_preferences', 'creative_brief_requests', 'accounts', 'sessions', 'team_members', 'legal_acceptances', 'trusted_devices', 'voice_tokens', 'password_resets', 'phone_verifications', 'score_history', 'content_score_history', 'self_ratings', 'invoices', 'account_data_access_log', 'ai_brain_contributions', 'ai_brain_contribution_log', 'brain_lessons', 'ai_brain_transparency_items', 'ai_brain_context_cache', 'assessment_ai_calls', 'brain_dump_weeks', 'brain_dump_comments', 'creative_job_decisions', 'pr_corp_comm_decisions', 'mmm_adstock_lag_decisions', 'mmm_adstock_lag_decision_log', 'campaign_recommendation_comments', 'campaign_allocation_draws', 'campaign_mbu_draws', 'account_voice_interviews', 'campaign_copy_interviews', 'pr_copy_interviews', 'creative_job_interviews', 'contest_rankings', 'uploaded_files', 'account_transaction_settings', 'account_lead_form_settings', 'account_taxonomies', 'account_taxonomy_mappings', 'account_category_mapping_memory', 'account_channel_timing_overrides', 'account_active_channels', 'account_priority_models', 'print_specs_custom', 'partner_capability_requests', 'channel_planning_upload_batches', 'account_store_sets', 'market_customer_rows', 'marketing_budget_uploads', 'marketing_budget_category_overrides', 'marketing_budget_category_splits', 'mmm_category_mappings', 'search_optimizations', 'website_audits', 'news_feed_hidden', 'reputation_mentions', 'reputation_sweeps', 'financial_audit_log', 'budget_approval_requests', 'search_guide_ratings', 'search_guide_history', 'coach_needs', 'coach_career', 'coach_plan_items', 'coach_tasks', 'coach_dumps', 'coach_sessions', 'coach_sharing']);
 // Lists every table that carries an accountId and is neither in the catalog nor exempt, so a new data set cannot go unnoticed.
 function catalogCoverage(){
   let tables = [];
@@ -38444,6 +38445,117 @@ async function aicAsk(providerKey, question){
   }
   throw new Error('unknown provider');
 }
+// ---- Verilume Consensus: Market Drivers (2026-12-30) ----
+// The same industry brief goes to up to five models with web search on. Their drivers are grouped, and the counts
+// (consensus, split, outlier) are worked out here, not by a model. Only the industry and NAICS code are sent.
+createTableIfNeeded(`
+  CREATE TABLE IF NOT EXISTS consensus_runs (
+    id TEXT PRIMARY KEY,
+    accountid TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    status TEXT NOT NULL,
+    startedat TEXT NOT NULL,
+    finishedat TEXT,
+    resultjson TEXT,
+    errortext TEXT
+  );
+`);
+const CX_PROVIDERS = [['openai', 'OPENAI_API_KEY'], ['anthropic', 'ANTHROPIC_API_KEY'], ['gemini', 'GEMINI_API_KEY'], ['grok', 'XAI_API_KEY'], ['perplexity', 'PERPLEXITY_API_KEY']];
+const CX_MIN_ANSWERS = 3;
+const CX_STALE_RUN_MS = 10 * 60 * 1000;
+function cxIndustry(account){
+  const label = String(account && account.industry || '').trim(), naics = String(account && account.naicsCode || '').trim();
+  return (label || naics) ? { label: label || 'the industry with this NAICS code', naics } : null;
+}
+function cxPrompt(ind, now){
+  return `You are a market analyst. Today is ${now.toISOString().slice(0, 10)}. Industry: ${ind.label}${ind.naics ? ` (NAICS ${ind.naics})` : ''}. Market: United States.
+Search the web for current conditions. List up to 8 drivers that are affecting, or are likely to affect, demand, revenue or marketing results for businesses in this industry over the next 12 months. Cover economic, geopolitical and competitive drivers. Include only drivers supported by a source you found that was published in the last 90 days. Do not guess.
+Reply with JSON only, no other text:
+{"drivers":[{"category":"economic|geopolitical|competitive","title":"at most 12 words","effect":"helps|hurts","when":"now|next quarter|next 12 months","metric":"demand|price|media cost|conversion|revenue","why":"one sentence, at most 40 words","source":"the source URL"}]}`;
+}
+function cxParse(text){
+  const t = String(text || ''); const a = t.indexOf('{'), b = t.lastIndexOf('}'); if (a < 0 || b <= a) return [];
+  let j = null; try { j = JSON.parse(t.slice(a, b + 1)); } catch (e){ return []; }
+  const pick = (v, list, d) => { const x = String(v || '').trim().toLowerCase(); return list.indexOf(x) >= 0 ? x : d; };
+  return (Array.isArray(j.drivers) ? j.drivers : []).slice(0, 8).map(d => ({ category: pick(d && d.category, ['economic', 'geopolitical', 'competitive'], 'economic'), title: String(d && d.title || '').trim().slice(0, 140), effect: pick(d && d.effect, ['helps', 'hurts'], null), when: pick(d && d.when, ['now', 'next quarter', 'next 12 months'], 'next 12 months'), metric: pick(d && d.metric, ['demand', 'price', 'media cost', 'conversion', 'revenue'], 'demand'), why: String(d && d.why || '').replace(/\[\d+\]/g, '').trim().slice(0, 320), source: String(d && d.source || '').trim() }))
+    .filter(d => d.title && d.effect);
+}
+// A source link is kept only when the provider's own search returned that page or that site.
+function cxSource(url, cited){
+  const u = repSafeUrl(url); if (!u) return null;
+  const host = x => { try { return new URL(x).hostname.replace(/^www\./, ''); } catch (e){ return ''; } };
+  if ((cited || []).some(c => repUrlKey(c.url) === repUrlKey(u))) return u;
+  const same = (cited || []).find(c => host(c.url) === host(u));
+  return same ? same.url : null;
+}
+function cxTally(items, groups, answered){
+  const byId = new Map(items.map(x => [x.id, x])), used = new Set(), out = [];
+  const add = (title, category, summary, ids) => {
+    const mem = ids.map(i => byId.get(i)).filter(Boolean); if (!mem.length) return;
+    const by = new Map(); mem.forEach(m => { if (!by.has(m.provider)) by.set(m.provider, []); by.get(m.provider).push(m); });
+    const helps = [...by.values()].filter(l => l.every(m => m.effect === 'helps')).length, hurts = [...by.values()].filter(l => l.every(m => m.effect === 'hurts')).length;
+    const n = by.size, mixed = helps !== n && hurts !== n;
+    const status = n === 1 ? 'outlier' : (n * 2 > answered && !mixed) ? 'consensus' : 'split';
+    const count = k => { const c = {}; mem.forEach(m => { c[m[k]] = (c[m[k]] || 0) + 1; }); return Object.keys(c).sort((a, b) => c[b] - c[a])[0]; };
+    const sources = [...new Set(mem.map(m => m.url).filter(Boolean))].slice(0, 4);
+    out.push({ status, title: String(title || mem[0].title).slice(0, 140), category: category || count('category'), summary: String(summary || mem[0].why).slice(0, 320), effect: mixed ? 'disagree' : (helps === n ? 'helps' : 'hurts'), helps, hurts, when: count('when'), metric: count('metric'), models: n, of: answered, sources });
+  };
+  (groups || []).forEach(g => { const ids = (Array.isArray(g && g.ids) ? g.ids : []).map(String).filter(i => byId.has(i) && !used.has(i)); ids.forEach(i => used.add(i)); add(g.title, ['economic', 'geopolitical', 'competitive'].indexOf(g.category) >= 0 ? g.category : null, g.summary, ids); });
+  items.filter(x => !used.has(x.id)).forEach(x => add(x.title, x.category, x.why, [x.id]));
+  const rank = { consensus: 0, split: 1, outlier: 2 };
+  return out.sort((a, b) => rank[a.status] - rank[b.status] || b.models - a.models || a.category.localeCompare(b.category));
+}
+async function cxGroup(items){
+  const schema = { type: 'object', properties: { groups: { type: 'array', items: { type: 'object', properties: { title: { type: 'string', description: 'At most 12 words.' }, category: { type: 'string', enum: ['economic', 'geopolitical', 'competitive'] }, summary: { type: 'string', description: 'One sentence, at most 35 words, using only what the grouped items say.' }, ids: { type: 'array', items: { type: 'string' } } }, required: ['title', 'category', 'summary', 'ids'] } } }, required: ['groups'] };
+  const o = await callClaudeForJSON({ model: ANTHROPIC_STANDARD_MODEL, maxTokens: 4000, timeoutMs: 90000, toolName: 'submit_groups', toolDescription: 'Group the drivers.', schema,
+    content: 'Group the market drivers below. Put two items in one group only when they describe the same underlying driver, even if one says it helps and another says it hurts. Every id belongs to exactly one group; an item with no match is a group of one. Add nothing that is not in the items. Do not use em dashes.\n\n' + JSON.stringify(items.map(x => ({ id: x.id, category: x.category, title: x.title, effect: x.effect, why: x.why }))) });
+  return o && o.groups;
+}
+async function cxRunDrivers(accountId, runId){
+  const finish = (status, result, error) => db.prepare('UPDATE consensus_runs SET status = ?, finishedat = ?, resultjson = ?, errortext = ? WHERE id = ?').run(status, new Date().toISOString(), result ? JSON.stringify(result) : null, error ? String(error).slice(0, 300) : null, runId);
+  try {
+    const account = db.prepare('SELECT * FROM accounts WHERE accountId = ?').get(accountId);
+    const ind = cxIndustry(account); if (!ind) return finish('failed', null, 'No industry is on file.');
+    const prompt = cxPrompt(ind, new Date());
+    const providers = CX_PROVIDERS.filter(p => process.env[p[1]]);
+    const answers = await Promise.all(providers.map(async p => {
+      try { const r = await aicAsk(p[0], prompt); const drivers = cxParse(r.text); drivers.forEach(d => { d.url = cxSource(d.source, r.cited); }); return { provider: p[0], drivers }; }
+      catch (e){ console.warn('[consensus] ' + p[0] + ' did not answer:', e.message); return { provider: p[0], drivers: [] }; }
+    }));
+    const got = answers.filter(a => a.drivers.length);
+    if (got.length < CX_MIN_ANSWERS) return finish('failed', null, `Only ${got.length} of ${providers.length} models answered. At least ${CX_MIN_ANSWERS} are needed for a consensus.`);
+    const items = []; got.forEach((a, i) => a.drivers.forEach((d, j) => items.push(Object.assign({ id: `m${i + 1}.${j + 1}`, provider: a.provider }, d))));
+    const groups = await cxGroup(items);
+    if (!Array.isArray(groups) || !groups.length) return finish('failed', null, 'The answers could not be grouped.');
+    finish('ok', { industry: ind.label, naics: ind.naics, answered: got.length, asked: providers.length, drivers: cxTally(items, groups, got.length) }, null);
+  } catch (e){ console.warn('[consensus] run failed:', e.message); try { finish('failed', null, 'The run could not be completed.'); } catch (e2){} }
+}
+function cxRows(accountId){ return db.prepare("SELECT * FROM consensus_runs WHERE accountid = ? AND kind = 'drivers' ORDER BY startedat DESC").all(accountId); }
+function cxState(accountId){
+  const rows = cxRows(accountId), account = db.prepare('SELECT * FROM accounts WHERE accountId = ?').get(accountId);
+  const last = rows[0], ok = rows.find(r => r.status === 'ok'), ind = cxIndustry(account);
+  const running = !!(last && last.status === 'running' && Date.now() - Date.parse(last.startedat) < CX_STALE_RUN_MS);
+  let result = null; if (ok){ try { result = JSON.parse(ok.resultjson); } catch (e){} }
+  const paid = !!(account && account.paidTier && account.paidTier !== 'spark');
+  const fresh = !!(ok && Date.now() - Date.parse(ok.startedat) < 86400000);
+  return { industry: ind, paid, running, ranAt: ok ? ok.finishedat : null, result, error: last && last.status === 'failed' ? last.errortext : null, canRun: paid && !!ind && !running && !fresh, fresh };
+}
+function cxStart(accountId){
+  const id = 'cx_' + require('crypto').randomBytes(9).toString('hex');
+  db.prepare("INSERT INTO consensus_runs (id, accountid, kind, status, startedat) VALUES (?, ?, 'drivers', 'running', ?)").run(id, accountId, new Date().toISOString());
+  setImmediate(() => cxRunDrivers(accountId, id).catch(e => console.warn('[consensus]', e.message)));
+}
+// Monthly refresh, one account per tick. A failed account is left for a week.
+function cxAutoTick(){
+  try {
+    for (const id of wjPaidAccounts()){
+      const s = cxState(id); if (!s.paid || !s.industry || s.running) continue;
+      const last = cxRows(id)[0]; if (last && Date.now() - Date.parse(last.startedat) < (last.status === 'ok' ? 30 : 7) * 86400000) continue;
+      cxStart(id); return;
+    }
+  } catch (e){ console.warn('[consensus] monthly check:', e.message); }
+}
+
 function aicBrandTerms(accountId, account){
   const t = new Set(); repBrandTerms(account).forEach(x => { x = vlPublicName(x).toLowerCase(); if (x.length >= 4) t.add(x); });
   try { gscConfirmedTerms(accountId).forEach(x => { x = String(x || '').toLowerCase().trim(); if (x.length >= 4) t.add(x); }); } catch (e){}
@@ -46692,7 +46804,7 @@ async function handleRequestInner(req, res) {
     // route list and why it runs on 'finish' rather than before the write).
     // 2026-12-20 — stored report cache (Postgres, per account). Read-only account GETs are served from storage until a change under that
     // account clears them (sotInvalidate) or the 3 AM ET maintenance run rebuilds them. Access is re-checked on every hit.
-    if (req.method === 'GET' && parts[0] === 'api' && parts[1] === 'accounts' && parts[2] && parts[3] && !/(status|progress|job|pull|runs?|receipt|export|download|stream|events|session|login|logout|notification|voice|ask|chat|health|poll|queue|data-freshness)/i.test(url.pathname) && !(parts[3] === 'search-everywhere' && (parts[4] === 'dashboard' || seBusy(decodeURIComponent(parts[2]))))){
+    if (req.method === 'GET' && parts[0] === 'api' && parts[1] === 'accounts' && parts[2] && parts[3] && !/(status|progress|job|pull|runs?|receipt|export|download|stream|events|session|login|logout|notification|voice|ask|chat|health|poll|queue|data-freshness|brain-dump|consensus)/i.test(url.pathname) && !(parts[3] === 'search-everywhere' && (parts[4] === 'dashboard' || seBusy(decodeURIComponent(parts[2]))))){
       const rcAcct = decodeURIComponent(parts[2]);
       const rcKey = require('crypto').createHash('sha1').update(BUILD_STAMP + '|' + String(req.headers.authorization || '') + '|' + String(req.headers.cookie || '') + '|' + String(req.headers['x-verilume-session'] || '') + '|' + url.pathname + url.search).digest('hex');
       let rcOk = false; try { const rcS = authenticate(req); rcOk = adminTokenOk(req) || !!(rcS && rcS.accountId === rcAcct); } catch (e){ rcOk = false; }
@@ -46722,7 +46834,9 @@ async function handleRequestInner(req, res) {
       // Housekeeping writes that happen on page load (activity records, pins, notifications, warm-ups, chat) change no report data,
       // so they no longer clear the stored reports. The last path that did clear them is reported by data-freshness for diagnosis.
       if (!/(activity|audit|notification|pin|telemetry|track|heartbeat|presence|warm|voice|\bask\b|chat|session|log|seen|dismiss|feedback)/i.test(url.pathname)){
-        res.once('finish', () => { if (res.statusCode < 400 && !res.vlNoChange){ try { global.__lastPurge = { path: req.method + ' ' + url.pathname, at: new Date().toISOString() }; try { db.prepare('INSERT INTO report_cache_runs (id, ranat, note) VALUES (?,?,?)').run('purge-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6), new Date().toISOString(), 'purge by ' + req.method + ' ' + url.pathname); db.prepare("DELETE FROM report_cache_runs WHERE id LIKE 'purge-%' AND ranat < ?").run(new Date(Date.now() - 6 * 3600 * 1000).toISOString()); } catch (e){} sotInvalidate(sotAcct); } catch (e){ console.warn('[sot] invalidate failed', e.message); } } });
+        // Cleared when the reply is ended, not on 'finish': a browser that stopped waiting never gets 'finish', but the change was still saved.
+        const sotEnd = res.end; let sotDone = false;
+        res.end = function(...a){ const out = sotEnd.apply(this, a); if (sotDone) return out; sotDone = true; if (res.statusCode < 400 && !res.vlNoChange){ try { global.__lastPurge = { path: req.method + ' ' + url.pathname, at: new Date().toISOString() }; try { db.prepare('INSERT INTO report_cache_runs (id, ranat, note) VALUES (?,?,?)').run('purge-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6), new Date().toISOString(), 'purge by ' + req.method + ' ' + url.pathname); db.prepare("DELETE FROM report_cache_runs WHERE id LIKE 'purge-%' AND ranat < ?").run(new Date(Date.now() - 6 * 3600 * 1000).toISOString()); } catch (e){} sotInvalidate(sotAcct); } catch (e){ console.warn('[sot] invalidate failed', e.message); } } return out; };
       }
     }
     // Automatic activity record: every successful change a signed-in client member makes is stored against their member id with a date and time.
@@ -52568,6 +52682,19 @@ async function handleRequestInner(req, res) {
       } catch (e){ console.warn('[brain-train/lessons] failed:', e.message); return sendJson(res, 500, { error: 'could not read or save lessons' }); }
     }
 
+    // Verilume Consensus. GET reads the latest Market Drivers; POST starts a new run (once a day).
+    if (parts.length === 5 && parts[0] === 'api' && parts[1] === 'accounts' && parts[3] === 'consensus' && parts[4] === 'drivers' && (req.method === 'GET' || req.method === 'POST')){
+      const accountId = decodeURIComponent(parts[2]);
+      if (!requireAccount(req, res, accountId)) return;
+      if (req.method === 'POST'){
+        const s = cxState(accountId);
+        if (!s.paid) return sendJson(res, 403, { error: 'Verilume Consensus is part of paid plans.' });
+        if (!s.industry) return sendJson(res, 400, { error: 'Set your industry and NAICS code on Company Overview first.' });
+        if (s.fresh) return sendJson(res, 429, { error: 'Market Drivers was updated in the last 24 hours.' });
+        if (!s.running) cxStart(accountId);
+      }
+      return sendJson(res, 200, cxState(accountId));
+    }
     // Brain Dump (weekly standup). GET /api/accounts/:id/brain-dump[?week=YYYY-MM-DD&refresh=1]
     // Comments: GET/POST /api/accounts/:id/brain-dump/comments — an @AIBrain mention gets a reply grounded in that section's facts.
     // GET|PUT /api/accounts/:id/market-size — TAM and SAM from the assessment (or entered by hand), with the generation and wealth tables.
@@ -71642,6 +71769,7 @@ async function weeklyJobsTick(){
 function startWeeklyJobs(){
   if (wjTimer || String(process.env.WEEKLY_JOBS_OFF || '') === '1') return;
   wjOn = true; setTimeout(() => weeklyJobsTick(), 90 * 1000); wjTimer = setInterval(() => weeklyJobsTick(), 15 * 60 * 1000); if (wjTimer.unref) wjTimer.unref();
+  setTimeout(cxAutoTick, 300 * 1000); const cxT = setInterval(cxAutoTick, 60 * 60 * 1000); if (cxT.unref) cxT.unref();
   setTimeout(seAutoTick, 150 * 1000); const seT = setInterval(seAutoTick, 15 * 60 * 1000); if (seT.unref) seT.unref();
   console.log('[weekly-jobs] scheduler on: news pull and Brain Dump every Monday from 13:00 UTC, with same-week catch-up');
 }
