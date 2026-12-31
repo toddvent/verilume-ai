@@ -22786,7 +22786,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-sepack-197';
+const BUILD_STAMP = '2026-12-31-sepack-199';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -27620,7 +27620,7 @@ function buildBrainDumpFacts(accountId, now, prevFacts){
     const w = seWeeklyOrganic(v, prevFacts && prevFacts.organic && prevFacts.organic.snapshot);
     const c = v.page && v.page.cards && v.page.cards.clicks;
     const lines = w.bullets.slice(); if (w.open) lines.push(`${w.open} organic growth plan${w.open === 1 ? ' is' : 's are'} waiting for approval.`);
-    F.organic = { metric: { label: 'Unpaid Google clicks', value: c ? c.value : null, display: c ? `${Math.round(c.value).toLocaleString('en-US')}${c.changePct != null ? ` (${c.changePct >= 0 ? '+' : ''}${c.changePct}% vs last year)` : ''}` : 'Not on file yet' }, lines, bullets: w.bullets, snapshot: w.snapshot, outliers: [], links: [{ label: 'Executive report', report: 'se-exec' }, { label: 'Search Everywhere', step: 'searchDash' }] };
+    F.organic = { metric: { label: 'Unpaid Google clicks', value: c ? c.value : null, display: c ? `${Math.round(c.value).toLocaleString('en-US')}${c.changePct != null ? ` (${c.changePct >= 0 ? '+' : ''}${c.changePct}% vs last year)` : ''}` : 'Not on file yet' }, lines, bullets: w.bullets, changes: w.changes, snapshot: w.snapshot, outliers: [], links: [{ label: 'Executive report', report: 'se-exec' }, { label: 'Search Everywhere', step: 'searchDash' }] };
   } catch (e){ console.warn('[brain-dump] organic:', e && e.message); F.organic = { metric: { label: 'Unpaid Google clicks', value: null, display: 'Unavailable' }, lines: ['The organic growth numbers could not be read this week.'], bullets: [], outliers: [], links: [{ label: 'Search Everywhere', step: 'searchDash' }] }; }
   // Strategy: forecast trend toward the plan target.
   try {
@@ -27691,9 +27691,9 @@ function buildBrainDumpFacts(accountId, now, prevFacts){
     const today = now.toISOString().slice(0, 10);
     const camps = db.prepare('SELECT id, name, startDate, endDate, qaApproved, pmAssetsApprovedAt FROM campaigns WHERE accountId = ? AND COALESCE(cancelled,0) = 0 AND COALESCE(isAdHoc,0) = 0').all(accountId).map(c => ({ start: aliasVal(c, 'startDate'), qa: aliasVal(c, 'qaApproved'), assets: aliasVal(c, 'pmAssetsApprovedAt') }));
     const next = camps.filter(c => { const d = bdDays(c.start, now); return d != null && d >= 0 && d <= 30; });
-    const ready = next.filter(c => c.qa).length; const pendAssets = next.filter(c => !c.assets).length; const pendQa = next.length - ready;
+    const ready = next.filter(c => c.qa).length; const pendQa = next.length - ready;
     const pct = next.length ? Math.round((ready / next.length) * 100) : null;
-    const lines = [next.length ? `${next.length} campaign${next.length === 1 ? '' : 's'} hit${next.length === 1 ? 's' : ''} market in the next 30 days: ${ready} cleared QA and approval, ${pendQa} still waiting on it, and ${pendAssets} without approved asset selections.` : 'No campaigns are scheduled to start in the next 30 days.'];
+    const lines = [next.length ? `${next.length} campaign${next.length === 1 ? '' : 's'} hit${next.length === 1 ? 's' : ''} market in the next 30 days: ${ready} cleared QA and approval, ${pendQa} still waiting on it.` : 'No campaigns are scheduled to start in the next 30 days.'];
     F.growth = { metric: { label: 'Campaign readiness (next 30 days)', value: pct, display: pct != null ? `${pct}% cleared` : 'Nothing scheduled' }, lines, outliers: [], links: [{ label: 'Growth & Performance', tab: 'marketer' }, { label: 'Marketing calendar', step: 'marketingCalendar' }] };
   } catch (e){ F.growth = { metric: { label: 'Campaign readiness (next 30 days)', value: null, display: 'Unavailable' }, lines: ['The campaign pipeline could not be read this week.'], outliers: [], links: [{ label: 'Growth & Performance', tab: 'marketer' }] }; }
   // Meta in the Brain Dump: at most ONE line, and only when it is an account-level theme (a material efficiency or spend shift, cost pressure, a flight ending).
@@ -27754,186 +27754,156 @@ function buildBrainDumpFacts(accountId, now, prevFacts){
   try { bdStandup(accountId, now, F); } catch (e){ console.warn('[brain-dump] standup:', e && e.message); }
   return F;
 }
-// Standup (2026-12-30): Strategy, Customer Experiences, Growth and Performance and Media Science each report
-// goal, what changed, at risk, outside and decisions. Every figure comes from the account's own records.
-const BD_DEPTS = ['strategy', 'brand', 'growth', 'analysis'];
-const BD_PARTS = [['goal', 'Goal'], ['changed', 'What changed'], ['risk', 'At risk'], ['outside', 'Outside'], ['decisions', 'Decisions']];
 // Ad and file names built from underscores or pipes are cut to something a person can read.
 function bdName(t){
   return String(t || '').replace(/[^\s,;:"()]*_[^\s,;:"()]*_[^\s,;:"()]*/g, m => { const x = m.replace(/_+/g, ' ').trim(); return x.length > 32 ? x.slice(0, 31).trim() + '\u2026' : x; })
     .replace(/"([^"]{60,})"/g, (m, x) => '"' + x.slice(0, 57).trim() + '\u2026"');
 }
+// Weekly update (2026-12-30): each section reports only what happened in the previous 7 days. No goals, risks, outside or decisions lists.
+// Creative assets are optional, so assets and creative due dates are reported only for campaigns that selected copy.
+function bdCopySelected(c){
+  let notes = null; try { notes = JSON.parse(aliasVal(c, 'activityNotesJson') || 'null'); } catch (e){}
+  if (Number(aliasVal(c, 'copy_skipped')) === 1 || (notes && notes.skipToTrafficking)) return false;
+  try { if (db.prepare('SELECT 1 AS x FROM campaign_copy_interviews WHERE campaignId = ? AND selectedCandidateKey IS NOT NULL').get(c.id)) return true; } catch (e){}
+  try { if (db.prepare('SELECT 1 AS x FROM creative_job_interviews i JOIN creative_jobs j ON j.id = i.jobId WHERE j.campaignId = ? AND i.selectedCandidateKey IS NOT NULL').get(c.id)) return true; } catch (e){}
+  try { return !!campaignApprovedCopyText(c).text; } catch (e){ return false; }
+}
 function bdStandup(accountId, now, F){
-  const today = now.toISOString().slice(0, 10), year = now.getUTCFullYear();
+  const today = now.toISOString().slice(0, 10);
+  const since = new Date(now.getTime() - 7 * 86400000).toISOString(), sinceDay = since.slice(0, 10);
   const num = x => Math.round(x).toLocaleString('en-US');
-  const safe = (what, fn) => { try { fn(); } catch (e){ console.warn('[brain-dump] standup ' + what + ':', e && e.message); } };
-  const S = {}; BD_DEPTS.forEach(k => { S[k] = { goal: [], changed: [], risk: [], outside: [], decisions: [] }; });
-  let plan = null; safe('plan', () => { const t = storyPlanRows(accountId, year).target; if (t && Number(t.year) === year) plan = t; });
-  let camps = [], lineImp = {};
+  const safe = (what, fn) => { try { fn(); } catch (e){ console.warn('[brain-dump] week ' + what + ':', e && e.message); } };
+  const S = { strategy: [], brand: [], growth: [], analysis: [] };
+  const recent = v => !!v && String(v) >= since;
+  const s = n => n === 1 ? '' : 's', was = n => n === 1 ? ' was' : 's were';
+  const names = list => list.slice(0, 3).map(x => x.name).join(', ') + (list.length > 3 ? ` and ${list.length - 3} more` : '');
+  let camps = [];
   safe('campaigns', () => {
-    camps = db.prepare('SELECT * FROM campaigns WHERE accountId = ? AND COALESCE(cancelled,0) = 0 AND COALESCE(historicalComplete,0) = 0').all(accountId).map(c => {
-      let notes = null; try { notes = JSON.parse(aliasVal(c, 'activityNotesJson') || 'null'); } catch (e){}
-      return { id: c.id, name: bdName(c.name || c.objective || aliasVal(c, 'campaignCode') || 'Untitled campaign'), start: String(aliasVal(c, 'startDate') || '').slice(0, 10), created: String(aliasVal(c, 'createdAt') || ''), adHoc: !!Number(aliasVal(c, 'isAdHoc')), qa: !!aliasVal(c, 'qaApproved'), assets: !!aliasVal(c, 'pmAssetsApprovedAt'), skipped: !!(notes && notes.skipToTrafficking), planned: Number(aliasVal(c, 'plannedImpressions')) || 0 };
-    });
-    db.prepare('SELECT d.campaignId AS "campaignId", d.impressions AS imp, d.status AS st FROM channel_planning_details d JOIN campaigns c ON c.id = d.campaignId WHERE c.accountId = ?').all(accountId)
-      .forEach(r => { if (/cancel|reject/i.test(String(r.st || ''))) return; lineImp[r.campaignId] = (lineImp[r.campaignId] || 0) + (Number(r.imp) || 0); });
+    camps = db.prepare('SELECT * FROM campaigns WHERE accountId = ? AND COALESCE(historicalComplete,0) = 0 AND COALESCE(isAdHoc,0) = 0').all(accountId).map(c => ({
+      row: c, id: c.id, name: bdName(c.name || c.objective || aliasVal(c, 'campaignCode') || 'Untitled campaign'), off: !!Number(aliasVal(c, 'cancelled')), offAt: aliasVal(c, 'cancelledAt'),
+      start: String(aliasVal(c, 'startDate') || '').slice(0, 10), end: String(aliasVal(c, 'endDate') || '').slice(0, 10), created: aliasVal(c, 'createdAt'),
+      budgetOk: aliasVal(c, 'budgetApprovedAt'), assetsOk: aliasVal(c, 'pmAssetsApprovedAt'), sent: aliasVal(c, 'trafficSentAt') }));
   });
-  const inDays = (c, n) => { const d = bdDays(c.start, now); return d != null && d >= 0 && d <= n; };
+  const live = camps.filter(x => !x.off);
+  let uploads = [];
+  safe('uploads', () => { uploads = db.prepare('SELECT kind FROM upload_receipts WHERE accountId = ? AND createdAt >= ?').all(accountId, since).map(r => String(r.kind || 'file')); });
+  const uploaded = re => uploads.some(k => re.test(k));
 
-  // Strategy: the figures already worked out above, sorted into the five parts.
-  safe('strategy', () => {
-    const cur = F.strategy || { metric: {}, lines: [] };
-    let fc = null; try { fc = buildStoryForecastVsTarget(accountId, { asOf: now }); } catch (e){}
-    const goal = fc && fc.target && fc.target.grossRevenue;
-    S.strategy.goal.push(goal ? `${bdMoney(goal)} gross revenue (${plan && plan.grossRevenue ? 'approved' : 'recommended'} target).` : 'No revenue target is on file. Set one on the Annual Plan.');
-    (cur.lines || []).forEach(l => {
-      if (/waiting for approval|not been sent for approval|Rebuild it/i.test(l)) S.strategy.decisions.push(l);
-      else if (/^Outliers/.test(l)) S.strategy.risk.push(l);
-      else S.strategy.changed.push(l);
-    });
-    if (typeof cur.metric.value === 'number' && cur.metric.value < 95) S.strategy.risk.unshift(`The forecast is ${Math.round((100 - cur.metric.value) * 10) / 10} points short of the target.`);
-    try { const sg = buildAccountSignals(accountId, now); sg.items.slice(0, 3).forEach(x => S.strategy.changed.push(sg.month + ': ' + bdName(x.headline) + (x.points[0] ? ' ' + bdName(x.points[0]) : ''))); } catch (e){ console.warn('[brain-dump] signals:', e && e.message); }
+  safe('budgets', () => {
+    const n = db.prepare('SELECT COUNT(*) AS n FROM budget_change_log WHERE accountid = ? AND changedat >= ?').get(accountId, since);
+    if (n && Number(n.n)) S.strategy.push(`${num(Number(n.n))} budget figure${was(Number(n.n))} changed.`);
+    const ok = live.filter(x => recent(x.budgetOk));
+    if (ok.length) S.strategy.push(`${ok.length} campaign budget${was(ok.length)} approved.`);
   });
-
-  // Customer Experiences: what is coming, the website, the phones and reviews.
-  safe('brand', () => {
-    const c = S.brand;
-    c.goal.push(plan && Number(plan.websiteUsers) > 0 ? `${num(plan.websiteUsers)} website users in ${year}, engaged visits up, and more calls that book.` : 'More engaged website visits and more calls that book.');
-    const next = camps.filter(x => inDays(x, 90));
-    const imp = next.reduce((n, x) => n + (lineImp[x.id] || x.planned || 0), 0);
-    c.changed.push(next.length ? `${next.length} campaign${next.length === 1 ? ' starts' : 's start'} in the next 90 days${imp ? `, with ${num(imp)} planned impressions` : '; no planned impressions are on file for them'}.` : 'No campaigns are scheduled to start in the next 90 days.');
-    safe('website', () => {
-      const months = {};
-      db.prepare('SELECT substr(day, 1, 7) AS ym, SUM(sessions) AS s, SUM(engagedsessions) AS e, MIN(day) AS first, MAX(day) AS last, COUNT(DISTINCT day) AS days FROM account_ga4_daily WHERE accountid = ? GROUP BY substr(day, 1, 7)').all(accountId)
-        .forEach(r => { if (Number(r.days) >= 25) months[r.ym] = { s: Number(r.s) || 0, e: Number(r.e) || 0 }; });
-      if (!Object.keys(months).length) db.prepare('SELECT year, month, SUM(sessions) AS s, SUM(engagedSessions) AS e FROM account_website_engagement WHERE accountId = ? AND month > 0 GROUP BY year, month').all(accountId)
-        .forEach(r => { months[`${r.year}-${String(r.month).padStart(2, '0')}`] = { s: Number(r.s) || 0, e: Number(aliasVal(r, 'e')) || 0 }; });
-      const done = storyMonthKeys(now, 2), last = done[1], prev = done[0];
-      const keys = Object.keys(months).filter(k => k <= last).sort(); const k1 = keys[keys.length - 1];
-      if (!k1){ c.risk.push('No full month of website engagement is on file. Connect Google Analytics or upload it.'); return; }
-      const a = months[k1], b = months[keys[keys.length - 2]]; const rate = m => m && m.s > 0 && m.e > 0 ? Math.round(m.e / m.s * 1000) / 10 : null;
-      const pct = b && b.s > 0 ? Math.round((a.s - b.s) / b.s * 100) : null;
-      c.changed.push(`Website, ${bdMonthName(k1)}: ${num(a.s)} sessions${pct != null ? `, ${pct >= 0 ? 'up' : 'down'} ${Math.abs(pct)}% on ${bdMonthName(keys[keys.length - 2])}` : ''}${rate(a) != null ? `, ${rate(a)}% engaged${rate(b) != null ? ` (was ${rate(b)}%)` : ''}` : ''}.`);
-      if ((pct != null && pct <= -10) || (rate(a) != null && rate(b) != null && rate(a) <= rate(b) - 3)) c.risk.push(`Website engagement slipped in ${bdMonthName(k1)}.`);
-      if (k1 < last) c.risk.push(`Website figures end in ${bdMonthName(k1)}.`);
-    });
-    safe('calls', () => {
-      const d = dtcCallsMonthly(accountId); const last = storyMonthKeys(now, 1)[0];
-      const keys = Object.keys(d.calls).filter(k => k <= last && d.calls[k] > 0).sort(); const k1 = keys[keys.length - 1]; if (!k1) return;
-      const k0 = keys[keys.length - 2]; const rate = k => k && d.calls[k] ? Math.round((d.bookings[k] || 0) / d.calls[k] * 1000) / 10 : null;
-      c.changed.push(`Sales calls, ${bdMonthName(k1)}: ${num(d.calls[k1])} calls, ${rate(k1)}% booked${k0 ? ` (${bdMonthName(k0)}: ${num(d.calls[k0])} calls, ${rate(k0)}%)` : ''}.`);
-      if (k0 && rate(k1) < rate(k0) - 2) c.risk.push(`Call booking rate fell to ${rate(k1)}% from ${rate(k0)}%.`);
-      if (k1 < last) c.risk.push(`Call figures end in ${bdMonthName(k1)}.`);
-    });
-    safe('reviews', () => {
-      Object.keys(REVIEW_PLATFORMS).forEach(pl => {
-        const latest = {}; reviewRows(accountId, pl).forEach(r => { if (r.status === 'ok' && r.rating != null) latest[r.business] = r; });
-        const acct = db.prepare('SELECT * FROM accounts WHERE accountId = ?').get(accountId);
-        const biz = reviewBusinesses(accountId, acct), own = biz.find(b => b.own), mine = own && latest[own.name];
-        const rivals = biz.filter(b => !b.own && latest[b.name]).map(b => ({ name: b.name, rating: Number(latest[b.name].rating) }));
-        if (mine) c.changed.push(`${REVIEW_PLATFORMS[pl].label} reviews: ${Number(mine.rating)} from ${num(Number(mine.total) || 0)} reviews.`);
-        if (mine && rivals.length){ const top = rivals.slice().sort((a, b) => b.rating - a.rating)[0]; c.outside.push(`${REVIEW_PLATFORMS[pl].label}: the highest rated competitor on file is ${top.name} at ${top.rating}, against your ${Number(mine.rating)}.`); }
-      });
-    });
-    const scored = F.brand && F.brand.metric && typeof F.brand.metric.value === 'number' ? F.brand.metric.value : null;
-    (F.brand && F.brand.lines || []).forEach(l => {
-      if (/relevance score/i.test(l)){ if (scored != null) c.changed.push(l); }
-      else if (/reputation sweep/i.test(l)) (/needing a response/.test(l) ? c.risk : c.changed).push(l);
-      else if (/contest winner/i.test(l)) c.changed.push(l);
-    });
-    safe('creative', () => {
-      const skipped = new Set(camps.filter(x => x.skipped).map(x => x.id));
-      const open = voiceMostUrgent(accountId, 200).filter(u => u.assetsDue && !skipped.has(u.campaignId) && !(u.endDate && String(u.endDate).slice(0, 10) < today));
-      const due7 = open.filter(u => { const d = bdDays(u.assetsDue, now); return d != null && d >= 0 && d <= 7; }).length;
-      const past = open.filter(u => { const d = bdDays(u.assetsDue, now); return d != null && d < 0; }).length;
-      if (due7) c.risk.push(`${due7} campaign${due7 === 1 ? ' has' : 's have'} creative assets due in the next 7 days.`);
-      if (past) c.risk.push(`${past} campaign${past === 1 ? ' is' : 's are'} past the creative due date.`);
-    });
-    F.brand.metric = { label: 'Planned impressions, next 90 days', value: imp || null, display: imp ? `${num(imp)} \u00b7 ${next.length} campaign${next.length === 1 ? '' : 's'}` : next.length ? `${next.length} campaign${next.length === 1 ? '' : 's'}, impressions not on file` : 'Nothing scheduled' };
+  if (uploaded(/annual_plan/)) S.strategy.push('A new Annual Plan file was uploaded.');
+  safe('forecast', () => { (F._changes || []).forEach(l => { if (/^Forecast/.test(l)) S.strategy.push(l); }); });
+  safe('competitors', () => {
+    db.prepare('SELECT * FROM competitor_events WHERE accountId = ? AND dismissed = 0 ORDER BY COALESCE(evdate, seenat) DESC LIMIT 40').all(accountId)
+      .filter(r => recent(aliasVal(r, 'seenat')) && r.headline && (!r.evdate || String(r.evdate) >= sinceDay)).slice(0, 2)
+      .forEach(r => S.strategy.push(`Competitor news, ${aliasVal(r, 'cname')}: ${String(r.headline).slice(0, 160)}`));
   });
 
-  // Growth and Performance: what was added, and what could miss its launch.
-  safe('growth', () => {
-    const g = S.growth;
-    g.goal.push('Every campaign starting in the next 30 days cleared by QA and approval before launch.');
-    const since = new Date(now.getTime() - 7 * 86400000).toISOString();
-    const added = camps.filter(x => x.created >= since);
-    g.changed.push(added.length ? `${added.length} campaign${added.length === 1 ? ' was' : 's were'} added in the last 7 days: ${added.slice(0, 3).map(x => x.name).join(', ')}${added.length > 3 ? ` and ${added.length - 3} more` : ''}.` : 'No campaigns were added in the last 7 days.');
-    const next = camps.filter(x => !x.adHoc && inDays(x, 30)).sort((a, b) => a.start.localeCompare(b.start));
-    const waiting = next.filter(x => !x.qa), noAssets = next.filter(x => !x.assets && !x.skipped);
-    if (next.length) g.changed.push(`${next.length} campaign${next.length === 1 ? ' starts' : 's start'} in the next 30 days and ${next.length - waiting.length} ${next.length - waiting.length === 1 ? 'is' : 'are'} cleared.`);
-    if (waiting.length) g.risk.push(`Not yet cleared: ${waiting.slice(0, 3).map(x => `${x.name} (starts ${bdMonthName(x.start.slice(0, 7)).split(' ')[0]} ${Number(x.start.slice(8, 10))})`).join('; ')}${waiting.length > 3 ? ` and ${waiting.length - 3} more` : ''}.`);
-    if (noAssets.length) g.risk.push(`${noAssets.length} of them ${noAssets.length === 1 ? 'has' : 'have'} no approved asset selections.`);
-    (F.growth && F.growth.lines || []).forEach(l => { if (/^(Paid Social|Meta)/.test(l)) g.changed.push(l); });
+  safe('website', () => {
+    const rows = db.prepare('SELECT day, SUM(sessions) AS s, SUM(engagedsessions) AS e FROM account_ga4_daily WHERE accountid = ? AND day >= ? GROUP BY day').all(accountId, new Date(now.getTime() - 25 * 86400000).toISOString().slice(0, 10))
+      .map(r => ({ day: String(r.day).slice(0, 10), s: Number(r.s) || 0, e: Number(r.e) || 0 })).filter(r => r.day < today).sort((a, b) => a.day.localeCompare(b.day));
+    const last = rows.slice(-7), prev = rows.slice(-14, -7);
+    if (last.length < 7 || last[6].day < sinceDay) return;
+    const sum = (list, k) => list.reduce((n, r) => n + r[k], 0);
+    const a = sum(last, 's'), b = prev.length === 7 ? sum(prev, 's') : 0;
+    const pct = b ? Math.round((a - b) / b * 100) : null;
+    S.brand.push(`Website, last 7 full days: ${num(a)} sessions${pct != null ? `, ${pct >= 0 ? 'up' : 'down'} ${Math.abs(pct)}% on the 7 days before` : ''}${a && sum(last, 'e') ? `, ${Math.round(sum(last, 'e') / a * 1000) / 10}% engaged` : ''}.`);
   });
-
-  // Media Science: leads and database, with anything stale or overdue called out.
-  safe('analysis', () => {
-    const a = S.analysis;
-    const leads = plan ? (Number(plan.prospectLeads) || 0) + (Number(plan.growthLeads) || 0) + (Number(plan.valueLeads) || 0) : 0;
-    a.goal.push(leads ? `${num(leads)} leads in ${year}.` : 'Leads at or above the recent baseline.');
-    (F.analysis && F.analysis.lines || []).forEach(l => {
-      if (/end in|past their analysis|need at least/.test(l)) a.risk.push(l);
-      else { a.changed.push(l); if (/below the .* outside the expected range/.test(l)) a.risk.push('Leads are below the expected range.'); }
+  safe('calls', () => {
+    if (!uploaded(/call/)) return;
+    const d = dtcCallsMonthly(accountId), end = storyMonthKeys(now, 1)[0];
+    const keys = Object.keys(d.calls).filter(k => k <= end && d.calls[k] > 0).sort(), k1 = keys[keys.length - 1];
+    if (k1) S.brand.push(`New call figures were loaded. ${bdMonthName(k1)}: ${num(d.calls[k1])} calls, ${Math.round((d.bookings[k1] || 0) / d.calls[k1] * 1000) / 10}% booked.`);
+  });
+  safe('reviews', () => {
+    const own = reviewBusinesses(accountId, db.prepare('SELECT * FROM accounts WHERE accountId = ?').get(accountId)).find(b => b.own);
+    if (!own) return;
+    Object.keys(REVIEW_PLATFORMS).forEach(pl => {
+      const mine = reviewRows(accountId, pl).filter(r => r.status === 'ok' && r.rating != null && r.business === own.name);
+      const cur = mine[mine.length - 1], before = mine.filter(r => !recent(r.postedat)).pop();
+      if (!cur || !before || !recent(cur.postedat)) return;
+      const added = (Number(cur.total) || 0) - (Number(before.total) || 0);
+      if (added > 0 || Number(cur.rating) !== Number(before.rating)) S.brand.push(`${REVIEW_PLATFORMS[pl].label} reviews: ${added > 0 ? `${num(added)} new, ` : ''}rating ${Number(cur.rating)}${Number(cur.rating) !== Number(before.rating) ? ` (was ${Number(before.rating)})` : ''}.`);
     });
   });
-
-  // Outside: competitor events and price or offer moves seen in the last 7 days.
-  safe('outside', () => {
-    const since = new Date(now.getTime() - 7 * 86400000).toISOString();
-    let ev = []; try { ev = db.prepare('SELECT * FROM competitor_events WHERE accountId = ? AND dismissed = 0 ORDER BY COALESCE(evdate, seenat) DESC LIMIT 40').all(accountId).filter(r => (aliasVal(r, 'seenat') || '') >= since && r.headline); } catch (e){}
-    ev.slice(0, 3).forEach(r => S.strategy.outside.push(`${aliasVal(r, 'cname')}: ${String(r.headline).slice(0, 160)}`));
-    let up = []; try { up = db.prepare("SELECT * FROM competitor_weekly_log WHERE accountId = ? AND kind IN ('price','promo') ORDER BY seenat DESC LIMIT 40").all(accountId).filter(r => (aliasVal(r, 'seenat') || '') >= since && r.headline); } catch (e){}
-    up.slice(0, 3).forEach(r => S.growth.outside.push(`${aliasVal(r, 'cname')}: ${String(r.headline).slice(0, 160)}`));
+  safe('reputation', () => {
+    const rl = repLatestForAccount(accountId);
+    if (!rl.sweep || !recent(aliasVal(rl.sweep, 'ranAt')) || !rl.sweep.sentimentLabel) return;
+    const nr = rl.mentions.filter(m => m.needsResponse).length;
+    S.brand.push(`This week's reputation sweep read ${String(rl.sweep.sentimentLabel).toLowerCase()} sentiment${nr ? `, with ${nr} mention${s(nr)} needing a response` : ''}.`);
+  });
+  safe('copy', () => {
+    let n = 0;
+    ['campaign_copy_interviews', 'account_voice_interviews'].forEach(t => { try { n += Number((db.prepare(`SELECT COUNT(*) AS n FROM ${t} WHERE accountId = ? AND selectedAt >= ?`).get(accountId, since) || {}).n) || 0; } catch (e){} });
+    if (n) S.brand.push(`${n} copy or brand voice winner${was(n)} picked.`);
+    const missed = voiceMostUrgent(accountId, 200).filter(u => { const d = String(u.assetsDue || '').slice(0, 10); const c = live.find(x => x.id === u.campaignId); return d && d >= sinceDay && d < today && c && bdCopySelected(c.row); });
+    if (missed.length) S.brand.push(`${missed.length} campaign${s(missed.length)} with selected copy passed the creative due date.`);
   });
 
-  // Decisions: what the agents are waiting on, in the department that owns it.
-  safe('agents', () => {
-    const open = agentRecommendations(accountId).list, used = {}, more = {};
-    const where = r => /^(goal|comp)\|/.test(r.key) ? 'strategy' : /^auto\|conn/.test(r.key) ? 'analysis' : /^(auto|geo|ads)\|/.test(r.key) ? 'growth' : /^(pr|release|social)\|/.test(r.key) ? 'brand' : r.agent === 'Search Everywhere' ? 'organic' : 'strategy';
-    open.forEach(r => {
-      const k = where(r); const line = r.agent + ' agent, waiting for approval: ' + bdName(r.title) + '.';
-      if ((used[k] || 0) >= 3){ more[k] = (more[k] || 0) + 1; return; }
-      used[k] = (used[k] || 0) + 1;
-      if (S[k]) S[k].decisions.push(line); else if (F[k] && F[k].lines) F[k].lines.push(line);
-    });
-    Object.keys(more).forEach(k => { if (S[k]) S[k].decisions.push(`${more[k]} more recommendation${more[k] === 1 ? '' : 's'} on the dashboard.`); });
+  safe('pipeline', () => {
+    const added = live.filter(x => recent(x.created)), started = live.filter(x => x.start >= sinceDay && x.start <= today), ended = live.filter(x => x.end >= sinceDay && x.end < today);
+    const sent = live.filter(x => recent(x.sent)), off = camps.filter(x => x.off && recent(x.offAt));
+    const assets = live.filter(x => recent(x.assetsOk) && bdCopySelected(x.row));
+    if (added.length) S.growth.push(`${added.length} campaign${was(added.length)} added: ${names(added)}.`);
+    if (started.length) S.growth.push(`${started.length} campaign${s(started.length)} started: ${names(started)}.`);
+    if (ended.length) S.growth.push(`${ended.length} campaign${s(ended.length)} ended: ${names(ended)}.`);
+    if (sent.length) S.growth.push(`${sent.length} campaign${was(sent.length)} sent to trafficking.`);
+    if (assets.length) S.growth.push(`Asset selections were approved for ${assets.length} campaign${s(assets.length)} with selected copy.`);
+    if (off.length) S.growth.push(`${off.length} campaign${was(off.length)} cancelled.`);
+  });
+  safe('offers', () => {
+    db.prepare("SELECT * FROM competitor_weekly_log WHERE accountId = ? AND kind IN ('price','promo') ORDER BY seenat DESC LIMIT 40").all(accountId)
+      .filter(r => recent(aliasVal(r, 'seenat')) && r.headline).slice(0, 2).forEach(r => S.growth.push(`Competitor offer, ${aliasVal(r, 'cname')}: ${String(r.headline).slice(0, 160)}`));
+  });
+  (F.growth && F.growth.lines || []).forEach(l => { if (/^(Paid Social|Meta)/.test(l)) S.growth.push(l); });
+
+  safe('data', () => {
+    const label = { annual_plan: 'annual plan', guest_bookings: 'bookings', marketable_sizes: 'marketable audience' };
+    const tally = {}; uploads.forEach(k => { const l = label[k] || k.replace(/_/g, ' '); tally[l] = (tally[l] || 0) + 1; });
+    const parts = Object.keys(tally).map(k => `${k} (${tally[k]})`);
+    if (parts.length) S.analysis.push(`Data loaded: ${parts.join(', ')}.`);
+    if (uploaded(/lead|call/)) (F.analysis && F.analysis.lines || []).slice(0, 1).forEach(l => S.analysis.push(l));
+    if (uploaded(/marketable/)) (F.analysis && F.analysis.lines || []).forEach(l => { if (/^Database growth/.test(l)) S.analysis.push(l); });
+  });
+  safe('tests', () => {
+    const t = db.prepare('SELECT name, createdat, confirmedat FROM media_tests WHERE accountid = ?').all(accountId);
+    const made = t.filter(r => recent(r.createdat)).length, done = t.filter(r => recent(r.confirmedat)).length;
+    if (made) S.analysis.push(`${made} test${was(made)} set up.`);
+    if (done) S.analysis.push(`${done} test result${was(done)} confirmed.`);
   });
 
-  const none = { goal: 'Not set.', changed: 'Nothing new this week.', risk: 'Nothing flagged.', outside: 'Nothing new seen this week.', decisions: 'No decisions waiting.' };
-  BD_DEPTS.forEach(k => {
-    if (!F[k]) return;
-    BD_PARTS.forEach(p => { if (!S[k][p[0]].length) S[k][p[0]] = [none[p[0]]]; });
-    F[k].standup = S[k];
-    F[k].lines = BD_PARTS.map(p => p[1] + ': ' + S[k][p[0]].join(' '));
-    F[k].outliers = [];
+  const quiet = { strategy: 'No changes to plans, budgets or competitors in the last 7 days.', brand: 'No new website, review or creative activity in the last 7 days.', growth: 'No campaigns were added, started, sent or ended in the last 7 days.', analysis: 'No new data or test results in the last 7 days.' };
+  Object.keys(S).forEach(k => { if (!F[k]) return; F[k].quiet = !S[k].length; F[k].lines = S[k].length ? S[k] : [quiet[k]]; F[k].outliers = []; });
+  if (F.organic){ const c = F.organic.changes || []; F.organic.quiet = !c.length; F.organic.lines = c.length ? c : ['No material change in organic growth since last week.']; F.organic.bullets = c; F.organic.outliers = []; }
+  safe('metric', () => {
+    const next = live.filter(x => { const d = bdDays(x.start, now); return d != null && d >= 0 && d <= 90; });
+    let imp = 0;
+    next.forEach(x => { const r = db.prepare("SELECT SUM(impressions) AS imp FROM channel_planning_details WHERE campaignId = ? AND LOWER(COALESCE(status,'')) NOT LIKE '%cancel%' AND LOWER(COALESCE(status,'')) NOT LIKE '%reject%'").get(x.id); imp += Number(r && r.imp) || Number(aliasVal(x.row, 'plannedImpressions')) || 0; });
+    if (F.brand) F.brand.metric = { label: 'Planned impressions, next 90 days', value: imp || null, display: imp ? `${num(imp)} \u00b7 ${next.length} campaign${s(next.length)}` : next.length ? `${next.length} campaign${s(next.length)}, impressions not on file` : 'Nothing scheduled' };
   });
 }
 // The Brain writes the prose; a paragraph is kept only when every number in it comes from the facts.
 function bdNumbers(t){ return (String(t).match(/\d[\d,]*\.?\d*/g) || []).map(x => x.replace(/,/g, '').replace(/\.$/, '')); }
 // Model per section: BRAIN_DUMP_MODEL_<SECTION> overrides BRAIN_DUMP_MODEL, which defaults to the standard model (ANTHROPIC_STANDARD_MODEL).
 // Set BRAIN_DUMP_MODEL to compare another model on the same facts without changing code.
-const BD_SECTION_GUIDE = {
-  organic: 'State the one or two most important changes in organic growth this week and what needs attention.',
-  strategy: 'Say where the forecast stands against the plan target and whether it moved since last week. Name any outlier plainly.',
-  brand: 'Lead with upcoming campaigns and planned impressions, then website engagement, calls and reviews.',
-  growth: 'Lead with campaign readiness for the next 30 days, then what is blocking the rest.',
-  analysis: 'Lead with leads against baseline and whether that is within the expected range, then database growth and analysis that is due.',
-  learnings: 'Say what the Brain took in and which team decisions it learned from this week.'
-};
 function bdModelFor(section){ return process.env['BRAIN_DUMP_MODEL_' + String(section).toUpperCase()] || process.env.BRAIN_DUMP_MODEL || ANTHROPIC_STANDARD_MODEL; }
 // One short call per section, all at once, so the slowest section sets the time and one failure never blocks the rest.
 async function writeBrainDumpText(facts){
-  const fallback = {}; BRAIN_DUMP_SECTIONS.forEach(k => { fallback[k] = facts[k].standup ? '' : (facts[k].lines || []).join(' '); });
+  const fallback = {}; BRAIN_DUMP_SECTIONS.forEach(k => { fallback[k] = (facts[k].lines || []).slice(0, 4).join(' '); });
   if (!process.env.ANTHROPIC_API_KEY) return { text: fallback, writtenBy: 'template', models: {} };
   const models = {}; let used = 0;
-  const schema = { type: 'object', properties: { paragraph: { type: 'string', description: 'One paragraph in standup tone, plain sentences, no longer than the instructions allow.' } }, required: ['paragraph'] };
+  const schema = { type: 'object', properties: { paragraph: { type: 'string', description: '3 to 4 short sentences about what happened in the last 7 days.' } }, required: ['paragraph'] };
   const one = async k => {
-    const input = { metric: facts[k].metric.label + ': ' + facts[k].metric.display, facts: facts[k].lines };
+    if (facts[k].quiet){ models[k] = 'facts (nothing changed)'; return fallback[k]; }
+    const input = { period: 'the last 7 days', facts: facts[k].lines };
     const model = bdModelFor(k);
     try {
       const out = await callClaudeForJSON({ model, maxTokens: 500, timeoutMs: 25000, toolName: 'submit_paragraph', toolDescription: 'Submit the standup paragraph for this section.', schema,
-        content: `You are the AI Brain giving a weekly marketing standup to the team. Write ONE short paragraph for the "${k}" section from the facts below. ${facts[k].standup ? 'The page already lists goal, changes, risks, outside items and decisions under this paragraph, so in at most 40 words say the one thing that matters most this week and why.' : BD_SECTION_GUIDE[k] + ' At most 70 words.'} Use ONLY numbers that appear in the facts; never add, round, or infer a number. Do not invent events, competitors, or causes. Plain sentences, no lists, no markdown, no headings.\n\nFACTS:\n${JSON.stringify(input, null, 1)}` });
+        content: `You are the AI Brain opening this week's team conversation about "${k}". Write 3 to 4 short sentences, at most 70 words, about what happened in the last 7 days, using the facts below. Lead with the change that matters most; what changed should give the team something to talk about. Report only what happened: no goals, no risks list, no outside section, no decisions or approvals needed, no recommendations. If there are few facts, write fewer sentences. Use ONLY numbers that appear in the facts; never add, round, or infer a number. Do not invent events, competitors, or causes. Plain sentences, no lists, no markdown, no headings.\n\nFACTS:\n${JSON.stringify(input, null, 1)}` });
       const t = typeof out.paragraph === 'string' ? out.paragraph.trim() : '';
       const allowed = new Set(bdNumbers(JSON.stringify(input)));
       const ok = t && bdNumbers(t).every(n => allowed.has(n) || allowed.has(String(Number(n))));
@@ -46419,7 +46389,7 @@ function seWeeklyOrganic(v, prev){
   const bullets = week.concat(changes.slice(0, 4).map(c => c.text));
   if (!prev && ex.findings.length) ex.findings.slice(0, 2).forEach(f => bullets.push(`${f.title}. ${f.text}`));
   if (!bullets.length) bullets.push(ex.scorecard.length ? 'No material change in organic growth since the last edition.' : 'There is not enough data yet to report on organic growth. Connect Search Console and web analytics in Train the Brain.');
-  return { bullets: bullets.slice(0, 6), snapshot: snap, open: ex.decisions.filter(d => !d.approved).length };
+  return { bullets: bullets.slice(0, 6), changes: changes.slice(0, 4).map(c => c.text), snapshot: snap, open: ex.decisions.filter(d => !d.approved).length };
 }
 // sepack-179: building the search dashboard or page holds a process for 20 to 60 seconds. The web service (role api) reads what
 // verilume-ai saved instead of working it out again; a single-service setup (role all) behaves as before.
