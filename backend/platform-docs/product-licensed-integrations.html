@@ -644,7 +644,7 @@ hr.rule{border:none;border-top:1px solid var(--line);margin:40px 0;}
       <div class="table-wrap"><table>
         <thead><tr><th>Source</th><th>Used for</th><th>Status on 2026-12-31</th></tr></thead>
         <tbody>
-          <tr><td>DataForSEO (<code>DATAFORSEO_LOGIN</code>, <code>DATAFORSEO_PASSWORD</code>)</td><td>Competitor Google ads in the US and Canada (Google Ads Search) and a modeled Google search spend estimate (DataForSEO Labs), per competitor and for the account's own site. Shown under Ads &amp; Spend on each competitor card; comparisons under Ad Trends. No raw responses or exports go to clients.</td><td>First live check returned ads and estimates. Accuracy of the spend estimate not yet checked against actual spend.</td></tr>
+          <tr><td>DataForSEO (<code>DATAFORSEO_LOGIN</code>, <code>DATAFORSEO_PASSWORD</code>)</td><td>Competitor Google ads in the US and Canada (Google Ads Search) and the count of paid search terms each site is seen on (DataForSEO Labs). Shown under Ads on each competitor card; comparisons under Ad Trends. No spend or visit figures are shown, and no raw responses or exports go to clients.</td><td>First live check returned ads. The source's spend estimate was checked against one account's actual spend, came out about 37 times short, and was removed (sepack-219, not yet confirmed live).</td></tr>
           <tr><td>US Bureau of Labor Statistics public API</td><td>Consumer price inflation on the Outside Our Control card.</td><td>Live.</td></tr>
           <tr><td>Federal Reserve website</td><td>Latest meeting minutes, summarized.</td><td>Delivered (sepack-213).</td></tr>
           <tr><td>Built-in headless browser</td><td>Reads competitor price pages that build prices with scripts. Pages with a bot check are left unread.</td><td>Deployed; no improvement proven yet.</td></tr>
@@ -653,6 +653,7 @@ hr.rule{border:none;border-top:1px solid var(--line);margin:40px 0;}
       <p><strong>Decision Log</strong></p>
       <div class="table-wrap"><table><thead><tr><th>Date</th><th>Decision</th><th>Why</th></tr></thead><tbody>
         <tr><td>2026-12-31</td><td>DataForSEO used for competitor ads and spend estimates, US and Canada only.</td><td>Todd.</td></tr>
+        <tr><td>2026-12-31</td><td>Competitor spend and visit estimates removed from screens and voice. No correction multiplier.</td><td>Todd, after the estimate missed actual spend by about 37 times.</td></tr>
         <tr><td>2026-12-31</td><td>One Analytics route for every client: Connect with Google.</td><td>Todd: no separate products per client.</td></tr>
       </tbody></table></div>
     </section>
