@@ -22788,7 +22788,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-sepack-213';
+const BUILD_STAMP = '2026-12-31-sepack-214';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -28276,7 +28276,7 @@ function bdCards(accountId, now){
   card('lifecycle', 'Lifecycle Marketing', [], c => { c.rating = 'neutral'; c.placeholder = true; c.text = 'To be added in the future.'; });
 
   card('outside', 'Outside Our Control', [{ label: 'Market drivers', tab: 'dataScientist' }, { label: 'Competitor ad trends', step: 'competitivePositioning' }], c => {
-    c.v = 3; c.stamp = bdOutsideStamp(accountId, now);
+    c.v = 4; c.stamp = bdOutsideStamp(accountId, now);
     const votes = [], said = [], macro = [];
     const tier = bdCustomerTier(account);
     const cpi = macroCpi(now);
@@ -28291,7 +28291,7 @@ function bdCards(accountId, now){
       const run = db.prepare("SELECT resultjson, finishedat FROM consensus_runs WHERE accountid = ? AND kind = 'drivers' AND status = 'ok' ORDER BY startedat DESC").get(accountId);
       if (run && now - new Date(run.finishedat) < 45 * 86400000){
         const dr = (JSON.parse(run.resultjson) || {}).drivers || [];
-        c.facts = dr.filter(x => x.effect === 'helps' || x.effect === 'hurts').slice(0, 10).map(x => `${x.effect === 'helps' ? 'Helps' : 'Hurts'}: ${x.title}. ${String(x.summary || x.why || '').slice(0, 200)}`);
+        c.facts = dr.filter(x => x.effect === 'helps' || x.effect === 'hurts').sort((a, b) => cxWeigh(b) - cxWeigh(a)).slice(0, 10).map(x => `${x.effect === 'helps' ? 'Helps' : 'Hurts'}: ${x.title}. ${String(x.summary || x.why || '').slice(0, 200)}`);
         const groups = ((JSON.parse(run.resultjson) || {}).segments || []).map(g => Object.assign({}, g, { yours: !!tier && tier.indexOf(g.key) >= 0 }));
         const own = groups.filter(g => g.yours);
         if (groups.length) c.segments = groups;
@@ -28305,8 +28305,8 @@ function bdCards(accountId, now){
           votes.push(mine.effect === 'helps' ? 1 : -1); m(c, 'Your customers: ' + tier, (mine.effect === 'helps' ? 'Helps: ' : 'Hurts: ') + mine.title, 'as of ' + String(run.finishedat).slice(0, 10));
           said.push(`customer spending ${mine.effect === 'helps' ? 'helps' : 'hurts'}`); macro.push(`Customer spending (${tier}): ${mine.effect === 'helps' ? 'helps' : 'hurts'}. ${mine.title}. ${String(mine.summary || '').slice(0, 200)}`);
         }
-        const up = dr.filter(x => x.effect === 'helps').length, down = dr.filter(x => x.effect === 'hurts').length;
-        if (dr.length){ const v = up - down >= 2 ? 1 : down - up >= 2 ? -1 : 0; votes.push(v); m(c, 'Market drivers', `${up} help, ${down} hurt`, 'as of ' + String(run.finishedat).slice(0, 10)); said.push(v > 0 ? 'market drivers help' : v < 0 ? 'market drivers hurt' : 'market drivers are mixed'); }
+        const bal = cxBalance(dr);
+        if (bal.total){ const v = bal.vote; votes.push(v); m(c, 'Market drivers, weighted', `${bal.helpShare}% help, ${bal.hurtShare}% hurt`, 'as of ' + String(run.finishedat).slice(0, 10)); said.push(v > 0 ? 'market drivers help' : v < 0 ? 'market drivers hurt' : 'market drivers are mixed'); }
       }
     } catch (e){}
     try {
@@ -28416,7 +28416,7 @@ function bdDecorate(accountId, bd){
   try {
     if (out.posted && out.facts){
       const saved = out.facts._cards || [];
-      const stale = c => (c.key === 'brand' && c.v !== 2) || (c.key === 'outside' && (c.v !== 3 || c.stamp !== bdOutsideStamp(accountId, now)));
+      const stale = c => (c.key === 'brand' && c.v !== 2) || (c.key === 'outside' && (c.v !== 4 || c.stamp !== bdOutsideStamp(accountId, now)));
       if (!['fulfill', 'lifecycle'].every(k => saved.some(c => c.key === k)) || saved.some(stale)){
         // Keeps what was posted and adds cards introduced since, in today's order.
         out.facts._cards = bdCards(accountId, now).map(f => { const old = saved.find(c => c.key === f.key); return old && !stale(old) ? Object.assign({}, old, { title: f.title }) : f; });
@@ -38838,14 +38838,15 @@ function cxIndustry(account){
 function cxPrompt(ind, now, tier){
   return `You are a market analyst. Today is ${now.toISOString().slice(0, 10)}. Industry: ${ind.label}${ind.naics ? ` (NAICS ${ind.naics})` : ''}. Market: United States.
 Search the web for current conditions. List up to 8 drivers that are affecting, or are likely to affect, demand, revenue or marketing results for businesses in this industry over the next 12 months. Cover economic, geopolitical and competitive drivers. Always include one driver on inflation or prices as it bears on this industry. ${tier ? `The company's customers are mainly ${tier}. The US economy is K-shaped: higher-income and lower-income households are behaving differently. Include one driver on how ${tier} are spending now in this industry, about that group and not the average consumer, and mark its theme customer.` : 'Where higher-income and lower-income households are spending differently in this industry, say so.'} Include interest rates, jobs or consumer confidence where they matter for this industry. Include only drivers supported by a source you found that was published in the last 90 days. Do not guess.
+For each driver also give its impact, how much it would change demand or revenue for a business in this industry: high (directly changes bookings, sales or the ability to deliver), medium (noticeable but indirect), low (mostly sentiment, headlines or share prices).
 Reply with JSON only, no other text:
-{"drivers":[{"category":"economic|geopolitical|competitive","title":"at most 12 words","effect":"helps|hurts","when":"now|next quarter|next 12 months","metric":"demand|price|media cost|conversion|revenue","why":"one sentence, at most 40 words","source":"the source URL","theme":"inflation|customer|other"}]}`;
+{"drivers":[{"category":"economic|geopolitical|competitive","title":"at most 12 words","effect":"helps|hurts","when":"now|next quarter|next 12 months","metric":"demand|price|media cost|conversion|revenue","why":"one sentence, at most 40 words","source":"the source URL","theme":"inflation|customer|other","impact":"high|medium|low"}]}`;
 }
 function cxParse(text){
   const t = String(text || ''); const a = t.indexOf('{'), b = t.lastIndexOf('}'); if (a < 0 || b <= a) return [];
   let j = null; try { j = JSON.parse(t.slice(a, b + 1)); } catch (e){ return []; }
   const pick = (v, list, d) => { const x = String(v || '').trim().toLowerCase(); return list.indexOf(x) >= 0 ? x : d; };
-  return (Array.isArray(j.drivers) ? j.drivers : []).slice(0, 8).map(d => ({ category: pick(d && d.category, ['economic', 'geopolitical', 'competitive'], 'economic'), title: String(d && d.title || '').trim().slice(0, 140), effect: pick(d && d.effect, ['helps', 'hurts'], null), when: pick(d && d.when, ['now', 'next quarter', 'next 12 months'], 'next 12 months'), metric: pick(d && d.metric, ['demand', 'price', 'media cost', 'conversion', 'revenue'], 'demand'), why: String(d && d.why || '').replace(/\[\d+\]/g, '').trim().slice(0, 320), source: String(d && d.source || '').trim(), theme: pick(d && d.theme, ['inflation', 'customer', 'other'], 'other') }))
+  return (Array.isArray(j.drivers) ? j.drivers : []).slice(0, 8).map(d => ({ category: pick(d && d.category, ['economic', 'geopolitical', 'competitive'], 'economic'), title: String(d && d.title || '').trim().slice(0, 140), effect: pick(d && d.effect, ['helps', 'hurts'], null), when: pick(d && d.when, ['now', 'next quarter', 'next 12 months'], 'next 12 months'), metric: pick(d && d.metric, ['demand', 'price', 'media cost', 'conversion', 'revenue'], 'demand'), why: String(d && d.why || '').replace(/\[\d+\]/g, '').trim().slice(0, 320), source: String(d && d.source || '').trim(), theme: pick(d && d.theme, ['inflation', 'customer', 'other'], 'other'), impact: pick(d && d.impact, ['high', 'medium', 'low'], 'medium') }))
     .filter(d => d.title && d.effect);
 }
 // A source link is kept only when the provider's own search returned that page or that site.
@@ -38855,6 +38856,18 @@ function cxSource(url, cited){
   if ((cited || []).some(c => repUrlKey(c.url) === repUrlKey(u))) return u;
   const same = (cited || []).find(c => host(c.url) === host(u));
   return same ? same.url : null;
+}
+// Each driver counts by how many models raised it, how much it would change the business, and how soon.
+const CX_IMPACT = { high: 3, medium: 2, low: 1 }, CX_WHEN = { now: 1, 'next quarter': 0.75, 'next 12 months': 0.5 };
+function cxWeigh(d){
+  const agree = d && d.of > 0 ? Math.min(1, d.models / d.of) : 0.5;
+  return Math.round(100 * agree * ((CX_IMPACT[d && d.impact] || 2) / 3) * (CX_WHEN[d && d.when] || 0.5));
+}
+// Helps against hurts by weight. A side has to lead by a fifth of the total before it is called.
+function cxBalance(drivers){
+  let up = 0, down = 0; (drivers || []).forEach(d => { if (d.effect === 'helps') up += cxWeigh(d); else if (d.effect === 'hurts') down += cxWeigh(d); });
+  const total = up + down, net = total ? (up - down) / total : 0, hurtShare = total ? Math.round(100 * down / total) : 0;
+  return { total, up, down, helpShare: total ? 100 - hurtShare : 0, hurtShare, vote: net >= 0.2 ? 1 : net <= -0.2 ? -1 : 0 };
 }
 function cxTally(items, groups, answered){
   const byId = new Map(items.map(x => [x.id, x])), used = new Set(), out = [];
@@ -38866,12 +38879,13 @@ function cxTally(items, groups, answered){
     const status = n === 1 ? 'outlier' : (n * 2 > answered && !mixed) ? 'consensus' : 'split';
     const count = k => { const c = {}; mem.forEach(m => { c[m[k]] = (c[m[k]] || 0) + 1; }); return Object.keys(c).sort((a, b) => c[b] - c[a])[0]; };
     const sources = [...new Set(mem.map(m => m.url).filter(Boolean))].slice(0, 4);
-    out.push({ theme: mem.some(m => m.theme === 'customer') ? 'customer' : mem.some(m => m.theme === 'inflation') ? 'inflation' : 'other', status, title: String(title || mem[0].title).slice(0, 140), category: category || count('category'), summary: String(summary || mem[0].why).slice(0, 320), effect: mixed ? 'disagree' : (helps === n ? 'helps' : 'hurts'), helps, hurts, when: count('when'), metric: count('metric'), models: n, of: answered, sources });
+    const level = Math.round(mem.reduce((t, m) => t + (CX_IMPACT[m.impact] || 2), 0) / mem.length), impact = level >= 3 ? 'high' : level <= 1 ? 'low' : 'medium';
+    out.push({ theme: mem.some(m => m.theme === 'customer') ? 'customer' : mem.some(m => m.theme === 'inflation') ? 'inflation' : 'other', status, title: String(title || mem[0].title).slice(0, 140), category: category || count('category'), summary: String(summary || mem[0].why).slice(0, 320), effect: mixed ? 'disagree' : (helps === n ? 'helps' : 'hurts'), helps, hurts, when: count('when'), metric: count('metric'), impact, weight: cxWeigh({ models: n, of: answered, impact, when: count('when') }), models: n, of: answered, sources });
   };
   (groups || []).forEach(g => { const ids = (Array.isArray(g && g.ids) ? g.ids : []).map(String).filter(i => byId.has(i) && !used.has(i)); ids.forEach(i => used.add(i)); add(g.title, ['economic', 'geopolitical', 'competitive'].indexOf(g.category) >= 0 ? g.category : null, g.summary, ids); });
   items.filter(x => !used.has(x.id)).forEach(x => add(x.title, x.category, x.why, [x.id]));
   const rank = { consensus: 0, split: 1, outlier: 2 };
-  return out.sort((a, b) => rank[a.status] - rank[b.status] || b.models - a.models || a.category.localeCompare(b.category));
+  return out.sort((a, b) => rank[a.status] - rank[b.status] || b.weight - a.weight || b.models - a.models);
 }
 async function cxGroup(items){
   const schema = { type: 'object', properties: { groups: { type: 'array', items: { type: 'object', properties: { title: { type: 'string', description: 'At most 12 words.' }, category: { type: 'string', enum: ['economic', 'geopolitical', 'competitive'] }, summary: { type: 'string', description: 'One sentence, at most 35 words, using only what the grouped items say.' }, ids: { type: 'array', items: { type: 'string' } } }, required: ['title', 'category', 'summary', 'ids'] } } }, required: ['groups'] };
@@ -38932,6 +38946,7 @@ function cxState(accountId){
   const last = rows[0], ok = rows.find(r => r.status === 'ok'), ind = cxIndustry(account);
   const running = !!(last && last.status === 'running' && Date.now() - Date.parse(last.startedat) < CX_STALE_RUN_MS);
   let result = null; if (ok){ try { result = JSON.parse(ok.resultjson); } catch (e){} }
+  if (result && Array.isArray(result.drivers)){ result.drivers.forEach(d => { d.weight = cxWeigh(d); }); result.balance = cxBalance(result.drivers); }
   const paid = !!(account && account.paidTier && account.paidTier !== 'spark');
   const fresh = !!(ok && Date.now() - Date.parse(ok.startedat) < 86400000);
   return { industry: ind, paid, running, ranAt: ok ? ok.finishedat : null, result, error: last && last.status === 'failed' ? last.errortext : null, canRun: paid && !!ind && !running && !fresh, fresh };
@@ -38946,7 +38961,7 @@ function cxAutoTick(){
   try {
     for (const id of wjPaidAccounts()){
       const s = cxState(id); if (!s.paid || !s.industry || s.running) continue;
-      const last = cxRows(id)[0]; const old = last && last.status === 'ok' && String(last.resultjson || '').indexOf('"segments"') < 0; // saved before the income group table was asked
+      const last = cxRows(id)[0]; const old = last && last.status === 'ok' && String(last.resultjson || '').indexOf('"impact"') < 0; // saved before impact and the income groups were asked
       if (last && !old && Date.now() - Date.parse(last.startedat) < 7 * 86400000) continue;
       cxStart(id); return;
     }
