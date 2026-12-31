@@ -20446,7 +20446,7 @@ function buildAccountSignals(accountId, now){
   safe('direct share', () => {
     const rep = buildDirectTransactionsReport(accountId, ymOf(m - 11) + '-01', ymOf(m) + '-28', d);
     const short = month.slice(0, 3) + ' ' + Math.floor(m / 12);
-    (rep.drivers || []).filter(x => x.month === short).forEach(x => items.push({ area: 'bookings', name: 'Direct transactions', up: x.up, size: 1, headline: x.headline.replace(/^[A-Za-z]{3} \d{4}: d/, 'D'), points: x.points }));
+    (rep.drivers || []).filter(x => x.month === short).forEach(x => items.push({ area: 'direct', name: 'Direct transactions', up: x.up, size: 1, headline: x.headline.replace(/^[A-Za-z]{3} \d{4}: d/, 'D'), points: x.points }));
   });
   safe('leads', () => {
     const tot = {}, parts = {};
@@ -21421,8 +21421,7 @@ function signalsFor(accountId, title){
   if (/call/.test(t)) want.push('calls', 'leads');
   if (/web|traffic|session|organic|engagement|search|click|seo|answer|visib/.test(t)) want.push('web', 'search');
   if (/spend|budget|media|campaign|paid|impression|roas|cost|meta|channel|creative/.test(t)) want.push('media', 'web');
-  if (/direct/.test(t)) want.push('calls', 'leads');
-  if (/scorecard|executive|plan|forecast|kpi|performance|growth/.test(t) || !want.length) want.push('bookings', 'leads', 'calls', 'web', 'search', 'media');
+  if (/direct/.test(t)) want.push('direct', 'calls', 'leads');
   return { month: s.month, items: s.items.filter(x => want.indexOf(x.area) >= 0).slice(0, 5) };
 }
 // Campaign results: what changed across the account in the months campaigns ended. Campaigns have no history of their own yet, so no verdict on a campaign.
@@ -22788,7 +22787,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-sepack-217';
+const BUILD_STAMP = '2026-12-31-sepack-218';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
