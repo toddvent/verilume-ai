@@ -21,6 +21,12 @@ RUN apt-get update \
  && (freshclam --no-warnings || echo "freshclam could not download definitions at build time") \
  && chmod -R a+rX /var/lib/clamav
 
+# Headless browser (2026-12-31). server.js uses it to read competitor prices and
+# website content that only appear after JavaScript runs.
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends chromium fonts-liberation \
+ && rm -rf /var/lib/apt/lists/*
+
 # Install only production dependencies, with a reproducible lockfile.
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev && npm cache clean --force
