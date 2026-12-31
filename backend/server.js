@@ -441,6 +441,8 @@ async function nightlyDemoReset(){
     const lock = await client.query('SELECT pg_try_advisory_lock(87310001) AS ok');
     if (!lock.rows[0].ok) return; // another instance is already doing it
     for (const [v, id] of Object.entries(DEMO_ACCOUNTS)){
+      // While an app review is open the reviewer's user and connections must survive the night.
+      if (metaReviewOpen(id)){ console.log('[demo-reset] skipped ' + id + ' — app review is open'); continue; }
       if (activeTrialsOn(v) > 0){ console.log('[demo-reset] skipped ' + id + ' — a trial is still active'); continue; }
       try { const n = await resetDemoAccount(id); console.log('[demo-reset] ' + id + ' restored ' + n + ' rows'); } catch (e){ console.error('[demo-reset] ' + id + ' failed: ' + e.message); }
     }
@@ -22786,7 +22788,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-sepack-206';
+const BUILD_STAMP = '2026-12-31-sepack-207';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -33635,7 +33637,7 @@ function accountDefaultStart(accountId){
   return metaReviewOpen(accountId) ? 'ttb:connections' : null;
 }
 function metaReviewOpen(accountId){ return String(process.env.META_REVIEW_ACCOUNTS || '').split(',').map(x => x.trim()).filter(Boolean).includes(String(accountId)); }
-// Review sign-in (temporary, for Meta App Review only): a person named in REVIEW_LOGIN_EMAILS signs in with email + password and skips the
+// Review sign-in (temporary, for Meta and Google app reviews only): a person named in REVIEW_LOGIN_EMAILS signs in with email + password and skips the
 // emailed/texted 6-digit code, but ONLY when their account is also listed in META_REVIEW_ACCOUNTS. Remove both variables after approval
 // and the exemption ends at once; deleting the user ends it for good.
 function reviewLoginAllowed(member){
@@ -47446,7 +47448,7 @@ async function handleRequestInner(req, res) {
     // route list and why it runs on 'finish' rather than before the write).
     // 2026-12-20 — stored report cache (Postgres, per account). Read-only account GETs are served from storage until a change under that
     // account clears them (sotInvalidate) or the 3 AM ET maintenance run rebuilds them. Access is re-checked on every hit.
-    if (req.method === 'GET' && parts[0] === 'api' && parts[1] === 'accounts' && parts[2] && parts[3] && !/(status|progress|job|pull|runs?|receipt|export|download|stream|events|session|login|logout|notification|voice|ask|chat|health|poll|queue|data-freshness|brain-dump|consensus|ad-trends)/i.test(url.pathname) && !(parts[3] === 'search-everywhere' && (parts[4] === 'dashboard' || seBusy(decodeURIComponent(parts[2]))))){
+    if (req.method === 'GET' && parts[0] === 'api' && parts[1] === 'accounts' && parts[2] && parts[3] && !/^(google-|meta-connection|meta-adaccounts|meta-oauth|ga4-history)/.test(parts[3]) && !/(status|progress|job|pull|runs?|receipt|export|download|stream|events|session|login|logout|notification|voice|ask|chat|health|poll|queue|data-freshness|brain-dump|consensus|ad-trends)/i.test(url.pathname) && !(parts[3] === 'search-everywhere' && (parts[4] === 'dashboard' || seBusy(decodeURIComponent(parts[2]))))){
       const rcAcct = decodeURIComponent(parts[2]);
       const rcKey = require('crypto').createHash('sha1').update(BUILD_STAMP + '|' + String(req.headers.authorization || '') + '|' + String(req.headers.cookie || '') + '|' + String(req.headers['x-verilume-session'] || '') + '|' + url.pathname + url.search).digest('hex');
       let rcOk = false; try { const rcS = authenticate(req); rcOk = adminTokenOk(req) || !!(rcS && rcS.accountId === rcAcct); } catch (e){ rcOk = false; }
@@ -49280,7 +49282,7 @@ async function handleRequestInner(req, res) {
       }
 
       const reviewLogin = !deviceTrusted && reviewLoginAllowed(member);
-      if (reviewLogin) console.warn('[review-login] code step skipped for the Meta review user on ' + member.accountId);
+      if (reviewLogin) console.warn('[review-login] code step skipped for an app review user on ' + member.accountId);
       if (deviceTrusted || reviewLogin){
         let session;
         try {
@@ -54543,6 +54545,7 @@ Submit your response via the campaign_intake_turn tool.`;
       const st = googleStateVerify(q.get('state'));
       const back = (r) => { res.writeHead(302, { Location: (process.env.PUBLIC_BASE_URL || 'https://verilume.ai').replace(/\/+$/, '') + '/portal.html?accountId=' + encodeURIComponent(st.accountId) + '&google=' + st.product + '&result=' + r }); res.end(); };
       if (!st){ res.writeHead(400, { 'Content-Type': 'text/plain' }); return res.end('This Google connection link expired. Go back to Verilume and press Connect with Google again.'); }
+      res.once('finish', () => { try { rcPurgeAccount(st.accountId); } catch (e){} });
       if (q.get('error') || !q.get('code')) return back('denied');
       try {
         const resp = await fetch('https://oauth2.googleapis.com/token', { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
@@ -54607,6 +54610,7 @@ Submit your response via the campaign_intake_turn tool.`;
       const accountId = metaStateVerify(q.get('state'));
       const back = (acct, result) => { res.writeHead(302, { Location: (process.env.PUBLIC_BASE_URL || 'https://verilume.ai').replace(/\/+$/, '') + '/portal.html?accountId=' + encodeURIComponent(acct || '') + '&meta=' + result }); res.end(); };
       if (!accountId) { res.writeHead(400, { 'Content-Type': 'text/plain' }); return res.end('This Meta connection link expired. Go back to Verilume and press Connect with Meta again.'); }
+      res.once('finish', () => { try { rcPurgeAccount(accountId); } catch (e){} });
       if (q.get('error') || !q.get('code')) return back(accountId, 'denied');
       try {
         const short = await metaPostForm('oauth/access_token', { client_id: META_APP_ID, client_secret: metaAppSecret(), redirect_uri: metaRedirectUri(), code: q.get('code') });
