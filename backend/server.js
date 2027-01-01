@@ -22787,7 +22787,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-sepack-222';
+const BUILD_STAMP = '2026-12-31-sepack-223';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -44014,6 +44014,32 @@ function enforcePlacementHeadline(copy, campaign){
   } catch (e){ /* leave the copy as the model wrote it */ }
   return copy;
 }
+// 2026-12-31: hold a finished placement draft to its spec. Print and other stacked placements have three labeled parts; the body's word
+// range comes from its field label ("Body (50–100 words)") and the character limits from each field. Returns what is wrong, in plain words.
+function placementProblems(copy, pl, exactHeadline){
+  if (!pl || pl.shape !== 'stacked' || !pl.fields || !pl.fields.length) return [];
+  const m = String(copy || '').match(/^\s*HEADLINE\s*:\s*([^\n]*)\n+\s*BODY\s*:\s*([\s\S]*?)\n+\s*CTA\s*:\s*([^\n]*)\s*$/i);
+  if (!m) return ['It is not laid out as HEADLINE, BODY and CTA lines.'];
+  const out = [], field = re => pl.fields.find(f => re.test(f.label));
+  const head = field(/^headline/i), body = field(/^(body|primary)/i), cta = field(/call to action|button|cta/i), sub = field(/subhead/i);
+  const headline = m[1].trim(), action = m[3].trim();
+  let lines = m[2].split('\n').map(s => s.trim()).filter(Boolean);
+  if (head && head.max && headline !== exactHeadline && headline.length > head.max) out.push(`The headline is ${headline.length} characters; the limit is ${head.max}.`);
+  if (sub && lines.length > 1 && lines[0].length <= sub.max) lines = lines.slice(1);
+  const text = lines.join(' ');
+  if (body){
+    const range = body.label.match(/(\d+)\s*[–-]\s*(\d+)\s*words/i), words = text ? text.split(/\s+/).length : 0;
+    if (range && (words < Number(range[1]) || words > Number(range[2]))) out.push(`The body is ${words} words; the spec is ${range[1]} to ${range[2]}.`);
+    else if (body.max && text.length > body.max) out.push(`The body is ${text.length} characters; the limit is ${body.max}.`);
+  }
+  if (cta && cta.max && action.length > cta.max) out.push(`The call to action is ${action.length} characters; the limit is ${cta.max}.`);
+  return out;
+}
+// Cuts a long note at a word, never in the middle of one.
+function shortenAtWord(v, n){
+  const s = String(v || '').trim();
+  return s.length <= n ? s : s.slice(0, n).replace(/\s+\S*$/, '') + '…';
+}
 function sanitizePlacement(p){
   if (!p || typeof p !== 'object' || typeof p.channel !== 'string' || !p.channel.trim()) return null;
   const str = (v, n) => (typeof v === 'string' ? v.replace(/\s+/g, ' ').trim().slice(0, n) : '');
@@ -47023,7 +47049,7 @@ function redactCandidatesForClient(candidates){
     key: c.key, label: c.blindLabel || c.label, configured: c.configured,
     copy: c.copy, approach: c.approach || null, headline: c.headline || null, error: c.error, pending: !!c.pending,
     relevanceScore: c.relevanceScore, complianceScore: c.complianceScore, combinedScore: c.combinedScore,
-    note: c.note, brandNote: c.brandNote || null, brandDeductions: c.brandDeductions || null, breakdown: c.breakdown || null, flags: c.flags, scoreMode: c.scoreMode,
+    note: c.note, brandNote: c.brandNote || null, brandDeductions: c.brandDeductions || null, breakdown: c.breakdown || null, flags: c.flags, scoreMode: c.scoreMode, mustFix: c.mustFix || null,
     // 2026-09-23 — "option to expand to a long format." Populated by POST
     // .../copy-interview/:interviewId/candidate/:key/expand; null until a
     // client explicitly asks for the long-form version of this candidate.
@@ -62576,6 +62602,8 @@ Write 2-4 sentences telling the Copywriter team the shape of this campaign — w
       const interview = dbx.prepare('SELECT * FROM campaign_copy_interviews WHERE id = ? AND campaignId = ?').get(interviewId, campaignId);
       if (!interview) return sendJson(res, 404, { error: 'copy not found for this campaign' });
       let candidates = []; try { candidates = JSON.parse(interview.candidatesJson) || []; } catch (e){ candidates = []; }
+      const finalBody = (await readBody(req).catch(() => null)) || {};
+      const quick = !!finalBody.quick; // one copywriter: no auditor rewrite
       const done = () => candidates.find(c => c.final);
       const reply = () => sendJson(res, 200, { available: true, interviewId, candidates: redactCandidatesForClient([done()]), recommendedKey: 'final', audience: interview.audience || null, allowance: allowanceForClient(campaign.accountId) });
       if (done()) return reply();
@@ -62584,62 +62612,81 @@ Write 2-4 sentences telling the Copywriter team the shape of this campaign — w
       if (!unscored.length) return sendJson(res, 200, { available: false, note: 'No copy came back this time. Please try again.' });
       const base = scored[0] || unscored[0];
       let best = Object.assign({}, base), suggestions = [], improved = false;
-      if (process.env.ANTHROPIC_API_KEY && scored.length && base.combinedScore < 98){
+      const plc = PLACEMENT_BY_INTERVIEW.get(interviewId) || sanitizePlacement(finalBody.placement);
+      const campaignOpt = plc ? Object.assign({}, campaign, { channels: plc.channel, mediaMixJson: null, __placement: plc }) : campaign;
+      const exactHeadline = campaign.keyMessage && campaign.keyMessageMode !== 'descriptive' ? String(campaign.keyMessage).trim() : '';
+      const offSpec = c => placementProblems(c, plc, exactHeadline);
+      const rewrite = !quick && base.combinedScore < 98;
+      if (process.env.ANTHROPIC_API_KEY && scored.length && (rewrite || offSpec(base.copy).length)){
         try {
           const started = Date.now();
-          const plc = PLACEMENT_BY_INTERVIEW.get(interviewId) || null;
-          const campaignOpt = plc ? Object.assign({}, campaign, { channels: plc.channel, mediaMixJson: null, __placement: plc }) : campaign;
           const sampleContext = (await brandGuardrailContext(account)) + (await brandWritingSampleContext(account.accountId, { creativeMarket: campaignCreativeMarketScope(campaign) })) + (await creativeJobDecisionContext(account.accountId));
           const b = base.breakdown || {};
           const findings = [
             `Campaign Fit ${base.relevanceScore}/100` + (b.objectiveFit != null ? ` (objective fit ${b.objectiveFit}/40, audience fit ${b.audienceFit}/30, key message use ${b.keyMessageUse}/20, call to action ${b.ctaClarity}/10)` : '') + (base.note ? `: ${base.note}` : ''),
             `Brand Fit ${base.complianceScore}/100` + (base.brandNote ? `: ${base.brandNote}` : '')
-          ].concat((base.brandDeductions || []).map(d => `- Lost ${d.points} Brand Fit points: ${d.reason}`), (base.flags || []).map(f => `- Flag: ${f}`)).join('\n');
-          const others = scored.slice(1, 5).map((o, i) => `--- Draft ${i + 2}: Campaign Fit ${o.relevanceScore}, Brand Fit ${o.complianceScore}${o.note ? ` (${o.note})` : ''} ---\n${String(o.copy).slice(0, 2500)}`).join('\n\n');
-          const prompt = buildInterviewPrompt(campaignOpt, account, sampleContext, interview.audience || null, {}).replace(/\n*Submit your draft via the submit_copy tool[\s\S]*$/, '') + `
+          ].concat((base.brandDeductions || []).map(d => `- Lost ${d.points} Brand Fit points: ${d.reason}`), (base.flags || []).map(f => `- Flag: ${f}`), offSpec(base.copy).map(f => `- Spec: ${f}`)).join('\n');
+          const others = rewrite ? scored.slice(1, 5).map((o, i) => `--- Draft ${i + 2}: Campaign Fit ${o.relevanceScore}, Brand Fit ${o.complianceScore}${o.note ? ` (${o.note})` : ''} ---\n${String(o.copy).slice(0, 2500)}`).join('\n\n') : '';
+          const lead = buildInterviewPrompt(campaignOpt, account, sampleContext, interview.audience || null, {}).replace(/\n*Submit your draft via the submit_copy tool[\s\S]*$/, '');
+          const write = async (draft, notes, timeoutMs) => {
+            const parsed = await callClaudeForJSON({ model: INTERVIEW_ANTHROPIC_SLOT.model, maxTokens: 2000, toolName: 'submit_copy', toolDescription: 'Submit the final copy and the suggestions applied.', timeoutMs,
+              content: lead + `
 
 YOU ARE NOW BUILDING THE FINAL VERSION FROM EXISTING DRAFTS.
 Start from the best draft. Fix every finding the auditor raised, and where another draft does something better (an opening, a line, a call to action, a clearer fact), work that strength in so it reads as one piece of copy, not a patchwork.
 
 BEST DRAFT:
-${String(base.copy).slice(0, 5000)}
+${String(draft).slice(0, 5000)}
 
 WHAT THE AUDITOR FOUND:
-${findings}
+${notes}
 
 OTHER DRAFTS:
 ${others || '(none)'}
 
 RULES:
 - Use only facts, offers, prices and dates that appear in the brief above. Never invent any.
-- Keep the same format and length limits the brief and placement require, and any exact headline or mandatory phrase word for word.
+- Keep the same format and length limits the brief and placement require, and any exact headline or mandatory phrase word for word. The limits are hard: borrowing from other drafts must never make the copy longer than the spec allows.
 - In "changes", list the auditor suggestions you applied, one plain sentence each. Do not mention drafts, writers or models.
 
-Submit the final copy with the submit_copy tool.`;
-          const parsed = await callClaudeForJSON({ model: INTERVIEW_ANTHROPIC_SLOT.model, maxTokens: 2000, content: prompt, toolName: 'submit_copy', toolDescription: 'Submit the final copy and the suggestions applied.', timeoutMs: 55000, schema: { type: 'object', properties: {
-            copy: { type: 'string', description: 'The complete final copy, ready to run.' },
-            changes: { type: 'array', items: { type: 'object', properties: { fix: { type: 'string' } }, required: ['fix'] } } }, required: ['copy', 'changes'] } });
-          const newCopy = enforcePlacementHeadline(typeof parsed.copy === 'string' ? parsed.copy.trim() : '', campaignOpt);
-          if (newCopy && Date.now() - started < 85000){
-            const sc = await scoreDraftCopy(newCopy, campaign, account, sampleContext);
+Submit the final copy with the submit_copy tool.`,
+              schema: { type: 'object', properties: {
+                copy: { type: 'string', description: 'The complete final copy, ready to run.' },
+                changes: { type: 'array', items: { type: 'object', properties: { fix: { type: 'string' } }, required: ['fix'] } } }, required: ['copy', 'changes'] } });
+            return { copy: enforcePlacementHeadline(typeof parsed.copy === 'string' ? parsed.copy.trim() : '', campaignOpt), changes: (Array.isArray(parsed.changes) ? parsed.changes : []).map(c => shortenAtWord(c && c.fix, 400)).filter(Boolean).slice(0, 6) };
+          };
+          let next = await write(base.copy, findings, 45000);
+          // Over the placement's limits: cut to fit before it is scored.
+          for (let pass = 0; pass < 2 && next.copy && offSpec(next.copy).length && Date.now() - started < 60000; pass++){
+            const fixed = await write(next.copy, offSpec(next.copy).map(f => `- Spec: ${f}`).join('\n') + '\nRewrite only as much as needed to meet the spec exactly. Count the words before you answer.', 25000);
+            if (fixed.copy) next = { copy: fixed.copy, changes: next.changes };
+          }
+          if (next.copy && Date.now() - started < 85000){
+            const sc = await scoreDraftCopy(next.copy, campaign, account, sampleContext);
             if (sc && sc.mode === 'ai' && typeof sc.relevanceScore === 'number' && typeof sc.complianceScore === 'number'){
               const comb = Math.round((sc.relevanceScore + sc.complianceScore) / 2);
-              if (comb > base.combinedScore){
+              // A version that meets the spec beats a higher-scoring one that does not fit the ad.
+              const fits = offSpec(next.copy).length, was = offSpec(base.copy).length;
+              if (fits < was || (fits === was && comb > base.combinedScore)){
                 improved = true;
-                suggestions = (Array.isArray(parsed.changes) ? parsed.changes : []).map(c => String(c && c.fix || '').trim().slice(0, 220)).filter(Boolean).slice(0, 6);
-                best = { copy: newCopy, relevanceScore: sc.relevanceScore, complianceScore: sc.complianceScore, combinedScore: comb, note: sc.note, brandNote: sc.brandNote || null, brandDeductions: sc.brandDeductions || null, breakdown: sc.breakdown || null, flags: sc.flags || [], scoreMode: sc.mode };
+                suggestions = next.changes;
+                best = { copy: next.copy, relevanceScore: sc.relevanceScore, complianceScore: sc.complianceScore, combinedScore: comb, note: sc.note, brandNote: sc.brandNote || null, brandDeductions: sc.brandDeductions || null, breakdown: sc.breakdown || null, flags: sc.flags || [], scoreMode: sc.mode };
               }
             }
           }
         } catch (e){ console.warn('[copy final] ' + interviewId + ':', e && e.message); }
       }
+      // What still breaks a fixed rule (not an opinion): the placement spec, a saved exact phrase, the mandatory phrase.
+      const mustFix = offSpec(best.copy)
+        .concat(exactPhraseFlags(best.copy, accountExactPhrases(account.accountId)), surveillanceFlags(best.copy))
+        .concat(campaign.mandatoryPhrase && !String(best.copy).includes(campaign.mandatoryPhrase) ? [`The mandatory phrase "${campaign.mandatoryPhrase}" is missing.`] : []);
       // A second request may have finished while this one was writing.
       try { candidates = JSON.parse(dbx.prepare('SELECT candidatesJson FROM campaign_copy_interviews WHERE id = ?').get(interviewId).candidatesJson) || candidates; } catch (e){}
       if (done()) return reply();
       candidates.push({ key: 'final', label: 'Your copy', blindLabel: 'Your copy', vendor: null, model: null, configured: true, final: true, optimized: true, pending: false, error: null,
         copy: best.copy, approach: null, longCopy: null, relevanceScore: best.relevanceScore, complianceScore: best.complianceScore, combinedScore: best.combinedScore,
         note: best.note || null, brandNote: best.brandNote || null, brandDeductions: best.brandDeductions || null, breakdown: best.breakdown || null, flags: best.flags || [], scoreMode: best.scoreMode || null,
-        optimizedChanges: suggestions, optimizedBefore: improved ? base.combinedScore : null });
+        optimizedChanges: suggestions, optimizedBefore: improved ? base.combinedScore : null, mustFix });
       dbx.prepare('UPDATE campaign_copy_interviews SET candidatesJson = ? WHERE id = ?').run(JSON.stringify(candidates), interviewId);
       return reply();
     }
