@@ -22801,7 +22801,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-sepack-239';
+const BUILD_STAMP = '2026-12-31-sepack-241';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -38909,7 +38909,7 @@ async function aicAsk(providerKey, question, opts){
   }
   throw new Error('unknown provider');
 }
-// ---- Analyst Roundtable (was Verilume Consensus): Market Drivers (2026-12-30) ----
+// ---- Analysis Roundtable (was Verilume Consensus): Market Drivers (2026-12-30) ----
 // The same industry brief goes to up to five models with web search on. Their drivers are grouped, and the counts
 // (consensus, split, outlier) are worked out here, not by a model. Only the industry and NAICS code are sent.
 createTableIfNeeded(`
@@ -39074,7 +39074,7 @@ function cxStart(accountId){
   db.prepare("INSERT INTO consensus_runs (id, accountid, kind, status, startedat) VALUES (?, ?, 'drivers', 'running', ?)").run(id, accountId, new Date().toISOString());
   setImmediate(() => cxRunDrivers(accountId, id).catch(e => console.warn('[consensus]', e.message)));
 }
-// ---- Analyst Roundtable: Performance Outlook and Media Mix (2026-12-31) ----
+// ---- Analysis Roundtable: Performance Outlook and Media Mix (2026-12-31) ----
 // Figures are worked out here from the account's own files. The models see percentages, channel names, the industry and the
 // public drivers only, never a dollar figure, a count or the client's name. The tally is counted here, not by a model.
 const RT_METRICS = [
@@ -39099,8 +39099,9 @@ function rtRevenueGoal(accountId, year){
 }
 function rtSeries(accountId){
   const S = buildForecastSeries(accountId);
-  const leads = {}; Object.keys(S.salesLeads || {}).forEach(k => { leads[k] = S.salesLeads[k].total; });
-  return Object.assign({}, S, { salesLeads: leads });
+  // 2027-01-01: every lead type, because the plan's lead goal covers prospect, growth and high-value leads together.
+  const leads = {}, types = {}; Object.keys(S.leads || {}).forEach(k => { leads[k] = S.leads[k].total; types[k] = {}; Object.entries(S.leads[k].byType || {}).forEach(([t, v]) => { types[k][t] = v.count; }); });
+  return Object.assign({}, S, { salesLeads: leads, salesLeadTypes: types });
 }
 function rtOutlookData(accountId, asOfIn){
   const asOf = asOfIn || new Date(), year = asOf.getUTCFullYear(), lastDone = storyMonthKeys(asOf, 1)[0], S = rtSeries(accountId), target = rtTarget(accountId, year);
@@ -39108,8 +39109,8 @@ function rtOutlookData(accountId, asOfIn){
   const last12 = Array.from({ length: 12 }, (x, i) => back(lastDone, 11 - i));
   const prior = m => rtKey(year - 1, m), qm = q => [q * 3 + 1, q * 3 + 2, q * 3 + 3];
   const metrics = [];
-  RT_METRICS.forEach(M => {
-    const series = S[M[2]] || {}, l12 = rtSum(series, last12), goal = M[0] === 'revenue' ? rtRevenueGoal(accountId, year) : rtPlanValue(target, M[3]);
+  const calc = (key, label, money, series, goal, into) => {
+    const l12 = rtSum(series, last12);
     if (l12.n == null && goal == null) return;
     // Recent pace: the latest three months on file against the same months a year before, kept within half to one and a half.
     const recent = Object.keys(series).filter(k => k <= lastDone && series[back(k, 12)] != null).sort().slice(-3);
@@ -39125,8 +39126,28 @@ function rtOutlookData(accountId, asOfIn){
     });
     // Next 12 months at recent pace: each month is the same month in the last 12 complete months, times the recent change.
     const pace = (l12.c === 12 && trend != null) ? l12.n * trend : null;
-    metrics.push({ key: M[0], label: M[1], money: M[4], goal, last12: l12.n, monthsOnFile: l12.c, trendPct: trend == null ? null : Math.round((trend - 1) * 1000) / 10, pace, goalGrowthPct: rtPct(goal, l12.n), paceVsGoalPct: rtPct(pace, goal), quarters });
-  });
+    into.push({ key, label, money, goal, last12: l12.n, monthsOnFile: l12.c, trendPct: trend == null ? null : Math.round((trend - 1) * 1000) / 10, pace, goalGrowthPct: rtPct(goal, l12.n), paceVsGoalPct: rtPct(pace, goal), quarters });
+  };
+  RT_METRICS.forEach(M => calc(M[0], M[1], M[4], S[M[2]] || {}, M[0] === 'revenue' ? rtRevenueGoal(accountId, year) : rtPlanValue(target, M[3]), metrics));
+  // 2027-01-01: the report lists leads by lead type, with calls counted as demand as their own line.
+  const leadRows = [], byType = {};
+  const oldest = back(lastDone, 23);
+  Object.keys(S.salesLeadTypes || {}).forEach(k => Object.entries(S.salesLeadTypes[k]).forEach(([t, n]) => { (byType[t] || (byType[t] = {}))[k] = n; }));
+  const tier = t => /value/i.test(t) ? [0, 'valueLeads'] : /growth|regist/i.test(t) ? [1, 'growthLeads'] : /prospect/i.test(t) ? [2, 'prospectLeads'] : [3, null];
+  Object.keys(byType).filter(t => Object.keys(byType[t]).some(k => k >= oldest)).sort((a, b) => tier(a)[0] - tier(b)[0] || a.localeCompare(b))
+    .forEach(t => calc('lead:' + t, /lead/i.test(t) ? t : t + ' leads', false, byType[t], tier(t)[1] ? rtPlanValue(target, [tier(t)[1]]) : null, leadRows));
+  try {
+    const use = callUseSettings(accountId).demand, calls = {};
+    db.prepare("SELECT * FROM account_call_counts WHERE account_id = ? AND provider = 'ringcentral'").all(accountId).forEach(r => { if (use.indexOf(r.channel_class || callChannelClass(r.skill)) < 0) return; const k = rtKey(r.year, r.month); calls[k] = (calls[k] || 0) + (Number(r.calls) || 0); });
+    // The plan's call goal is for direct calls only, so it is compared only when direct calls are all that is counted.
+    const planCalls = rtPlanValue(target, ['directCalls']), direct = use.length === 1 && use[0] === 'dtc';
+    const before = leadRows.length;
+    calc('calls', 'Calls', false, calls, direct ? planCalls : null, leadRows);
+    if (leadRows.length > before && !direct && planCalls != null) leadRows[leadRows.length - 1].goalNote = 'The plan goal of ' + Math.round(planCalls).toLocaleString('en-US') + ' covers direct calls only';
+  } catch (e){ console.warn('[roundtable] calls:', e.message); }
+  const rows = [];
+  metrics.forEach(m => { if (m.key === 'leads' && leadRows.length) rows.push(...leadRows); else rows.push(m); });
+  if (leadRows.length && !metrics.some(m => m.key === 'leads')) rows.push(...leadRows);
   const today = asOf.toISOString().slice(0, 10), from = `${year}-01-01`, to = `${year}-12-31`;
   const campaigns = { completed: { n: 0, budget: 0, impressions: 0 }, active: { n: 0, budget: 0, impressions: 0 }, planned: { n: 0, budget: 0, impressions: 0 } };
   db.prepare('SELECT * FROM campaigns WHERE accountId = ?').all(accountId).forEach(c => {
@@ -39136,7 +39157,7 @@ function rtOutlookData(accountId, asOfIn){
     const b = campaigns[e < today ? 'completed' : s > today ? 'planned' : 'active'];
     b.n++; b.budget += Number(aliasVal(c, 'budget')) || 0; b.impressions += Number(aliasVal(c, 'plannedImpressions')) || 0;
   });
-  return { year, through: lastDone, hasTarget: !!target, metrics, campaigns };
+  return { year, through: lastDone, hasTarget: !!target, metrics, rows, campaigns };
 }
 function rtMixData(accountId, asOfIn){
   const asOf = asOfIn || new Date(), year = asOf.getUTCFullYear(), lastDone = storyMonthKeys(asOf, 1)[0];
@@ -39164,9 +39185,8 @@ function rtReady(kind, data){
 function rtPrompt(kind, ind, data, drivers){
   const head = `You are a marketing analyst. Today is ${new Date().toISOString().slice(0, 10)}. Industry: ${ind.label}${ind.naics ? ` (NAICS ${ind.naics})` : ''}. Market: United States. All figures below are percentages or indexes from one anonymous business. Do not guess dollar amounts. Do not use em dashes.\nMarket drivers already identified: ${drivers.length ? JSON.stringify(drivers) : 'none on file; search for current conditions'}.\n`;
   if (kind === 'outlook'){
-    const camp = data.campaigns, total = ['completed', 'active', 'planned'].reduce((t, k) => t + camp[k].impressions, 0), goalImps = (data.metrics.find(m => m.key === 'impressions') || {}).goal;
     const rows = data.metrics.filter(m => m.pace != null).map(m => ({ key: m.key, measure: m.label, growthTheGoalNeedsPct: m.goalGrowthPct, recentChangePct: m.trendPct, recentPaceAgainstGoalPct: m.paceVsGoalPct }));
-    return `${head}Results over the next 12 months, at recent pace: ${JSON.stringify(rows)}\nCampaigns for the year as a share of planned campaign impressions: ${total ? JSON.stringify({ completed: Math.round(100 * camp.completed.impressions / total), active: Math.round(100 * camp.active.impressions / total), planned: Math.round(100 * camp.planned.impressions / total), plannedImpressionsAsPctOfImpressionGoal: goalImps ? Math.round(100 * total / goalImps) : null }) : 'none entered'}\nFor each measure, judge how much the market drivers could move the next 12 months compared with recent pace, as a low and a high percentage between -25 and 25, and whether the goal is on track, at risk or off track.\nReply with JSON only: {"measures":[{"key":"","low":0,"high":0,"outlook":"on track|at risk|off track","why":"one sentence, at most 30 words"}]}`;
+    return `${head}Results over the next 12 months, at recent pace: ${JSON.stringify(rows)}\nFor each measure, judge how much the market drivers could move the next 12 months compared with recent pace, as a low and a high percentage between -25 and 25, and whether the goal is on track, at risk or off track.\nReply with JSON only: {"measures":[{"key":"","low":0,"high":0,"outlook":"on track|at risk|off track","why":"one sentence, at most 30 words"}]}`;
   }
   const rows = data.channels.map(c => ({ channel: c.channel, currentSharePct: c.sharePct, impressionSharePct: c.impressionSharePct, costPerThousandIndex: c.cpmIndex, leadSharePct: c.leadSharePct, costPerLeadIndex: c.costPerLeadIndex }));
   return `${head}Media spend by channel over the last 12 months (index 100 = average; a missing lead figure means leads are not tracked for that channel, not that it produces none): ${JSON.stringify(rows)}\nGrowth the annual goals need over the last 12 months: ${data.goals.length ? JSON.stringify(data.goals.map(g => ({ measure: g.label, pct: g.goalGrowthPct, recentChangePct: g.trendPct }))) : 'no goals on file'}\nRecommend next-year share of media spend for these channels only. Shares add to 100. Do not move any channel by more than a third of its current share plus 3 points.\nReply with JSON only: {"channels":[{"channel":"exactly as given","share":0,"why":"one sentence, at most 25 words"}]}`;
@@ -39204,7 +39224,7 @@ function rtTallyMix(data, answers){
   rows.forEach(r => { r.share = Math.round(1000 * r.share / total) / 10; });
   return rows;
 }
-// ---- Ask the Analyst Roundtable about any report (2027-01-01) ----
+// ---- Ask the Analysis Roundtable about any report (2027-01-01) ----
 // The client sends the tables on screen. Before anything leaves, money and counts become an index (largest in the column = 100),
 // percentages stay, and row names that are not dates or common channels become "Item N". The real names are put back in the answer.
 const RA_KEEP = /^(?:(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?(?:\s+\d{2,4})?|\d{4}(?:-\d{2})?|q[1-4](?:\s+\d{4})?|paid search|paid social|organic search|organic social|display|direct mail|direct|email|e-?mail|tv|connected tv|ctv|radio|audio|print|magazine|newspaper|out of home|ooh|video|online video|affiliate|programmatic|digital|referral|sales|service|website|phone|web)$/i;
@@ -39289,7 +39309,7 @@ function raState(accountId, key){
 }
 function raAsk(accountId, key, body){
   const s = raState(accountId, key);
-  if (!s.paid) return { status: 403, body: { error: 'Analyst Roundtable is part of paid plans.' } };
+  if (!s.paid) return { status: 403, body: { error: 'Analysis Roundtable is part of paid plans.' } };
   if (!s.industry) return { status: 400, body: { error: 'Set your industry and NAICS code on Company Overview first.' } };
   if (s.running) return { status: 200, body: s };
   const prep = raPrepare(accountId, body && body.tables);
@@ -53983,13 +54003,13 @@ async function handleRequestInner(req, res) {
       } catch (e){ console.warn('[brain-train/lessons] failed:', e.message); return sendJson(res, 500, { error: 'could not read or save lessons' }); }
     }
 
-    // Analyst Roundtable: Performance Outlook and Media Mix. GET reads figures and the latest run; POST runs once a day.
+    // Analysis Roundtable: Performance Outlook and Media Mix. GET reads figures and the latest run; POST runs once a day.
     if (parts.length === 5 && parts[0] === 'api' && parts[1] === 'accounts' && parts[3] === 'consensus' && (parts[4] === 'outlook' || parts[4] === 'mix') && (req.method === 'GET' || req.method === 'POST')){
       const accountId = decodeURIComponent(parts[2]), kind = parts[4];
       if (!requireAccount(req, res, accountId)) return;
       if (req.method === 'POST'){
         const s = rtState(accountId, kind);
-        if (!s.paid) return sendJson(res, 403, { error: 'Analyst Roundtable is part of paid plans.' });
+        if (!s.paid) return sendJson(res, 403, { error: 'Analysis Roundtable is part of paid plans.' });
         if (!s.industry) return sendJson(res, 400, { error: 'Set your industry and NAICS code on Company Overview first.' });
         if (s.need) return sendJson(res, 400, { error: s.need });
         if (s.fresh) return sendJson(res, 429, { error: 'This was updated in the last 24 hours.' });
@@ -53997,7 +54017,7 @@ async function handleRequestInner(req, res) {
       }
       return sendJson(res, 200, rtState(accountId, kind));
     }
-    // Ask the Analyst Roundtable about one report. GET reads the saved opinion; POST asks with the tables on screen.
+    // Ask the Analysis Roundtable about one report. GET reads the saved opinion; POST asks with the tables on screen.
     if (parts.length === 6 && parts[0] === 'api' && parts[1] === 'accounts' && parts[3] === 'consensus' && parts[4] === 'report' && (req.method === 'GET' || req.method === 'POST')){
       const accountId = decodeURIComponent(parts[2]), key = decodeURIComponent(parts[5]);
       if (!requireAccount(req, res, accountId)) return;
@@ -54013,7 +54033,7 @@ async function handleRequestInner(req, res) {
       if (!requireAccount(req, res, accountId)) return;
       if (req.method === 'POST'){
         const s = cxState(accountId);
-        if (!s.paid) return sendJson(res, 403, { error: 'Analyst Roundtable is part of paid plans.' });
+        if (!s.paid) return sendJson(res, 403, { error: 'Analysis Roundtable is part of paid plans.' });
         if (!s.industry) return sendJson(res, 400, { error: 'Set your industry and NAICS code on Company Overview first.' });
         if (s.fresh) return sendJson(res, 429, { error: 'Market Drivers was updated in the last 24 hours.' });
         if (!s.running) cxStart(accountId);
