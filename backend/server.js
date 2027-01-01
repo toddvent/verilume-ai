@@ -22811,7 +22811,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-sepack-250';
+const BUILD_STAMP = '2026-12-31-sepack-252';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -28882,6 +28882,7 @@ function buildTrainTheBrain(accountId, opts){
       { label: 'Consortia codes', done: cnt("SELECT COUNT(*) AS n FROM account_consortia WHERE account_id = ? AND code <> '~seeded' AND name <> ''", accountId) > 0, rows: cnt("SELECT COUNT(*) AS n FROM account_consortia WHERE account_id = ? AND code <> '~seeded' AND name <> ''", accountId), gain: 'Names the short consortium and reseller codes in your transaction files, so reviews, previews and trade campaigns show Virtuoso or Expedia instead of a code.', step: 'consortiaCodes' },
       { label: 'Website users by month', done: rowsOf('account_website_users_monthly') > 0, rows: rowsOf('account_website_users_monthly'), gain: 'Sets the reach and cost per website user the forecast starts from.', step: 'websiteUsers' },
       { label: 'Website engagement by channel group', done: rowsOf('account_website_engagement') > 0, rows: rowsOf('account_website_engagement'), gain: 'Shows which channels bring visitors who stay.', step: 'websiteEngagement' },
+      { label: 'Key events and paid channels', done: (() => { try { return r1KeyEventDef(accountId).set; } catch (e){ return false; } })(), gain: 'Sets which website events count as leads or booking calls in every report, and which channels are paid.', step: 'keyEvents' },
       { label: 'Leads by type, by month', done: rowsOf('account_lead_counts') > 0, rows: rowsOf('account_lead_counts'), gain: 'Follows leads through to bookings.', step: 'leadCounts' },
       { label: 'Call center calls by month and location', done: cnt('SELECT COUNT(*) AS n FROM account_call_counts WHERE account_id = ?', accountId) > 0, rows: cnt('SELECT COUNT(*) AS n FROM account_call_counts WHERE account_id = ?', accountId), gain: 'Counts Inbound Consumer Reservation calls as their own direct sales line in the plan and forecast.', step: 'callCounts' },
       { label: 'Digital performance', done: rowsOf('account_digital_performance') > 0, rows: rowsOf('account_digital_performance'), gain: 'Spend, impressions and clicks by channel, publisher and tactic.', step: 'digitalPerformance' },
