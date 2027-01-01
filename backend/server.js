@@ -22801,7 +22801,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-sepack-229';
+const BUILD_STAMP = '2026-12-31-sepack-230';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -38809,7 +38809,7 @@ function aicProviderLabel(k){ const p = AIC_PROVIDERS.find(x => x.key === k); re
 function aicHostMatches(host, siteHost){ return !!host && !!siteHost && (host === siteHost || host.endsWith('.' + siteHost)); }
 function aicSiteHost(account){ try { const b = String(account.websiteUrl || '').trim(); if (!b) return null; return new URL(/^https?:/i.test(b) ? b : 'https://' + b).hostname.replace(/^www\./, ''); } catch (e){ return null; } }
 // One question to one provider: returns { text, cited: [{url, title}] }. Throws on any failure.
-async function aicAsk(providerKey, question){
+async function aicAsk(providerKey, question, opts){
   question = vlPublicName(question);
   if (providerKey === 'perplexity'){
     const resp = await fetchWithTimeout('https://api.perplexity.ai/chat/completions', { method: 'POST', headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${process.env.PERPLEXITY_API_KEY}` }, body: JSON.stringify({ model: process.env.PERPLEXITY_MODEL || 'sonar-pro', messages: [{ role: 'user', content: question }] }) }, 70000);
@@ -38832,7 +38832,7 @@ async function aicAsk(providerKey, question){
     return { text, cited };
   }
   if (providerKey === 'anthropic'){
-    const resp = await fetchWithTimeout('https://api.anthropic.com/v1/messages', { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-api-key': process.env.ANTHROPIC_API_KEY, 'anthropic-version': '2023-06-01' }, body: JSON.stringify({ model: ANTHROPIC_STANDARD_MODEL, max_tokens: 1200, tools: [{ type: 'web_search_20250305', name: 'web_search', max_uses: 3 }], messages: [{ role: 'user', content: question }] }) }, 90000);
+    const resp = await fetchWithTimeout('https://api.anthropic.com/v1/messages', { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-api-key': process.env.ANTHROPIC_API_KEY, 'anthropic-version': '2023-06-01' }, body: JSON.stringify({ model: ANTHROPIC_STANDARD_MODEL, max_tokens: (opts && opts.maxTokens) || 1200, tools: [{ type: 'web_search_20250305', name: 'web_search', max_uses: 3 }], messages: [{ role: 'user', content: question }] }) }, 90000);
     if (!resp.ok){ let b = ''; try { b = (await resp.text()).slice(0, 200); } catch (e2){} throw new Error('HTTP ' + resp.status + (b ? ': ' + b : '')); }
     const data = await resp.json();
     let text = ''; const cited = []; const seen = new Set();
@@ -38899,16 +38899,16 @@ function cxIndustry(account){
 }
 function cxPrompt(ind, now, tier){
   return `You are a market analyst. Today is ${now.toISOString().slice(0, 10)}. Industry: ${ind.label}${ind.naics ? ` (NAICS ${ind.naics})` : ''}. Market: United States.
-Search the web for current conditions. List up to 8 drivers that are affecting, or are likely to affect, demand, revenue or marketing results for businesses in this industry over the next 12 months. Cover economic, geopolitical and competitive drivers. Always include one driver on inflation or prices as it bears on this industry. ${tier ? `The company's customers are mainly ${tier}. The US economy is K-shaped: higher-income and lower-income households are behaving differently. Include one driver on how ${tier} are spending now in this industry, about that group and not the average consumer, and mark its theme customer.` : 'Where higher-income and lower-income households are spending differently in this industry, say so.'} Include interest rates, jobs or consumer confidence where they matter for this industry. Include only drivers supported by a source you found that was published in the last 90 days. Do not guess.
+Search the web for current conditions. List up to 10 drivers that are affecting, or are likely to affect, demand, revenue or marketing results for businesses in this industry over the next 12 months. Cover four types: industry (demand, bookings, capacity and supply across the whole industry), economic, geopolitical and competitive (what competitors and new entrants are doing). Include at least one of each type where a source supports it. Always include one driver on inflation or prices as it bears on this industry. ${tier ? `The company's customers are mainly ${tier}. The US economy is K-shaped: higher-income and lower-income households are behaving differently. Include one driver on how ${tier} are spending now in this industry, about that group and not the average consumer, and mark its theme customer.` : 'Where higher-income and lower-income households are spending differently in this industry, say so.'} Include interest rates, jobs or consumer confidence where they matter for this industry. Include only drivers supported by a source you found that was published in the last 90 days. Do not guess.
 For each driver also give its impact, how much it would change demand or revenue for a business in this industry: high (directly changes bookings, sales or the ability to deliver), medium (noticeable but indirect), low (mostly sentiment, headlines or share prices).
 Reply with JSON only, no other text:
-{"drivers":[{"category":"economic|geopolitical|competitive","title":"at most 12 words","effect":"helps|hurts","when":"now|next quarter|next 12 months","metric":"demand|price|media cost|conversion|revenue","why":"one sentence, at most 40 words","source":"the source URL","theme":"inflation|customer|other","impact":"high|medium|low"}]}`;
+{"drivers":[{"category":"industry|economic|geopolitical|competitive","title":"at most 12 words","effect":"helps|hurts","when":"now|next quarter|next 12 months","metric":"demand|price|media cost|conversion|revenue","why":"one sentence, at most 40 words","source":"the source URL","theme":"inflation|customer|other","impact":"high|medium|low"}]}`;
 }
 function cxParse(text){
   const t = String(text || ''); const a = t.indexOf('{'), b = t.lastIndexOf('}'); if (a < 0 || b <= a) return [];
   let j = null; try { j = JSON.parse(t.slice(a, b + 1)); } catch (e){ return []; }
   const pick = (v, list, d) => { const x = String(v || '').trim().toLowerCase(); return list.indexOf(x) >= 0 ? x : d; };
-  return (Array.isArray(j.drivers) ? j.drivers : []).slice(0, 8).map(d => ({ category: pick(d && d.category, ['economic', 'geopolitical', 'competitive'], 'economic'), title: String(d && d.title || '').trim().slice(0, 140), effect: pick(d && d.effect, ['helps', 'hurts'], null), when: pick(d && d.when, ['now', 'next quarter', 'next 12 months'], 'next 12 months'), metric: pick(d && d.metric, ['demand', 'price', 'media cost', 'conversion', 'revenue'], 'demand'), why: String(d && d.why || '').replace(/\[\d+\]/g, '').trim().slice(0, 320), source: String(d && d.source || '').trim(), theme: pick(d && d.theme, ['inflation', 'customer', 'other'], 'other'), impact: pick(d && d.impact, ['high', 'medium', 'low'], 'medium') }))
+  return (Array.isArray(j.drivers) ? j.drivers : []).slice(0, 10).map(d => ({ category: pick(d && d.category, ['industry', 'economic', 'geopolitical', 'competitive'], 'economic'), title: String(d && d.title || '').trim().slice(0, 140), effect: pick(d && d.effect, ['helps', 'hurts'], null), when: pick(d && d.when, ['now', 'next quarter', 'next 12 months'], 'next 12 months'), metric: pick(d && d.metric, ['demand', 'price', 'media cost', 'conversion', 'revenue'], 'demand'), why: String(d && d.why || '').replace(/\[\d+\]/g, '').trim().slice(0, 320), source: String(d && d.source || '').trim(), theme: pick(d && d.theme, ['inflation', 'customer', 'other'], 'other'), impact: pick(d && d.impact, ['high', 'medium', 'low'], 'medium') }))
     .filter(d => d.title && d.effect);
 }
 // A source link is kept only when the provider's own search returned that page or that site.
@@ -38931,6 +38931,13 @@ function cxBalance(drivers){
   const total = up + down, net = total ? (up - down) / total : 0, hurtShare = total ? Math.round(100 * down / total) : 0;
   return { total, up, down, helpShare: total ? 100 - hurtShare : 0, hurtShare, vote: net >= 0.2 ? 1 : net <= -0.2 ? -1 : 0 };
 }
+// 0 to 100 for each type: the share of driver weight that helps. 50 is balanced. Worked out here, not by a model.
+const CX_INDEXES = [['industry', 'Industry Index'], ['economic', 'Economic Index'], ['geopolitical', 'Geopolitical Index'], ['competitive', 'Competitive Index']];
+function cxIndexes(drivers){
+  const one = (key, label, list) => { const b = cxBalance(list), counted = list.filter(d => d.effect === 'helps' || d.effect === 'hurts').length;
+    return { key, label, value: b.total ? b.helpShare : null, reading: !b.total ? null : b.vote > 0 ? 'Favorable' : b.vote < 0 ? 'Unfavorable' : 'Mixed', drivers: counted, disputed: list.length - counted }; };
+  return CX_INDEXES.map(c => one(c[0], c[1], drivers.filter(d => d.category === c[0]))).concat(one('overall', 'Overall Outlook', drivers));
+}
 function cxTally(items, groups, answered){
   const byId = new Map(items.map(x => [x.id, x])), used = new Set(), out = [];
   const add = (title, category, summary, ids) => {
@@ -38941,16 +38948,17 @@ function cxTally(items, groups, answered){
     const status = n === 1 ? 'outlier' : (n * 2 > answered && !mixed) ? 'consensus' : 'split';
     const count = k => { const c = {}; mem.forEach(m => { c[m[k]] = (c[m[k]] || 0) + 1; }); return Object.keys(c).sort((a, b) => c[b] - c[a])[0]; };
     const sources = [...new Set(mem.map(m => m.url).filter(Boolean))].slice(0, 4);
+    const named = sources.length ? [] : [...new Set(mem.map(m => m.named).filter(Boolean))].slice(0, 4); // a page the model named that its search did not return
     const level = Math.round(mem.reduce((t, m) => t + (CX_IMPACT[m.impact] || 2), 0) / mem.length), impact = level >= 3 ? 'high' : level <= 1 ? 'low' : 'medium';
-    out.push({ theme: mem.some(m => m.theme === 'customer') ? 'customer' : mem.some(m => m.theme === 'inflation') ? 'inflation' : 'other', status, title: String(title || mem[0].title).slice(0, 140), category: category || count('category'), summary: String(summary || mem[0].why).slice(0, 320), effect: mixed ? 'disagree' : (helps === n ? 'helps' : 'hurts'), helps, hurts, when: count('when'), metric: count('metric'), impact, weight: cxWeigh({ models: n, of: answered, impact, when: count('when') }), models: n, of: answered, sources });
+    out.push({ theme: mem.some(m => m.theme === 'customer') ? 'customer' : mem.some(m => m.theme === 'inflation') ? 'inflation' : 'other', status, title: String(title || mem[0].title).slice(0, 140), category: category || count('category'), summary: String(summary || mem[0].why).slice(0, 320), effect: mixed ? 'disagree' : (helps === n ? 'helps' : 'hurts'), helps, hurts, when: count('when'), metric: count('metric'), impact, weight: cxWeigh({ models: n, of: answered, impact, when: count('when') }), models: n, of: answered, sources, named });
   };
-  (groups || []).forEach(g => { const ids = (Array.isArray(g && g.ids) ? g.ids : []).map(String).filter(i => byId.has(i) && !used.has(i)); ids.forEach(i => used.add(i)); add(g.title, ['economic', 'geopolitical', 'competitive'].indexOf(g.category) >= 0 ? g.category : null, g.summary, ids); });
+  (groups || []).forEach(g => { const ids = (Array.isArray(g && g.ids) ? g.ids : []).map(String).filter(i => byId.has(i) && !used.has(i)); ids.forEach(i => used.add(i)); add(g.title, ['industry', 'economic', 'geopolitical', 'competitive'].indexOf(g.category) >= 0 ? g.category : null, g.summary, ids); });
   items.filter(x => !used.has(x.id)).forEach(x => add(x.title, x.category, x.why, [x.id]));
   const rank = { consensus: 0, split: 1, outlier: 2 };
   return out.sort((a, b) => rank[a.status] - rank[b.status] || b.weight - a.weight || b.models - a.models);
 }
 async function cxGroup(items){
-  const schema = { type: 'object', properties: { groups: { type: 'array', items: { type: 'object', properties: { title: { type: 'string', description: 'At most 12 words.' }, category: { type: 'string', enum: ['economic', 'geopolitical', 'competitive'] }, summary: { type: 'string', description: 'One sentence, at most 35 words, using only what the grouped items say.' }, ids: { type: 'array', items: { type: 'string' } } }, required: ['title', 'category', 'summary', 'ids'] } } }, required: ['groups'] };
+  const schema = { type: 'object', properties: { groups: { type: 'array', items: { type: 'object', properties: { title: { type: 'string', description: 'At most 12 words.' }, category: { type: 'string', enum: ['industry', 'economic', 'geopolitical', 'competitive'] }, summary: { type: 'string', description: 'One sentence, at most 35 words, using only what the grouped items say.' }, ids: { type: 'array', items: { type: 'string' } } }, required: ['title', 'category', 'summary', 'ids'] } } }, required: ['groups'] };
   const o = await callClaudeForJSON({ model: ANTHROPIC_STANDARD_MODEL, maxTokens: 4000, timeoutMs: 90000, toolName: 'submit_groups', toolDescription: 'Group the drivers.', schema,
     content: 'Group the market drivers below. Put two items in one group only when they describe the same underlying driver, even if one says it helps and another says it hurts. Every id belongs to exactly one group; an item with no match is a group of one. Add nothing that is not in the items. Do not use em dashes.\n\n' + JSON.stringify(items.map(x => ({ id: x.id, category: x.category, title: x.title, effect: x.effect, why: x.why }))) });
   return o && o.groups;
@@ -38989,17 +38997,25 @@ async function cxRunDrivers(accountId, runId){
     const providers = CX_PROVIDERS.filter(p => process.env[p[1]]);
     const fed = fedLatest(new Date()), segPrompt = cxSegPrompt(ind, new Date(), fed);
     const segRun = Promise.all(providers.map(async p => { try { const r = await aicAsk(p[0], segPrompt); return cxSegParse(r.text, r.cited); } catch (e){ return null; } }));
-    const answers = await Promise.all(providers.map(async p => {
-      try { const r = await aicAsk(p[0], prompt); const drivers = cxParse(r.text); drivers.forEach(d => { d.url = cxSource(d.source, r.cited); }); return { provider: p[0], drivers }; }
-      catch (e){ console.warn('[consensus] ' + p[0] + ' did not answer:', e.message); return { provider: p[0], drivers: [] }; }
-    }));
+    const log = [];
+    const ask = async p => {
+      for (let attempt = 1; attempt <= 2; attempt++){
+        try {
+          const r = await aicAsk(p[0], prompt, { maxTokens: 3500 }); const drivers = cxParse(r.text); drivers.forEach(d => { d.url = cxSource(d.source, r.cited); d.named = d.url ? null : repSafeUrl(d.source); });
+          if (drivers.length){ log.push({ model: p[0], attempt, drivers: drivers.length, sourced: drivers.filter(d => d.url).length }); return { provider: p[0], drivers }; }
+          log.push({ model: p[0], attempt, error: 'unreadable answer', length: String(r.text || '').length }); console.warn('[consensus] ' + p[0] + ' gave no readable drivers');
+        } catch (e){ log.push({ model: p[0], attempt, error: String(e.message || e).slice(0, 160) }); console.warn('[consensus] ' + p[0] + ' did not answer:', e.message); }
+      }
+      return { provider: p[0], drivers: [] };
+    };
+    const answers = await Promise.all(providers.map(ask));
     const got = answers.filter(a => a.drivers.length);
-    if (got.length < CX_MIN_ANSWERS) return finish('failed', null, `Only ${got.length} of ${providers.length} models answered. At least ${CX_MIN_ANSWERS} are needed for the roundtable.`);
+    if (got.length < CX_MIN_ANSWERS) return finish('failed', { log }, `Only ${got.length} of ${providers.length} models answered. At least ${CX_MIN_ANSWERS} are needed for the roundtable.`);
     const items = []; got.forEach((a, i) => a.drivers.forEach((d, j) => items.push(Object.assign({ id: `m${i + 1}.${j + 1}`, provider: a.provider }, d))));
     const groups = await cxGroup(items);
     if (!Array.isArray(groups) || !groups.length) return finish('failed', null, 'The answers could not be grouped.');
     const segments = cxSegTally((await segRun).filter(Boolean));
-    finish('ok', { industry: ind.label, naics: ind.naics, customer: tier, segments, answered: got.length, asked: providers.length, drivers: cxTally(items, groups, got.length) }, null);
+    finish('ok', { industry: ind.label, naics: ind.naics, customer: tier, segments, answered: got.length, asked: providers.length, drivers: cxTally(items, groups, got.length), log }, null);
   } catch (e){ console.warn('[consensus] run failed:', e.message); try { finish('failed', null, 'The run could not be completed.'); } catch (e2){} }
 }
 function cxRows(accountId){ return db.prepare("SELECT * FROM consensus_runs WHERE accountid = ? AND kind = 'drivers' ORDER BY startedat DESC").all(accountId); }
@@ -39008,7 +39024,10 @@ function cxState(accountId){
   const last = rows[0], ok = rows.find(r => r.status === 'ok'), ind = cxIndustry(account);
   const running = !!(last && last.status === 'running' && Date.now() - Date.parse(last.startedat) < CX_STALE_RUN_MS);
   let result = null; if (ok){ try { result = JSON.parse(ok.resultjson); } catch (e){} }
-  if (result && Array.isArray(result.drivers)){ result.drivers.forEach(d => { d.weight = cxWeigh(d); }); result.balance = cxBalance(result.drivers); }
+  if (result && Array.isArray(result.drivers)){
+    result.drivers.forEach(d => { d.weight = cxWeigh(d); }); result.balance = cxBalance(result.drivers); result.indexes = cxIndexes(result.drivers);
+  }
+  if (result) delete result.log;
   const paid = !!(account && account.paidTier && account.paidTier !== 'spark');
   const fresh = !!(ok && Date.now() - Date.parse(ok.startedat) < 86400000);
   return { industry: ind, paid, running, ranAt: ok ? ok.finishedat : null, result, error: last && last.status === 'failed' ? last.errortext : null, canRun: paid && !!ind && !running && !fresh, fresh };
@@ -39154,7 +39173,7 @@ async function rtRun(accountId, kind, runId){
     const account = db.prepare('SELECT * FROM accounts WHERE accountId = ?').get(accountId), ind = cxIndustry(account); if (!ind) return finish('failed', null, 'No industry is on file.');
     const data = kind === 'outlook' ? rtOutlookData(accountId) : rtMixData(accountId), need = rtReady(kind, data); if (need) return finish('failed', null, need);
     const prompt = rtPrompt(kind, ind, data, rtDrivers(accountId)), providers = CX_PROVIDERS.filter(p => process.env[p[1]]);
-    const answers = (await Promise.all(providers.map(async p => { try { return rtParse((await aicAsk(p[0], prompt)).text); } catch (e){ console.warn('[roundtable ' + kind + '] ' + p[0] + ' did not answer:', e.message); return null; } }))).filter(a => a && Array.isArray(kind === 'outlook' ? a.measures : a.channels));
+    const answers = (await Promise.all(providers.map(async p => { try { return rtParse((await aicAsk(p[0], prompt, { maxTokens: 3000 })).text); } catch (e){ console.warn('[roundtable ' + kind + '] ' + p[0] + ' did not answer:', e.message); return null; } }))).filter(a => a && Array.isArray(kind === 'outlook' ? a.measures : a.channels));
     const short = `Only ${answers.length} of ${providers.length} models gave a usable answer. At least ${CX_MIN_ANSWERS} are needed for the roundtable.`;
     if (answers.length < CX_MIN_ANSWERS) return finish('failed', null, short);
     const view = kind === 'outlook' ? rtTallyOutlook(data, answers) : rtTallyMix(data, answers);
