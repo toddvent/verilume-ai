@@ -22162,7 +22162,7 @@ function buildWeeklyWindow(accountId, from, to, cmpFrom, cmpTo){
 // ============ GA4 reports with a location filter (2026-12-21) ============
 // Reports built from the worksheets Todd reviewed (daily totals, channels, campaigns, campaign IDs, events, landing pages, engagement, device and location,
 // Google Ads search) plus a city report. With no location filter they read the stored GA4 base and detail sets by day. With a Country or State filter they read the
-// location-crossed sets (geo_*), which hold about 13 months. City maps to a DMA through a GeoNames city/ZIP reference and our own zip_dma_master (approximate; labeled).
+// location-crossed sets (geo_*), which keep the same history as the other sets. City maps to a DMA through a GeoNames city/ZIP reference and our own zip_dma_master (approximate; labeled).
 createTableIfNeeded(`
   CREATE TABLE IF NOT EXISTS ga4_city_dma (
     statecode TEXT NOT NULL, citykey TEXT NOT NULL, city TEXT NOT NULL, dmacode TEXT, dmaname TEXT, zips INTEGER,
@@ -22988,7 +22988,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-sepack-262';
+const BUILD_STAMP = '2026-12-31-sepack-263';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -32543,6 +32543,8 @@ createTableIfNeeded(`
     PRIMARY KEY (accountid, kind)
   );
 `);
+// sepack-263: city and other location sets were held to 13 months. Ask once for the rest of each account's chosen history; days already stored are skipped.
+try { db.prepare("DELETE FROM ga4_backfill_state WHERE kind LIKE 'geo%' AND doneat < ?").run('2027-01-01T23:40:00.000Z'); } catch (e){ console.warn('[ga4-geo-history]', e && e.message); }
 createTableIfNeeded(`
   CREATE TABLE IF NOT EXISTS ga4_pull_log (
     id TEXT PRIMARY KEY,
@@ -32617,7 +32619,7 @@ const GA4_DETAIL_SETS = {
     metrics: ['sessions', 'engagedSessions', 'totalUsers', 'keyEvents'] },
   // 2026-12-21: location-crossed sets behind the GA4 Country and State filter. One switch ('geo_filter') pulls all of them. Outside the United States and Canada the state is not kept (country only), and rows with one session are folded into (other) to keep storage reasonable.
   search_events: { internal: true, label: 'Lead events by paid keyword', dims: ['sessionGoogleAdsCampaignName', 'sessionGoogleAdsAdGroupName', 'sessionGoogleAdsKeyword', 'eventName'], metrics: ['keyEvents'] },
-  geo_filter: { label: 'Location filter for the GA4 reports', help: 'Adds country, state and city to the GA4 reports so they can be filtered by location. Stores about 13 months and takes longer to load.',
+  geo_filter: { label: 'Location filter for the GA4 reports', help: 'Adds country, state and city to the GA4 reports so they can be filtered by location. Stores the same history as your other website data and takes longer to load.',
     dims: [], metrics: [], virtual: true },
   geo_daily: { internal: true, geo: true, label: 'Daily totals by location', dims: ['country', 'region'], metrics: ['sessions', 'engagedSessions', 'totalUsers', 'keyEvents'] },
   geo_channel: { internal: true, geo: true, label: 'Channels by location', dims: ['country', 'region', 'sessionDefaultChannelGroup'], metrics: ['sessions', 'engagedSessions', 'keyEvents', 'newUsers', 'userEngagementDuration', 'screenPageViews'] },
@@ -32719,7 +32721,6 @@ async function keEnsureAll(){
 }
 
 const GA4_GEO_KINDS = ['geo_daily', 'geo_channel', 'geo_campaign', 'geo_utm', 'geo_events', 'geo_landing', 'geo_search', 'geo_city'];
-const GA4_GEO_DAYS = 400;   // location-crossed sets keep about 13 months
 function ga4ExpandKinds(sets){ const out = new Set(GA4_CORE_KINDS); (sets || []).forEach(k => { if (k === 'geo_filter') GA4_GEO_KINDS.forEach(g => out.add(g)); else out.add(k); }); return Array.from(out); }
 // Fold a fetched geo set before it is stored: state kept only for the United States and Canada; one-session rows grouped into (other); rows that land on the same key are summed.
 function ga4GeoPrep(kind, rows){
@@ -33010,7 +33011,7 @@ function pdQueueGa4Account(account, forceBackfill){
   kinds.forEach((kind, i) => {
     const done = db.prepare('SELECT doneat FROM ga4_backfill_state WHERE accountid = ? AND kind = ?').get(account.accountId, kind);
     const backfill = !!forceBackfill || !(done && done.doneat);
-    const startDay = pdAddDays(today, backfill ? -(GA4_DETAIL_SETS[kind] && GA4_DETAIL_SETS[kind].geo ? Math.min(settings.historyDays, GA4_GEO_DAYS) : settings.historyDays) : -PD_REPULL_DAYS);
+    const startDay = pdAddDays(today, backfill ? -settings.historyDays : -PD_REPULL_DAYS);
     db.prepare('INSERT INTO ga4_jobs (id, runid, accountid, kind, ord, startday, nextday, todayday, backfill, status, createdat) VALUES (?,?,?,?,?,?,?,?,?,?,?)')
       .run(runId + ':' + kind, runId, account.accountId, kind, i, startDay, toDay, today, backfill ? 1 : 0, 'queued', now);
   });
