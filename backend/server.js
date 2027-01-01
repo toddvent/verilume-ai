@@ -22243,7 +22243,7 @@ function ga4ReportRows(accountId, key, from, to, f){
     out.kind = geo ? 'geo_campaign' : 'base'; return out;
   }
   if (key === 'ga4-campaign-ids'){
-    if (!geo) out.rows = det('utm', 'd2 AS n, d1 AS s, SUM(m1) AS a, SUM(m2) AS b, SUM(m4) AS c', 'd2, d1', " AND d2 <> '' AND d2 <> '(not set)'", base, '3 DESC', 500).map(r => ({ name: r.n, sub: r.s || '', sessions: N(r.a), engaged: N(r.b), keyEvents: N(r.c) }));
+    if (!geo) out.rows = det('utm', 'd2 AS n, d1 AS s, SUM(m1) AS a, SUM(m2) AS b, SUM(m4) AS c', 'd2, d1', " AND d2 <> '' AND d2 <> '(not set)'", base, '3 DESC', 5000).map(r => ({ name: r.n, sub: r.s || '', sessions: N(r.a), engaged: N(r.b), keyEvents: N(r.c) }));
     else { const pr = base.slice(); const ex = ga4GeoCond(f, 1, 2, pr); out.rows = det('geo_utm', 'd3 AS n, d4 AS s, SUM(m1) AS a, SUM(m2) AS b, SUM(m3) AS c', 'd3, d4', ex + " AND d3 <> '' AND d3 <> '(not set)'", pr, '3 DESC', 500).map(r => ({ name: r.n, sub: r.s || '', sessions: N(r.a), engaged: N(r.b), keyEvents: N(r.c) })); }
     out.kind = geo ? 'geo_utm' : 'utm'; return out;
   }
@@ -22258,7 +22258,7 @@ function ga4ReportRows(accountId, key, from, to, f){
     out.rows = out.rows.map(r => ({ name: r.n || '(not set)', sessions: N(r.a), engaged: N(r.b), keyEvents: N(r.c) })); out.kind = geo ? 'geo_landing' : 'landing'; return out;
   }
   if (key === 'ga4-search-ads'){
-    if (!geo) out.rows = det('search', 'd1 AS n, d2 AS g, d3 AS k, d4 AS w, SUM(m1) AS a, SUM(m2) AS b, SUM(m3) AS c', 'd1, d2, d3, d4', '', base, '5 DESC', 500).map(r => ({ name: r.n || '(not set)', adGroup: r.g || '', keyword: r.k || '', network: r.w || '', sessions: N(r.a), engaged: N(r.b), keyEvents: N(r.c) }));
+    if (!geo) out.rows = det('search', 'd1 AS n, d2 AS g, d3 AS k, SUM(m1) AS a, SUM(m2) AS b, SUM(m3) AS c', 'd1, d2, d3', '', base, '4 DESC', 2000).map(r => ({ name: r.n || '(not set)', adGroup: r.g || '', keyword: r.k || '', sessions: N(r.a), engaged: N(r.b), keyEvents: N(r.c) }));
     else { const pr = base.slice(); const ex = ga4GeoCond(f, 1, 2, pr); out.rows = det('geo_search', 'd3 AS n, d4 AS k, SUM(m1) AS a, SUM(m2) AS b, SUM(m3) AS c', 'd3, d4', ex, pr, '3 DESC', 500).map(r => ({ name: r.n || '(not set)', adGroup: '', keyword: r.k || '', network: '', sessions: N(r.a), engaged: N(r.b), keyEvents: N(r.c) })); out.notes.push('With a location filter the ad group and network are not shown; campaign and keyword are.'); }
     out.kind = geo ? 'geo_search' : 'search'; return out;
   }
@@ -22283,9 +22283,85 @@ function ga4ReportRows(accountId, key, from, to, f){
   }
   return out;
 }
+// Lead and booking-call events for one breakdown, keyed the way the report rows are keyed. null = not available for this view.
+function ga4LeadMap(accountId, key, from, to, f){
+  if (!keActive(accountId)) return null;
+  const names = keCounted(accountId), marks = names.map(() => '?').join(',');
+  const geo = !!(f.country || f.region);
+  const q = (kind, sel, groupBy, evCol, val, extra, ex) => {
+    if (!db.prepare('SELECT 1 AS x FROM account_ga4_detail WHERE accountid = ? AND kind = ? AND day >= ? AND day <= ? LIMIT 1').get(accountId, kind, from, to)) return null;
+    return db.prepare(`SELECT ${sel}, SUM(${val}) AS v FROM account_ga4_detail WHERE accountid = ? AND kind = ? AND day >= ? AND day <= ? AND lower(${evCol}) IN (${marks})${extra || ''} GROUP BY ${groupBy}`).all(accountId, kind, from, to, ...names, ...(ex || []));
+  };
+  const toMap = (rows, k) => { if (!rows) return null; const m = new Map(); rows.forEach(r => { const x = k(r); m.set(x, (m.get(x) || 0) + (Number(r.v) || 0)); }); return m; };
+  if (key === 'ga4-device-location'){
+    let ex = ''; const p = []; if (f.country){ ex += ' AND d2 = ?'; p.push(f.country); } if (f.region){ ex += ' AND d3 = ?'; p.push(f.region); }
+    const rows = q('ke_device', 'd1, d2, d3', 'd1, d2, d3', 'd4', 'm1', ex, p); if (!rows) return null;
+    return { devices: toMap(rows, r => r.d1 || '(not set)'), countries: toMap(rows, r => r.d2 || '(not set)'), states: toMap(rows, r => r.d3 || '(not set)'), kind: 'ke_device' };
+  }
+  if (geo) return null;
+  if (key === 'ga4-landing'){ const m = toMap(q('ke_landing', 'd1', 'd1', 'd2', 'm1'), r => r.d1 || '(not set)'); return m && { rows: m, kind: 'ke_landing' }; }
+  if (key === 'ga4-campaign-ids'){ const m = toMap(q('ke_utm', 'd1, d2', 'd1, d2', 'd3', 'm1'), r => (r.d2 || '') + '|' + (r.d1 || '')); return m && { rows: m, kind: 'ke_utm' }; }
+  if (key === 'ga4-search-ads'){ const m = toMap(q('search_events', 'd1, d2, d3', 'd1, d2, d3', 'd4', 'm1'), r => (r.d1 || '(not set)') + '|' + (r.d2 || '') + '|' + (r.d3 || '')); return m && { rows: m, kind: 'search_events' }; }
+  return null;
+}
+// Performance index: 100 is the average of everything in the report. 70% lead conversion rate, 30% engagement rate. Under 100 sessions is not ranked.
+const GA4_INDEX_MIN = 100;
+function ga4Index(list){
+  const use = list.filter(r => r.leads != null && r.convSessions > 0);
+  const s = use.reduce((a, r) => a + r.convSessions, 0), l = use.reduce((a, r) => a + r.leads, 0), e = use.reduce((a, r) => a + (r.convEngaged || 0), 0);
+  const ac = s ? l / s : 0, ae = s ? e / s : 0;
+  list.forEach(r => {
+    r.convPct = r.leads != null && r.convSessions > 0 ? Math.round(r.leads / r.convSessions * 10000) / 100 : null;
+    r.index = (r.leads != null && r.convSessions >= GA4_INDEX_MIN && ac > 0 && ae > 0) ? Math.round(100 * (0.7 * (r.leads / r.convSessions) / ac + 0.3 * ((r.convEngaged || 0) / r.convSessions) / ae)) : null;
+  });
+  return list;
+}
+const ga4ByIndex = (a, b) => (b.index == null ? -1 : b.index) - (a.index == null ? -1 : a.index) || (b.sessions || 0) - (a.sessions || 0);
+function ga4CampaignPartner(id, sourceMedium){
+  const s = String(id || ''); const i = s.indexOf('-');
+  if (i >= 0){ const p = s.slice(i + 1).split('_')[0].trim(); if (p) return p; }
+  const src = String(sourceMedium || '').split(' / ')[0].trim();
+  return src && src.toLowerCase() === s.toLowerCase() ? src : 'No partner in ID';
+}
+// Adds lead totals (and for channel and campaign ID views, conversion and index) to a report's rows.
+function ga4AddLeads(accountId, key, from, to, f, c, out){
+  if (!keActive(accountId)) return;
+  const geo = !!(f.country || f.region);
+  if (key === 'ga4-events'){
+    const ke = new Set(keCounted(accountId)); const g = { 'Leads': 0, 'Page views': 0, 'Other events': 0 };
+    (c.rows || []).forEach(r => { const n = String(r.name || '').toLowerCase(); g[ke.has(n) ? 'Leads' : n === 'page_view' ? 'Page views' : 'Other events'] += Number(r.eventCount) || 0; });
+    const tot = g.Leads + g['Page views'] + g['Other events'];
+    c.groups = Object.keys(g).map(n => ({ name: n, count: g[n], pct: tot ? Math.round(g[n] / tot * 1000) / 10 : 0 }));
+    return;
+  }
+  if (key === 'ga4-channels' || key === 'ga4-engagement'){
+    if (geo) return;
+    const base = new Map(db.prepare('SELECT channelgroup AS n, SUM(sessions) AS a, SUM(engagedsessions) AS b, SUM(keyevents) AS c FROM account_ga4_daily WHERE accountid = ? AND day >= ? AND day <= ? GROUP BY channelgroup').all(accountId, from, to).map(r => [r.n || '(not set)', r]));
+    (c.rows || []).forEach(r => { const b = base.get(r.name); r.leads = b ? Math.round(Number(b.c) || 0) : 0; r.convSessions = b ? Number(b.a) || 0 : 0; r.convEngaged = b ? Number(b.b) || 0 : 0; });
+    ga4Index(c.rows || []).sort(ga4ByIndex); c.indexed = true; c.leadsOn = true;
+    (c.rows || []).forEach(r => { delete r.keyEvents; delete r.convSessions; delete r.convEngaged; });
+    return;
+  }
+  const m = ga4LeadMap(accountId, key, from, to, f);
+  if (!m) return;
+  c.leadsOn = true; c.leadKind = m.kind;
+  if (key === 'ga4-device-location'){ ['devices', 'countries', 'states'].forEach(k => (c[k] || []).forEach(r => { r.leads = Math.round(m[k].get(r.name) || 0); })); return; }
+  const rk = r => key === 'ga4-landing' ? r.name : key === 'ga4-campaign-ids' ? r.name + '|' + r.sub : r.name + '|' + r.adGroup + '|' + r.keyword;
+  (c.rows || []).forEach(r => { r.leads = Math.round(m.rows.get(rk(r)) || 0); r.convSessions = r.sessions; r.convEngaged = r.engaged; });
+  if (key === 'ga4-campaign-ids'){
+    const group = keyOf => { const g = new Map(); (c.rows || []).forEach(r => { const k = keyOf(r); let o = g.get(k.id); if (!o) g.set(k.id, o = Object.assign({ sessions: 0, engaged: 0, leads: 0, ids: new Set() }, k.f)); o.sessions += r.sessions; o.engaged += r.engaged; o.leads += r.leads; o.ids.add(r.name); });
+      return ga4Index(Array.from(g.values()).map(o => Object.assign(o, { ids: o.ids.size, convSessions: o.sessions, convEngaged: o.engaged }))).sort(ga4ByIndex).map(o => { delete o.convSessions; delete o.convEngaged; return o; }); };
+    const partnerOf = r => ga4CampaignPartner(r.name, r.sub), mediumOf = r => (String(r.sub || '').split(' / ')[1] || '(not set)').trim().toLowerCase() || '(not set)';
+    c.partners = group(r => ({ id: partnerOf(r).toLowerCase(), f: { name: partnerOf(r) } }));
+    c.partnerMedium = group(r => ({ id: partnerOf(r).toLowerCase() + '|' + mediumOf(r), f: { name: partnerOf(r), medium: mediumOf(r) } }));
+    ga4Index(c.rows || []);
+  } else (c.rows || []).forEach(r => { r.convPct = r.sessions > 0 ? Math.round(r.leads / r.sessions * 10000) / 100 : null; });
+  (c.rows || []).forEach(r => { delete r.convSessions; delete r.convEngaged; });
+}
 function ga4ReportTotals(key, rows){
   const t = {}; const add = (k, v) => { t[k] = (t[k] || 0) + (Number(v) || 0); };
-  rows.forEach(r => { Object.keys(r).forEach(k => { if (typeof r[k] === 'number') add(k, r[k]); }); });
+  rows.forEach(r => { Object.keys(r).forEach(k => { if (typeof r[k] === 'number' && k !== 'index' && k !== 'convPct') add(k, r[k]); }); });
+  if (t.leads != null && t.sessions) t.convPct = Math.round(t.leads / t.sessions * 10000) / 100;
   if (t.sessions != null && t.engaged != null) t.engagementRate = t.sessions ? Math.round(t.engaged / t.sessions * 1000) / 10 : null;
   return t;
 }
@@ -22299,11 +22375,16 @@ function ga4Report(accountId, key, from, to, cmpFrom, cmpTo, f){
     if (key === 'ga4-events') (c.rows || []).forEach(r => { if (!ke.has(String(r.name || '').toLowerCase())) r.keyEventCount = 0; });
     else if (c.kind !== 'base'){ strip(c.rows); strip(c.devices); strip(c.countries); strip(c.states); out.noKeyEvents = true; }
   };
-  apply(cur); out.totals = ga4ReportTotals(key, cur.rows);
+  apply(cur); ga4AddLeads(accountId, key, from, to, f, cur, out);
+  ['groups', 'partners', 'partnerMedium', 'leadsOn', 'indexed'].forEach(k => { if (cur[k] !== undefined) out[k] = cur[k]; });
+  if (cur.leadsOn) out.noKeyEvents = true;
+  if (cur.leadKind){ const span = db.prepare('SELECT MIN(day) AS a, MAX(day) AS b FROM account_ga4_detail WHERE accountid = ? AND kind = ?').get(accountId, cur.leadKind); if (span && span.a && (span.a > from || span.b < to)) out.notes = (out.notes || []).concat(['Lead events for this breakdown are loaded from ' + span.a + ' to ' + span.b + '. Days outside that range are not counted yet.']); }
+  out.totals = ga4ReportTotals(key, cur.rows);
+  if (cur.leadsOn && key === 'ga4-device-location') Object.assign(out.totals, ga4ReportTotals(key, cur.devices || []));
   if (key === 'ga4-city') out.cityMap = { status: ga4CityDmaStatus(), mappedPct: cur.mappedPct };
-  if (cmpFrom && cmpTo){ const c = ga4ReportRows(accountId, key, cmpFrom, cmpTo, f); apply(c); out.compare = { from: cmpFrom, to: cmpTo, rows: c.rows, totals: ga4ReportTotals(key, c.rows), devices: c.devices, countries: c.countries, states: c.states }; }
+  if (cmpFrom && cmpTo){ const c = ga4ReportRows(accountId, key, cmpFrom, cmpTo, f); apply(c); ga4AddLeads(accountId, key, cmpFrom, cmpTo, f, c, out); out.compare = { from: cmpFrom, to: cmpTo, rows: c.rows, totals: key === 'ga4-device-location' && c.leadsOn ? ga4ReportTotals(key, c.devices || []) : ga4ReportTotals(key, c.rows), devices: c.devices, countries: c.countries, states: c.states }; }
   const geoKind = (f.country || f.region || key === 'ga4-city') ? (key === 'ga4-city' ? 'geo_city' : cur.kind) : null;
-  if (out.noKeyEvents) out.notes = (out.notes || []).concat(['Key events are not shown here. This breakdown is not split by event name, so lead and booking-call events cannot be separated from the rest.']);
+  if (out.noKeyEvents && !cur.leadsOn && key !== 'ga4-events') out.notes = (out.notes || []).concat(['Lead key events are not shown here yet. Lead and booking-call events for this view have not been loaded for these dates.']);
   out.hasData = cur.rows.length > 0;
   if (!out.hasData){
     const k = cur.kind === 'base' ? null : cur.kind;
@@ -22806,7 +22887,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-sepack-258';
+const BUILD_STAMP = '2026-12-31-sepack-260';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -29515,6 +29596,32 @@ function buildMediaMix(accountId, fromIn, toIn){
   const rows = o => Object.entries(o).map(([k, v]) => ({ category: k.split('\u0001')[0], sub: k.split('\u0001')[1], amount: v }));
   return { from, to, budget: rows(budget), campaigns: rows(camp) };
 }
+// Plan allocation: each month's working budget beside the campaigns dated in it, by category. Same figures as Media Mix.
+function buildPlanAllocation(accountId, yearIn){
+  const now = new Date(), curY = now.getUTCFullYear(), today = dmIso(Date.UTC(curY, now.getUTCMonth(), now.getUTCDate()));
+  const year = Math.max(2024, Math.min(2028, Number(yearIn) || curY));
+  const by = {};
+  const cell = (cat, i) => (by[cat] || (by[cat] = Array.from({ length: 12 }, () => ({ budget: 0, run: 0, ahead: 0 }))))[i];
+  for (let i = 0; i < 12; i++){
+    const from = `${year}-${dmPad(i + 1)}-01`, to = `${year}-${dmPad(i + 1)}-${dmPad(dmDim(year, i + 1))}`;
+    const whole = buildMediaMix(accountId, from, to);
+    whole.budget.forEach(r => { cell(r.category, i).budget += r.amount; });
+    // Campaigns dated up to today have run; later dates are scheduled. Only the current month needs splitting.
+    if (to <= today) whole.campaigns.forEach(r => { cell(r.category, i).run += r.amount; });
+    else if (from > today) whole.campaigns.forEach(r => { cell(r.category, i).ahead += r.amount; });
+    else {
+      const ran = buildMediaMix(accountId, from, today).campaigns;
+      ran.forEach(r => { cell(r.category, i).run += r.amount; });
+      whole.campaigns.forEach(r => { cell(r.category, i).ahead += r.amount; });
+      ran.forEach(r => { cell(r.category, i).ahead -= r.amount; });
+    }
+  }
+  const total = c => by[c].reduce((a, x) => a + x.budget, 0);
+  const rows = Object.keys(by).sort((a, b) => total(b) - total(a)).map(c => ({ category: c, months: by[c] }));
+  // The first month that can still be acted on: this month for this year, none for a closed year.
+  const firstOpen = year > curY ? 0 : year < curY ? 12 : now.getUTCMonth();
+  return { year, firstOpen, asOf: today, rows };
+}
 // Channel results from web analytics: each source is placed under a channel and grouped by publisher.
 const GA_MAGAZINES = [['condenast','Conde Nast Traveler'],['cntraveler','Conde Nast Traveler'],['cntraveller','Conde Nast Traveler'],['travelleisure','Travel + Leisure'],['travelandleisure','Travel + Leisure'],['foodwine','Food & Wine'],['foodandwine','Food & Wine'],['gardengun','Garden & Gun'],['gardenandgun','Garden & Gun'],['afar','Afar'],['jetset','Jetset Magazine'],['elitetravel','Elite Traveler'],['nationalgeographic','National Geographic'],['natgeo','National Geographic'],['smithsonian','Smithsonian'],['forbes','Forbes'],['townandcountry','Town & Country'],['departures','Departures'],['porthole','Porthole']];
 const GA_NEWSPAPERS = [['nyt','The New York Times'],['wsj','The Wall Street Journal'],['wallstreetjournal','The Wall Street Journal'],['thewallstreetjournal','The Wall Street Journal'],['nytimes','The New York Times'],['newyorktimes','The New York Times'],['washingtonpost','The Washington Post'],['usatoday','USA Today'],['latimes','Los Angeles Times'],['chicagotribune','Chicago Tribune'],['bostonglobe','The Boston Globe'],['mcclatchy','McClatchy'],['sunsentinel','Sun Sentinel']];
@@ -30561,7 +30668,7 @@ const VOICE_REPORT_NOTES = {
   'pacing': 'Shows how demand is pacing against plan.',
   'kpi': 'Tells the story of your key performance measures.',
   'budget-explorer': 'Shows the budget by channel and month for the dates chosen, working and non-working.',
-  'plan-budget-flow': 'Shows how the budget is allocated, tracked and paced against campaigns.',
+  'plan-budget-flow': 'Shows, by category and month, how much of the plan is on a campaign and what is still open.',
   'plan-loop-spend': 'Shows spend by Marketing Loop stage.',
   'geo-top': 'Shows where customers are, by region, market and territory.',
   'ms-core': 'Shows spend, leads, calls and lead to booking by channel.',
@@ -30948,7 +31055,7 @@ function actorMay(itemKey){
 }
 const ACCESS_ITEMS = [
   { key: 'budgets', label: 'account-wide and full-year budgets',
-    match: /^\/api\/accounts\/[^/]+\/(marketing-budget-uploads|mbu-budget-status|media-plan|annual-plan|analytics\/rolling-budget|analytics\/budget-flow)(\/|$)/,
+    match: /^\/api\/accounts\/[^/]+\/(marketing-budget-uploads|mbu-budget-status|media-plan|annual-plan|analytics\/rolling-budget|analytics\/budget-flow|analytics\/plan-allocation)(\/|$)/,
     rule: { admin: 'yes', lead: 'yes', analystManager: 'no', other: 'no', agency: 'named', creative: 'no', staff: 'view', viewer: 'view' } },
   { key: 'approve_budget', label: 'final campaign budget approval',
     match: /^\/api\/campaigns\/[^/]+\/approve-budget-overall$/,
@@ -32421,8 +32528,14 @@ const GA4_DETAIL_SETS = {
   geo_city: { internal: true, geo: true, label: 'Cities', dims: ['country', 'region', 'city'], metrics: ['sessions', 'engagedSessions', 'keyEvents', 'totalUsers'] },
   search: { label: 'Google Ads search', help: 'Google Ads campaign, ad group, keyword and network, with sessions, engagement and key events. Replaces the weekly Google Ads search file.',
     dims: ['sessionGoogleAdsCampaignName', 'sessionGoogleAdsAdGroupName', 'sessionGoogleAdsKeyword', 'sessionGoogleAdsAdNetworkType'],
-    metrics: ['sessions', 'engagedSessions', 'keyEvents'] }
+    metrics: ['sessions', 'engagedSessions', 'keyEvents'] },
+  // 2027-01-01: lead and booking-call events by device, landing page and campaign ID, so those reports can show lead totals and conversion.
+  ke_device: { internal: true, ke: true, label: 'Lead events by device', dims: ['deviceCategory', 'country', 'region', 'eventName'], metrics: ['keyEvents'] },
+  ke_landing: { internal: true, ke: true, label: 'Lead events by landing page', dims: ['landingPage', 'eventName'], metrics: ['keyEvents'] },
+  ke_utm: { internal: true, ke: true, label: 'Lead events by campaign ID', dims: ['sessionSourceMedium', 'sessionManualCampaignId', 'eventName'], metrics: ['keyEvents'] }
 };
+// What the Google Analytics reports are built from. Always pulled once history is on, whatever boxes were saved.
+const GA4_CORE_KINDS = ['utm', 'events', 'engagement', 'landing', 'device_geo', 'search', 'search_events', 'geo_city', 'ke_device', 'ke_landing', 'ke_utm'];
 
 // ---- Which key events count (2027-01-01) ------------------------------------------------------------------------------
 // Only lead and booking-call events are reported as key events. The client's ticked list in Train the Brain rules; until
@@ -32504,9 +32617,10 @@ async function keEnsureAll(){
 
 const GA4_GEO_KINDS = ['geo_daily', 'geo_channel', 'geo_campaign', 'geo_utm', 'geo_events', 'geo_landing', 'geo_search', 'geo_city'];
 const GA4_GEO_DAYS = 400;   // location-crossed sets keep about 13 months
-function ga4ExpandKinds(sets){ const out = []; (sets || []).forEach(k => { if (k === 'geo_filter') GA4_GEO_KINDS.forEach(g => out.push(g)); else { out.push(k); if (k === 'search') out.push('search_events'); } }); return out; }
+function ga4ExpandKinds(sets){ const out = new Set(GA4_CORE_KINDS); (sets || []).forEach(k => { if (k === 'geo_filter') GA4_GEO_KINDS.forEach(g => out.add(g)); else out.add(k); }); return Array.from(out); }
 // Fold a fetched geo set before it is stored: state kept only for the United States and Canada; one-session rows grouped into (other); rows that land on the same key are summed.
 function ga4GeoPrep(kind, rows){
+  if (GA4_DETAIL_SETS[kind] && GA4_DETAIL_SETS[kind].ke) return rows.filter(r => Number(r.mets[0]) > 0);
   if (kind === 'search_events') return rows.filter(r => Number(r.mets[0]) > 0 && r.dims[2] && r.dims[2] !== '(not set)'); // only events that counted, on a real keyword
   const set = GA4_DETAIL_SETS[kind]; if (!set || !set.geo) return rows;
   const nd = set.dims.length, thresh = kind === 'geo_events' ? 2 : 1; const keep = { 'United States': 1, 'Canada': 1 }; const m = new Map();
@@ -32659,7 +32773,7 @@ async function pdPullGa4Account(account, forceBackfill){
   const id = crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random();
   const today = pdToday(); const toDay = pdAddDays(today, -1);
   const settings = pdHistorySettings(account.accountId);
-  const ORDER = ['base', 'utm', 'engagement', 'landing', 'device_geo', 'events', 'ecommerce', 'search_events'].concat(GA4_GEO_KINDS);
+  const ORDER = ['base', 'events', 'ke_device', 'ke_landing', 'ke_utm', 'utm', 'engagement', 'landing', 'device_geo', 'ecommerce', 'search', 'search_events'].concat(GA4_GEO_KINDS);
   const kinds = ['base'].concat(ga4ExpandKinds(settings.sets)).sort((x, y) => ORDER.indexOf(x) - ORDER.indexOf(y));
   db.prepare('INSERT INTO ga4_pull_runs (id, accountid, startedat, status, fromday, today) VALUES (?,?,?,?,?,?)').run(id, account.accountId, new Date().toISOString(), 'running', pdAddDays(today, -settings.historyDays), toDay);
   try { db.prepare('DELETE FROM ga4_pull_log WHERE at < ?').run(new Date(Date.now() - 14 * 86400000).toISOString()); } catch (e){}
@@ -32785,7 +32899,7 @@ function pdQueueGa4Account(account, forceBackfill){
   const runId = crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random();
   const today = pdToday(); const toDay = pdAddDays(today, -1);
   const settings = pdHistorySettings(account.accountId);
-  const ORDER = ['base', 'utm', 'engagement', 'landing', 'device_geo', 'events', 'ecommerce', 'search_events'].concat(GA4_GEO_KINDS);
+  const ORDER = ['base', 'events', 'ke_device', 'ke_landing', 'ke_utm', 'utm', 'engagement', 'landing', 'device_geo', 'ecommerce', 'search', 'search_events'].concat(GA4_GEO_KINDS);
   const kinds = ['base'].concat(ga4ExpandKinds(settings.sets)).sort((x, y) => ORDER.indexOf(x) - ORDER.indexOf(y));
   const now = new Date().toISOString();
   db.prepare('INSERT INTO ga4_pull_runs (id, accountid, startedat, status, fromday, today, message) VALUES (?,?,?,?,?,?,?)')
@@ -32965,7 +33079,7 @@ async function pdGa4Tick(){
     if (!ga4OauthConn(acct.accountId)) continue;
     const last = db.prepare("SELECT startedat FROM ga4_pull_runs WHERE accountid = ? AND status IN ('ok','partial') ORDER BY startedat DESC LIMIT 1").get(acct.accountId);
     const sets = pdHistorySettings(acct.accountId).sets;
-    const pending = ['base'].concat(sets).some(k => !db.prepare('SELECT doneat FROM ga4_backfill_state WHERE accountid = ? AND kind = ? AND doneat IS NOT NULL').get(acct.accountId, k));
+    const pending = ['base'].concat(ga4ExpandKinds(sets)).some(k => !db.prepare('SELECT doneat FROM ga4_backfill_state WHERE accountid = ? AND kind = ? AND doneat IS NOT NULL').get(acct.accountId, k));
     if (last && fmt.format(new Date(last.startedat)) === todayEt && !pending) continue;
     try { pdQueueGa4Account(acct, false); } catch (e){ console.error('[ga4-daily]', acct.accountId, e && e.message); }
   }
@@ -54923,7 +55037,7 @@ async function handleRequestInner(req, res) {
     // GET /api/accounts/:id/analytics/(story|forecast-vs-target|price-volume|audience-growth)
     // 2026-09-30 — the Strategy dashboard's data (see buildStory* above).
     // Read-only; portal session required. Query: months, dim, productGroup, asOf (YYYY-MM, testing).
-    if (req.method === 'GET' && parts.length === 5 && parts[0] === 'api' && parts[1] === 'accounts' && parts[3] === 'analytics' && ['story', 'forecast-vs-target', 'price-volume', 'audience-growth', 'media-science', 'creative-media', 'growth-performance', 'rolling-budget', 'budget-flow', 'budget-benchmarks'].includes(parts[4])){
+    if (req.method === 'GET' && parts.length === 5 && parts[0] === 'api' && parts[1] === 'accounts' && parts[3] === 'analytics' && ['story', 'forecast-vs-target', 'price-volume', 'audience-growth', 'media-science', 'creative-media', 'growth-performance', 'rolling-budget', 'plan-allocation', 'budget-flow', 'budget-benchmarks'].includes(parts[4])){
       const accountId = decodeURIComponent(parts[2]);
       if (!requireAccount(req, res, accountId)) return;
       const qs = Object.fromEntries(new URL(req.url, 'http://x').searchParams.entries());
@@ -54937,6 +55051,7 @@ async function handleRequestInner(req, res) {
           : parts[4] === 'creative-media' ? buildCreativeMedia(accountId, opts)
           : parts[4] === 'growth-performance' ? buildGrowthPerformance(accountId, opts)
           : parts[4] === 'rolling-budget' ? buildRollingBudget(accountId, opts)
+          : parts[4] === 'plan-allocation' ? buildPlanAllocation(accountId, qs.year)
           : parts[4] === 'budget-flow' ? budgetFlowCached(accountId, qs.year)
           : parts[4] === 'budget-benchmarks' ? buildBudgetBenchmarks(accountId, opts)
           : buildStoryAudienceGrowth(accountId, opts);
@@ -55949,7 +56064,7 @@ Submit your response via the campaign_intake_turn tool.`;
         configured: googleOauthReady(), viaGoogle: !!ga4OauthConn(accountId),
         propertyOnFile: !!account.analyticsGa4PropertyId, propertyId: account.analyticsGa4PropertyId || null, timeZone: PD_TZ, historyMonths: st.historyMonths, windowChoices: [3, 6, 13, 25],
         enabled: st.enabled, sets: st.sets, activatedAt: st.activatedAt,
-        available: Object.keys(GA4_DETAIL_SETS).filter(k => !GA4_DETAIL_SETS[k].internal).map(k => ({ key: k, label: GA4_DETAIL_SETS[k].label, help: GA4_DETAIL_SETS[k].help })),
+        available: Object.keys(GA4_DETAIL_SETS).filter(k => !GA4_DETAIL_SETS[k].internal).map(k => ({ key: k, core: GA4_CORE_KINDS.includes(k), label: GA4_DETAIL_SETS[k].label, help: GA4_DETAIL_SETS[k].help })),
         lastRun, coverage: { base, detail }
       });
     }
