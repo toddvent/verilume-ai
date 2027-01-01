@@ -22535,7 +22535,7 @@ function fdInfer(text, card){
 // Reports that already exist. Checked first so the portal does not fill with near-duplicates.
 const FD_REGISTRY = [
   { key: 'call-center-calls', mount: 'ms-call-card', functions: ['Performance Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], title: 'Call center calls', tab: 'dataScientist', tabLabel: 'Leads & Calls', subjects: ['channel'], needs: ['list', 'compare', 'number', 'trend'], words: ['call center', 'calls', 'call volume', 'call counts', 'inbound calls', 'direct calls', 'trade calls', 'group calls', 'service calls'] },
-  { key: 'consensus-drivers', mount: 'consensus-drivers', functions: ['Marketing','Media Science','Strategy'], roles: ['Analyst','Marketer','Executive'], title: 'Market Drivers: Verilume Consensus', tab: 'dataScientist', tabLabel: 'Verilume Consensus', subjects: ['account'], needs: ['list','compare'], words: ['verilume consensus','market drivers','macro economic','macroeconomic','geopolitical','competitive drivers','industry outlook','naics','economy'] },
+  { key: 'consensus-drivers', mount: 'consensus-drivers', functions: ['Marketing','Media Science','Strategy'], roles: ['Analyst','Marketer','Executive'], title: 'Market Drivers: Analyst Roundtable', tab: 'dataScientist', tabLabel: 'Analyst Roundtable', subjects: ['account'], needs: ['list','compare'], words: ['analyst roundtable','verilume consensus','market drivers','macro economic','macroeconomic','geopolitical','competitive drivers','industry outlook','naics','economy'] },
   { key: 'ga4-daily', mount: 'ga4-daily', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], title: 'Daily website traffic', tab: 'dataScientist', tabLabel: 'Google Analytics (GA4)', subjects: ['channel'], needs: ['list', 'compare', 'number'], words: ['daily website traffic', 'daily sessions', 'sessions by day', 'key events by day'] },
   { key: 'ga4-channels', mount: 'ga4-channels', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], title: 'Website traffic by channel', tab: 'dataScientist', tabLabel: 'Google Analytics (GA4)', subjects: ['channel'], needs: ['list', 'compare', 'number'], words: ['website traffic by channel', 'sessions by channel', 'channel group sessions'] },
   { key: 'ga4-campaigns', mount: 'ga4-campaigns', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], title: 'Website traffic by campaign', tab: 'dataScientist', tabLabel: 'Google Analytics (GA4)', subjects: ['channel'], needs: ['list', 'compare', 'number'], words: ['website campaigns', 'campaign sessions', 'source medium'] },
@@ -22787,7 +22787,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-sepack-223';
+const BUILD_STAMP = '2026-12-31-sepack-224';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -38861,7 +38861,7 @@ async function aicAsk(providerKey, question){
   }
   throw new Error('unknown provider');
 }
-// ---- Verilume Consensus: Market Drivers (2026-12-30) ----
+// ---- Analyst Roundtable (was Verilume Consensus): Market Drivers (2026-12-30) ----
 // The same industry brief goes to up to five models with web search on. Their drivers are grouped, and the counts
 // (consensus, split, outlier) are worked out here, not by a model. Only the industry and NAICS code are sent.
 createTableIfNeeded(`
@@ -38980,7 +38980,7 @@ async function cxRunDrivers(accountId, runId){
       catch (e){ console.warn('[consensus] ' + p[0] + ' did not answer:', e.message); return { provider: p[0], drivers: [] }; }
     }));
     const got = answers.filter(a => a.drivers.length);
-    if (got.length < CX_MIN_ANSWERS) return finish('failed', null, `Only ${got.length} of ${providers.length} models answered. At least ${CX_MIN_ANSWERS} are needed for a consensus.`);
+    if (got.length < CX_MIN_ANSWERS) return finish('failed', null, `Only ${got.length} of ${providers.length} models answered. At least ${CX_MIN_ANSWERS} are needed for the roundtable.`);
     const items = []; got.forEach((a, i) => a.drivers.forEach((d, j) => items.push(Object.assign({ id: `m${i + 1}.${j + 1}`, provider: a.provider }, d))));
     const groups = await cxGroup(items);
     if (!Array.isArray(groups) || !groups.length) return finish('failed', null, 'The answers could not be grouped.');
@@ -53568,7 +53568,7 @@ async function handleRequestInner(req, res) {
       if (!requireAccount(req, res, accountId)) return;
       if (req.method === 'POST'){
         const s = cxState(accountId);
-        if (!s.paid) return sendJson(res, 403, { error: 'Verilume Consensus is part of paid plans.' });
+        if (!s.paid) return sendJson(res, 403, { error: 'Analyst Roundtable is part of paid plans.' });
         if (!s.industry) return sendJson(res, 400, { error: 'Set your industry and NAICS code on Company Overview first.' });
         if (s.fresh) return sendJson(res, 429, { error: 'Market Drivers was updated in the last 24 hours.' });
         if (!s.running) cxStart(accountId);
