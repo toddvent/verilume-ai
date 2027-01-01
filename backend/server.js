@@ -22801,7 +22801,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-sepack-241';
+const BUILD_STAMP = '2026-12-31-sepack-242';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -29452,6 +29452,44 @@ function buildDirectTransactionsReport(accountId, from, to, now){
     notes.push('A month is explained when its direct share or direct transactions differ from the six months before by more than normal variation (about 95% confidence).');
   }
   return { months, categories, categoryRows, callClasses, findings, txFindings, drivers, notes, hasChannel: anyChannel, total: sumTx(months.map(m => m.key).filter(i => tx[i])) };
+}
+// ---- Media Mix: budget and campaigns by category (2027-01-01) ----
+function mediaMixGroup(name){
+  const k = String(name || '').toLowerCase();
+  if (/trade|b2b/.test(k)) return ['Other', 'Trade marketing'];
+  if (/international/.test(k)) return ['Other', 'International'];
+  if (/direct ?mail/.test(k)) return ['Direct Mail', 'Direct Mail'];
+  if (/e-?mail/.test(k)) return ['Digital', 'Email'];
+  if (/ctv|connected tv|\bott\b/.test(k)) return ['Video', 'CTV'];
+  if (/\botv\b|online video|youtube/.test(k)) return ['Video', 'OTV'];
+  if (/linear|television|\btv\b/.test(k)) return ['Video', 'Linear TV'];
+  if (/video/.test(k)) return ['Video', 'Video, type not given'];
+  if (/magazine/.test(k)) return ['Print', 'Magazines'];
+  if (/newspaper/.test(k)) return ['Print', 'Newspapers'];
+  if (/print|insert/.test(k)) return ['Print', 'Print, type not given'];
+  if (/search|\bsem\b/.test(k)) return ['Digital', 'Search'];
+  if (/social|meta|facebook|instagram/.test(k)) return ['Digital', 'Social'];
+  if (/display|programmatic|remarketing|retargeting/.test(k)) return ['Digital', 'Display'];
+  if (/partnership|affiliate/.test(k)) return ['Digital', 'Partnerships'];
+  if (/digital/.test(k)) return ['Digital', 'Digital, type not given'];
+  return ['Other', String(name || '').trim() || 'Not assigned'];
+}
+function buildMediaMix(accountId, yearIn){
+  const now = new Date().getUTCFullYear(), budget = {}, camp = {};
+  const add = (into, year, name, v) => { if (!year || !(v > 0)) return; const g = mediaMixGroup(name), y = into[year] || (into[year] = {}), k = g[0] + '\u0001' + g[1]; y[k] = (y[k] || 0) + v; };
+  try { sotBudgetLines(accountId).forEach(r => { if (r.working) add(budget, Number(r.year), r.verilumeCategory && !/total|unspecified/i.test(r.verilumeCategory) ? r.verilumeCategory : r.category, r.amount); }); } catch (e){ console.warn('[media-mix] budget:', e && e.message); }
+  const detailed = new Set();
+  db.prepare('SELECT d.*, c.startDate AS cStart FROM channel_planning_details d JOIN campaigns c ON c.id = d.campaignId WHERE c.accountId = ? AND COALESCE(c.isAdHoc, 0) = 0 AND COALESCE(c.cancelled, 0) = 0').all(accountId).forEach(r => {
+    detailed.add(aliasVal(r, 'campaignId'));
+    add(camp, Number(String(aliasVal(r, 'hitDate') || aliasVal(r, 'dropDate') || aliasVal(r, 'cStart') || '').slice(0, 4)), r.channel, Number(r.budget) || 0);
+  });
+  db.prepare('SELECT * FROM campaigns WHERE accountId = ? AND COALESCE(isAdHoc, 0) = 0 AND COALESCE(cancelled, 0) = 0').all(accountId).forEach(c => {
+    if (!detailed.has(c.id)) add(camp, Number(String(aliasVal(c, 'startDate') || '').slice(0, 4)), 'Not assigned to a channel', Number(c.budget) || 0);
+  });
+  const years = [...new Set(Object.keys(budget).concat(Object.keys(camp)).map(Number))].filter(y => y >= 2024 && y <= 2028).sort();
+  const year = years.indexOf(Number(yearIn)) >= 0 ? Number(yearIn) : years.indexOf(now) >= 0 ? now : (years[years.length - 1] || now);
+  const rows = o => Object.entries(o[year] || {}).map(([k, v]) => ({ category: k.split('\u0001')[0], sub: k.split('\u0001')[1], amount: v }));
+  return { year, years, budget: rows(budget), campaigns: rows(camp) };
 }
 function buildCampaignResultsReport(accountId, from, to){
   const num = v => (v == null || v === '' || !isFinite(Number(v))) ? null : Number(v);
@@ -55659,6 +55697,12 @@ Submit your response via the campaign_intake_turn tool.`;
       const q = new URL(req.url, 'http://x').searchParams;
       try { return sendJson(res, 200, buildDirectTransactionsReport(accountId, pdDay(q.get('from')), pdDay(q.get('to')))); }
       catch (e){ console.warn('[direct-transactions-report] failed:', e && e.message); return sendJson(res, 500, { error: "We're checking a process. Please check again in a few minutes." }); }
+    }
+    if (parts.length === 4 && parts[0] === 'api' && parts[1] === 'accounts' && parts[3] === 'media-mix' && req.method === 'GET'){
+      const accountId = decodeURIComponent(parts[2]);
+      if (!requireAccount(req, res, accountId)) return;
+      try { return sendJson(res, 200, buildMediaMix(accountId, new URL(req.url, 'http://x').searchParams.get('year'))); }
+      catch (e){ console.warn('[media-mix] failed:', e && e.message); return sendJson(res, 500, { error: "We're checking a process. Please check again in a few minutes." }); }
     }
     if (parts.length === 4 && parts[0] === 'api' && parts[1] === 'accounts' && parts[3] === 'campaign-results-report' && req.method === 'GET'){
       const accountId = decodeURIComponent(parts[2]);
