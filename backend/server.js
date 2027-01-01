@@ -22801,7 +22801,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-sepack-230';
+const BUILD_STAMP = '2026-12-31-sepack-231';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -38931,12 +38931,14 @@ function cxBalance(drivers){
   const total = up + down, net = total ? (up - down) / total : 0, hurtShare = total ? Math.round(100 * down / total) : 0;
   return { total, up, down, helpShare: total ? 100 - hurtShare : 0, hurtShare, vote: net >= 0.2 ? 1 : net <= -0.2 ? -1 : 0 };
 }
-// 0 to 100 for each type: the share of driver weight that helps. 50 is balanced. Worked out here, not by a model.
-const CX_INDEXES = [['industry', 'Industry Index'], ['economic', 'Economic Index'], ['geopolitical', 'Geopolitical Index'], ['competitive', 'Competitive Index']];
+// -100 (everything hurts) to +100 (everything helps): share of driver weight that helps minus the share that hurts. Worked out here, not by a model.
+// The industry includes what competitors are doing, so competitive drivers count toward it as well as toward their own line.
+const CX_INDEXES = [['industry', 'Industry Index', ['industry', 'competitive']], ['economic', 'Economic Index', ['economic']], ['geopolitical', 'Geopolitical Index', ['geopolitical']], ['competitive', 'Competitive Index', ['competitive']]];
 function cxIndexes(drivers){
   const one = (key, label, list) => { const b = cxBalance(list), counted = list.filter(d => d.effect === 'helps' || d.effect === 'hurts').length;
-    return { key, label, value: b.total ? b.helpShare : null, reading: !b.total ? null : b.vote > 0 ? 'Favorable' : b.vote < 0 ? 'Unfavorable' : 'Mixed', drivers: counted, disputed: list.length - counted }; };
-  return CX_INDEXES.map(c => one(c[0], c[1], drivers.filter(d => d.category === c[0]))).concat(one('overall', 'Overall Outlook', drivers));
+    const value = b.total ? b.helpShare - b.hurtShare : null;
+    return { key, label, value, reading: value == null ? null : value >= 20 ? 'Favorable' : value <= -20 ? 'Unfavorable' : 'Mixed', drivers: counted, disputed: list.length - counted }; };
+  return CX_INDEXES.map(c => one(c[0], c[1], drivers.filter(d => c[2].indexOf(d.category) >= 0))).concat(one('overall', 'Overall Outlook', drivers));
 }
 function cxTally(items, groups, answered){
   const byId = new Map(items.map(x => [x.id, x])), used = new Set(), out = [];
@@ -39029,8 +39031,9 @@ function cxState(accountId){
   }
   if (result) delete result.log;
   const paid = !!(account && account.paidTier && account.paidTier !== 'spark');
-  const fresh = !!(ok && Date.now() - Date.parse(ok.startedat) < 86400000);
-  return { industry: ind, paid, running, ranAt: ok ? ok.finishedat : null, result, error: last && last.status === 'failed' ? last.errortext : null, canRun: paid && !!ind && !running && !fresh, fresh };
+  const fresh = !!(ok && Date.now() - Date.parse(ok.startedat) < 86400000 && String(ok.resultjson || '').indexOf('"log":') >= 0);
+  const nextAt = fresh ? new Date(Date.parse(ok.startedat) + 86400000).toISOString() : null;
+  return { industry: ind, paid, running, ranAt: ok ? ok.finishedat : null, result, error: last && last.status === 'failed' ? last.errortext : null, canRun: paid && !!ind && !running && !fresh, fresh, nextAt };
 }
 function cxStart(accountId){
   const id = 'cx_' + require('crypto').randomBytes(9).toString('hex');
