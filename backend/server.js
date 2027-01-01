@@ -22037,7 +22037,7 @@ function getCampaignDailyMedia(accountId){
   const rows = db.prepare(`
     SELECT li.category AS category, li.spend AS spend, li.reach AS reach, li.impressions AS impressions, c.startDate AS startDate, c.endDate AS endDate
     FROM campaign_mmm_line_items li JOIN campaigns c ON c.id = li.campaignId
-    WHERE c.accountId = ? AND c.isAdHoc = 0 AND c.startDate IS NOT NULL AND c.startDate != ''
+    WHERE c.accountId = ? AND c.isAdHoc = 0 AND COALESCE(c.cancelled, 0) = 0 AND c.startDate IS NOT NULL AND c.startDate != ''
   `).all(accountId);
   const byCat = {};
   rows.forEach(r => {
@@ -22811,7 +22811,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-sepack-252';
+const BUILD_STAMP = '2026-12-31-sepack-253';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -29014,7 +29014,8 @@ function r1Data(accountId, opts){
       if (Number(t.impressions) > 0) D.spendImp[k] = (D.spendImp[k] || 0) + Number(t.impressions); });
     // Where the impressions came from, for the note on the report.
     const manualKeys = new Set();
-    (eff.manualRows || []).forEach(r => { manualKeys.add(r.periodLabel + '||' + r.channel); const v = Number(r.impressions); if (v > 0) D.impHistory[r.periodLabel] = (D.impHistory[r.periodLabel] || 0) + v; });
+    D.histSpend = {};
+    (eff.manualRows || []).forEach(r => { if (Number(r.spend) > 0) D.histSpend[r.periodLabel] = true; manualKeys.add(r.periodLabel + '||' + r.channel); const v = Number(r.impressions); if (v > 0) D.impHistory[r.periodLabel] = (D.impHistory[r.periodLabel] || 0) + v; });
     (eff.digitalTotals || []).forEach(d => { const k = d.year + '-' + String(d.month).padStart(2, '0'); const v = Number(d.impressions); if (v > 0 && !manualKeys.has(k + '||' + d.channel)) D.impAgency[k] = (D.impAgency[k] || 0) + v; });
   } catch (e){ console.warn('[report-1] media spend:', e.message); }
   // Campaigns: budget and impressions. Results where they are loaded, otherwise what was planned.
@@ -29100,23 +29101,29 @@ function r1Window(D, from, to, view){
   const leadPlan = [plan.value, plan.growth, plan.prospect, plan.calls].filter(v => v != null);   // the lead total includes calls
   if (leadPlan.length) plan.leads = leadPlan.reduce((a, b) => a + b, 0);
   const a = {};
-  // Spend, month by month. Spend on file (campaigns, agency actuals, uploaded historical spend; campaign budgets where none of
-  // those exist) is used, unless it differs from the marketing budget by more than 5%, in which case the budget is used.
+  // Spend, month by month (Todd, 2027-01-01): the campaign spend entered, cancelled campaigns excluded. A month with
+  // uploaded spend history uses that history (which already includes campaign results). The budget stands in only where
+  // neither exists, and it is never set in place of spend that was entered.
   let spend = null, impressions = null, monthsWithSpend = 0, monthsFromBudget = 0;
   for (let y = Number(from.slice(0, 4)), m = Number(from.slice(5, 7)); y + '-' + String(m).padStart(2, '0') <= to.slice(0, 7); ){
     const k = y + '-' + String(m).padStart(2, '0'), ma = k + '-01', mb = k + '-' + String(r1Dim(y, m)).padStart(2, '0');
     const share = r1MonthShare(y, m, from, to);
+    // Campaigns count for the days of theirs that fall inside the dates, so a short window shows what runs in it.
     let cb = null, ci = null;
+    const wa = from > ma ? from : ma, wb = to < mb ? to : mb;
     D.camps.forEach(c => {
-      const lo = c.s > ma ? c.s : ma, hi = c.e < mb ? c.e : mb; if (lo > hi) return;
+      if (c.budget != null && c.s <= mb && c.e >= ma && cb == null) cb = 0;   // campaigns are on file this month, even if none run on these days
+      const lo = c.s > wa ? c.s : wa, hi = c.e < wb ? c.e : wb; if (lo > hi) return;
       const sh = (pdDaysBetween(lo, hi) + 1) / c.days;
       if (c.budget != null) cb = (cb || 0) + c.budget * sh;
       if (c.imp != null) ci = (ci || 0) + c.imp * sh;
     });
-    const { used, useBudget } = r1SpendRule(D.spend[k] != null ? D.spend[k] : cb, D.work[k] > 0 ? D.work[k] : null);
-    const imp = D.spendImp[k] != null ? D.spendImp[k] : ci;
-    if (share > 0 && used != null){ spend = (spend || 0) + used * share; monthsWithSpend++; if (useBudget) monthsFromBudget++; }
-    if (share > 0 && imp != null) impressions = (impressions || 0) + imp * share;
+    const hist = (D.histSpend && D.histSpend[k] && D.spend[k] != null) || (cb == null && D.spend[k] != null);
+    const onFile = hist ? D.spend[k] * share : cb;
+    const useBudget = onFile == null && D.work[k] > 0, used = useBudget ? D.work[k] * share : onFile;
+    const imp = D.spendImp[k] != null ? D.spendImp[k] * share : ci;
+    if (share > 0 && used != null){ spend = (spend || 0) + used; monthsWithSpend++; if (useBudget) monthsFromBudget++; }
+    if (share > 0 && imp != null) impressions = (impressions || 0) + imp;
     m++; if (m > 12){ m = 1; y++; }
   }
   a.budget = spend;
@@ -29139,12 +29146,6 @@ function r1Window(D, from, to, view){
   const div = (x, y) => (x == null || y == null || !(y > 0)) ? null : x / y;
   const kpis = o => ({ cpi: div(o.budget, o.impressions) == null ? null : div(o.budget, o.impressions) * 1000, cpu: div(o.budget, o.users), cpe: div(o.budget, o.engaged), cpl: div(o.budget, o.leads), cpc: div(o.budget, o.calls), cpt: div(o.budget, o.transactions), roas: div(o.revenue, o.budget) });
   return { actual: Object.assign(a, kpis(a)), plan: Object.assign(plan, kpis(plan)), daysWithData, monthsWithSpend, monthsFromBudget };
-}
-const R1_BUDGET_VARIANCE = 0.05;
-// Spend on file is used unless it differs from the loaded marketing budget by more than 5%; then the budget is used.
-function r1SpendRule(onFile, budget){
-  const useBudget = budget != null && (onFile == null || Math.abs(onFile - budget) / budget > R1_BUDGET_VARIANCE);
-  return { used: useBudget ? budget : onFile, useBudget };
 }
 function r1Corr(a, b){
   if (a.length < 3) return null;
@@ -29231,7 +29232,7 @@ function r1Story(D, from, end){
   const shown = rows.filter(r => r.month >= from.slice(0, 7));
   const fromBudget = shown.filter(r => r.fromBudget).length;
   const method = [
-    'Spend: each month uses the media spend on file (campaigns and uploaded spend history; agency figures with no campaign are not counted). Where that differs from your marketing budget by more than 5%, or there is no spend on file, the working media budget is used.' + (shown.length ? ' ' + fromBudget + ' of the ' + shown.length + ' months on your dates use the budget.' : ''),
+    'Spend: each month uses the campaign spend entered, with cancelled campaigns left out, or your uploaded spend history where you have it (agency figures with no campaign are not counted). The working media budget is used only for months with no spend on file.' + (shown.length ? ' ' + fromBudget + ' of the ' + shown.length + ' months on your dates use the budget.' : ''),
     'Trend: the chart follows your selected dates. Each point is one month, and the total at the right is for those months, set against the annual plan where one is on file. The month in progress is shown to date and is not used to read the delay.' + (pattern.status === 'found' && pattern.lagDays ? ' The shaded areas show a 90-day spend window and the revenue window that follows it.' : ''),
     'History: the delay is read from ' + pattern.monthsWithBoth + ' months' + (patternSpan ? ', ' + patternSpan : '') + ', because a pattern needs at least 12.' + (budgetYears.size ? ' Years with no monthly budget on file are left out.' : ''),
     'Delay: we compare each month\'s spend with revenue 0, 30, 60 and 90 days later and report a pattern only when it is unlikely to be chance' + (pattern.seasonChecked ? ' and it holds against the same months a year earlier.' : '. With less than two years of history, season and spend cannot be fully separated.'),
@@ -29642,7 +29643,7 @@ function buildReport1(accountId, from, to, view, cmpFrom, cmpTo){
     const total = cur.actual.impressions || 0, camp = Math.max(0, total - src.agency - src.history);
     const n = v => Math.round(v).toLocaleString('en-US');
     const parts = [['agency digital reports', src.agency], ['uploaded media history', src.history], ['campaigns', camp]].filter(x => x[1] >= 1).map(x => n(x[1]) + ' from ' + x[0]);
-    out.story.method.push('Impressions: ' + (parts.length ? parts.join(', ') + ', on your selected dates.' : 'none are on file for your selected dates.') + ' Budgets carry no impressions, so any channel without a report or campaign is missing and cost per impression reads high.');
+    out.story.method.push('Impressions: ' + (parts.length ? parts.join(', ') + ', on your selected dates.' : 'none are on file for your selected dates.') + ' Campaign impressions without loaded results are planned, not delivered. Budgets carry no impressions, so any channel without a report or campaign is missing and cost per impression reads high.');
   }
   if (out.transactionsThrough){
     out.lines.forEach(x => { if (['transactions', 'cpt', 'revenue', 'roas'].indexOf(x.key) >= 0) x.through = out.transactionsThrough; });
