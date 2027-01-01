@@ -12727,57 +12727,69 @@ window.vzFixTitle=function(){try{if(vz.mode==="mount"&&vz.mountKey&&(keyLike(vz.
   var seq = 0;
   var num = function(v){ return v == null ? 'Not loaded' : Math.round(v).toLocaleString('en-US'); };
   var pct = function(v){ return v == null ? 'n/a' : (v * 100).toFixed(1) + '%'; };
-  function chart(months){
-    var rows = months.filter(function(m){ return m.direct != null; }); if (!rows.length) return '';
-    var max = Math.max.apply(null, rows.map(function(m){ return m.direct; })) || 1, W = 900, H = 220, step = W / rows.length, every = Math.ceil(rows.length / 12);
-    var bars = rows.map(function(m, i){
-      var h = Math.max(2, m.direct / max * 125), x = i * step + step * 0.18, w = step * 0.64, mid = i * step + step / 2;
-      return '<g><title>' + _0(m.label + ': ' + num(m.direct) + ' direct, ' + pct(m.share) + ' of sales and marketing') + '</title><rect x="' + x + '" y="' + (190 - h) + '" width="' + w + '" height="' + h + '" rx="3" fill="#14213D"' + (m.toDate ? ' opacity="0.45"' : '') + '/></g>' +
-        (i % every === 0 ? '<text x="' + mid + '" y="' + (184 - h) + '" text-anchor="middle" font-size="11" fill="#14213D">' + pct(m.share) + '</text><text x="' + mid + '" y="208" text-anchor="middle" font-size="11" fill="#595647">' + _0(m.label.slice(0, 3) + " '" + m.label.slice(-2)) + '</text>' : '');
+  // US engaged website users as a line. Same month positions as the leads and calls chart below it.
+  function line(months){
+    var title = '<div class="strat-sub" style="font-weight:600;color:#14213D;margin:18px 0 4px;">US engaged website users by month</div>';
+    var vals = months.map(function(m){ return m.usEngaged; }).filter(function(v){ return v != null; });
+    if (!vals.length) return title + '<p class="strat-empty">Data Has Not Been Added: Google Analytics location data for these dates.</p>';
+    var max = Math.max.apply(null, vals) || 1, W = 900, H = 230, step = W / months.length, every = Math.ceil(months.length / 12);
+    var pt = months.map(function(m, i){ return m.usEngaged == null ? null : { x: i * step + step / 2, y: 196 - m.usEngaged / max * 162, m: m }; });
+    var solid = '', dash = '', prev = null;
+    pt.forEach(function(p){ if (!p){ prev = null; return; } if (p.m.toDate && prev) dash += 'M' + prev.x + ' ' + prev.y + 'L' + p.x + ' ' + p.y; else solid += (prev ? 'L' : 'M') + p.x + ' ' + p.y; prev = p; });
+    var marks = months.map(function(m, i){
+      var p = pt[i], mid = i * step + step / 2;
+      return (p ? '<g><title>' + _0(m.label + (m.toDate ? ' (to date)' : '') + ': ' + num(m.usEngaged)) + '</title><circle cx="' + p.x + '" cy="' + p.y + '" r="4" fill="' + (m.toDate ? '#FFFFFF' : '#1F685C') + '" stroke="#1F685C" stroke-width="2"/></g>' : '') +
+        (i % every === 0 ? (p ? '<text x="' + p.x + '" y="' + (p.y - 10) + '" text-anchor="middle" font-size="11" fill="#14213D">' + num(m.usEngaged) + '</text>' : '') + '<text x="' + mid + '" y="220" text-anchor="middle" font-size="11" fill="#595647">' + _0(m.label.slice(0, 3) + " '" + m.label.slice(-2)) + '</text>' : '');
     }).join('');
-    var usd = function(v){ return '$' + Math.round(v).toLocaleString('en-US'); };
-    var pv = rows.map(function(m){ return m.perGuest; }).filter(function(v){ return v != null; }), lo = Math.min.apply(null, pv), span = (Math.max.apply(null, pv) - lo) || 1;
-    var pts = rows.map(function(m, i){ return m.perGuest == null ? null : { x: i * step + step / 2, y: 40 - (m.perGuest - lo) / span * 24, m: m, i: i }; });
-    var path = '', open = false; pts.forEach(function(p){ if (!p){ open = false; return; } path += (open ? 'L' : 'M') + p.x + ' ' + p.y; open = true; });
-    var line = !pv.length ? '' : '<path d="' + path + '" fill="none" stroke="#C9932E" stroke-width="2.5"/>' + pts.map(function(p){ return !p ? '' : '<g><title>' + _0(p.m.label + (p.m.toDate ? ' (to date)' : '') + ': ' + usd(p.m.perGuest) + ' gross revenue per direct guest, per trip') + '</title><circle cx="' + p.x + '" cy="' + p.y + '" r="4" fill="' + (p.m.toDate ? '#FFFFFF' : '#C9932E') + '" stroke="#C9932E" stroke-width="2"/></g>' + (p.i % every === 0 ? '<text x="' + p.x + '" y="' + (p.y - 8) + '" text-anchor="middle" font-size="11" font-weight="600" fill="#8A6314">' + usd(p.m.perGuest) + '</text>' : ''); }).join('');
-    var key = '<div class="strat-sub" style="margin:0 0 6px;"><span style="display:inline-block;width:11px;height:11px;border-radius:2px;background:#14213D;margin-right:6px;"></span>Direct transactions, labelled with share<span style="display:inline-block;width:18px;height:3px;background:#C9932E;margin:0 6px 3px 16px;"></span>Average gross revenue per direct guest, per trip</div>';
-    return '<div class="strat-sub" style="font-weight:600;color:#14213D;margin:14px 0 4px;">Direct transactions by month, with share of sales and marketing</div>' + key + '<svg viewBox="0 0 ' + W + ' ' + H + '" width="100%" role="img" aria-label="Direct transactions by month with average gross revenue per guest">' + bars + line + '</svg>';
+    return title + '<svg viewBox="0 0 ' + W + ' ' + H + '" width="100%" role="img" aria-label="US engaged website users by month"><line x1="0" y1="196" x2="' + W + '" y2="196" stroke="#E4E0D3"/><path d="' + solid + '" fill="none" stroke="#1F685C" stroke-width="2.5"/>' + (dash ? '<path d="' + dash + '" fill="none" stroke="#1F685C" stroke-width="2" stroke-dasharray="5 5"/>' : '') + marks + '</svg>';
   }
   function table(head, rows){
     return '<div style="overflow-x:auto;margin:12px 0 0;"><table class="strat-table" style="width:100%;"><thead><tr>' + head.map(function(h, i){ return '<th style="text-align:' + (i ? 'right' : 'left') + ';">' + _0(h) + '</th>'; }).join('') + '</tr></thead><tbody>' +
       rows.map(function(r){ return '<tr>' + r.map(function(c, i){ return '<td style="text-align:' + (i ? 'right' : 'left') + ';white-space:nowrap;">' + _0(c) + '</td>'; }).join('') + '</tr>'; }).join('') + '</tbody></table></div>';
   }
   function stack(months, cats){
-    var keys = ['Direct calls'].concat(cats), colors = ['#B8512F', '#14213D', '#C9932E', '#1F685C', '#8A8672', '#D9CFB8'];
+    var keys = ['Calls'].concat(cats), colors = ['#B8512F', '#14213D', '#C9932E', '#1F685C', '#8A8672', '#D9CFB8'];
     var val = function(m, k, i){ var v = i ? m.leads[k] : m.calls; return v == null ? 0 : v; };
     var total = function(m){ return keys.reduce(function(s, k, i){ return s + val(m, k, i); }, 0); };
-    var rows = months.filter(function(m){ return total(m) > 0; }); if (!rows.length) return '';
+    var rows = months; if (!rows.some(function(m){ return total(m) > 0; })) return '';
     var max = Math.max.apply(null, rows.map(total)), W = 900, H = 320, step = W / rows.length, every = Math.ceil(rows.length / 12);
     var bars = rows.map(function(m, i){
       var x = i * step + step * 0.18, w = step * 0.64, mid = i * step + step / 2, y = 272;
       var segs = keys.map(function(k, j){ var v = val(m, k, j); if (!v) return ''; var h = v / max * 245; y -= h; return '<rect x="' + x + '" y="' + y + '" width="' + w + '" height="' + h + '" fill="' + colors[j % colors.length] + '"/>'; }).join('');
       var tip = m.label + (m.toDate ? ' (to date)' : '') + ': ' + keys.map(function(k, j){ var v = j ? m.leads[k] : m.calls; return k + (j ? ' leads ' : ' ') + num(v); }).join(', ') + '. Total ' + num(total(m));
       return '<g><title>' + _0(tip) + '</title><g' + (m.toDate ? ' opacity="0.45"' : '') + '>' + segs + '</g>' +
-        (i % every === 0 ? '<text x="' + mid + '" y="' + (y - 6) + '" text-anchor="middle" font-size="11" fill="#14213D">' + num(total(m)) + '</text><text x="' + mid + '" y="290" text-anchor="middle" font-size="11" fill="#595647">' + _0(m.label.slice(0, 3) + " '" + m.label.slice(-2)) + '</text><text x="' + mid + '" y="308" text-anchor="middle" font-size="11" fill="#B8512F">' + (m.calls == null ? '' : num(m.calls) + ' calls') + '</text>' : '') + '</g>';
+        (i % every === 0 ? (total(m) ? '<text x="' + mid + '" y="' + (y - 6) + '" text-anchor="middle" font-size="11" fill="#14213D">' + num(total(m)) + '</text>' : '') + '<text x="' + mid + '" y="290" text-anchor="middle" font-size="11" fill="#595647">' + _0(m.label.slice(0, 3) + " '" + m.label.slice(-2)) + '</text><text x="' + mid + '" y="308" text-anchor="middle" font-size="11" fill="#B8512F">' + (m.calls == null ? '' : num(m.calls) + ' calls') + '</text>' : '') + '</g>';
     }).join('');
     var legend = keys.map(function(k, j){ return '<span style="display:inline-flex;align-items:center;gap:6px;margin-right:14px;"><span style="width:11px;height:11px;border-radius:2px;background:' + colors[j % colors.length] + ';"></span>' + _0(j ? k + ' leads' : k) + '</span>'; }).join('');
-    return '<div class="strat-sub" style="font-weight:600;color:#14213D;margin:22px 0 4px;">Leads and direct calls by month</div><div class="strat-sub" style="margin:0 0 6px;">' + legend + '</div><svg viewBox="0 0 ' + W + ' ' + H + '" width="100%" role="img" aria-label="Leads and direct calls by month, stacked">' + bars + '</svg>';
+    return '<div class="strat-sub" style="font-weight:600;color:#14213D;margin:22px 0 4px;">Leads and calls by month</div><div class="strat-sub" style="margin:0 0 6px;">' + legend + '</div><svg viewBox="0 0 ' + W + ' ' + H + '" width="100%" role="img" aria-label="Leads and calls by month, stacked">' + bars + '</svg>';
   }
   function load(){
     var body = document.getElementById('dtBody'); if (!body) return;
     var w = typeof vzRangeObj === 'function' ? vzRangeObj() : null, my = ++seq;
     zo(Ko + '/api/accounts/' + encodeURIComponent(state.companyId) + '/direct-transactions-report' + (w ? '?from=' + w.from + '&to=' + w.to : '')).then(function(r){ return r.json().then(function(d){ if (!r.ok) throw new Error(d.error || 'The report did not load.'); return d; }); }).then(function(d){
       var el = document.getElementById('dtBody'); if (!el || my !== seq) return;
-      if (!d.total.all && !d.categories.length){ el.innerHTML = '<p class="strat-empty">No transactions or leads in these dates.</p>'; return; }
-      var t = d.total, c = d.categories;
-      var kpi = d.hasChannel && t.all ? '<p class="strat-reading" style="margin:0;"><b>' + num(t.direct) + '</b> direct transactions, <b>' + pct(t.direct / t.all) + '</b> of ' + num(t.all) + ' sales and marketing transactions.</p>' : '';
-      var list = d.findings.length ? '<h3 style="margin:16px 0 6px;">What this shows</h3><ul style="margin:0;padding-left:18px;">' + d.findings.map(function(f){ return '<li style="margin-bottom:4px;">' + _0(f) + '</li>'; }).join('') + '</ul>' : '';
+      var c = d.categories, cl = d.callClasses || [];
+      var sum = function(f){ var have = d.months.filter(function(m){ return f(m) != null; }); return have.length ? have.reduce(function(a, m){ return a + f(m); }, 0) : null; };
+      var leadsOf = function(m){ var v = c.filter(function(x){ return m.leads[x] != null; }); return v.length ? v.reduce(function(a, x){ return a + m.leads[x]; }, 0) : null; };
+      var users = sum(function(m){ return m.usEngaged; }), leads = sum(leadsOf), calls = sum(function(m){ return m.calls; });
+      if (!d.total.all && users == null && leads == null && calls == null){ el.innerHTML = '<p class="strat-empty">Data Has Not Been Added for these dates.</p>'; return; }
+      var t = d.total;
+      var fig = function(label, v){ return '<div><div class="strat-sub" style="margin:0;">' + label + '</div><div style="font-size:' + (v == null ? '14px' : '26px') + ';font-weight:600;color:#14213D;">' + (v == null ? 'Data Has Not Been Added' : num(v)) + '</div></div>'; };
+      var kpi = '<div style="display:flex;flex-wrap:wrap;gap:36px;margin:0 0 4px;">' + fig('US engaged website users', users) + fig('Leads', leads) + fig('Calls', calls) + '</div>';
+      var bullets = function(h, a){ return a && a.length ? '<h3 style="margin:16px 0 6px;">' + h + '</h3><ul style="margin:0;padding-left:18px;">' + a.map(function(f){ return '<li style="margin-bottom:4px;">' + _0(f) + '</li>'; }).join('') + '</ul>' : ''; };
       var why = (d.drivers || []).map(function(x){ var k = /^([A-Za-z]{3} \d{4}): (.*)$/.exec(x.headline) || []; return vlInsightLine({ month: x.month || k[1] || '', items: [{ headline: k[2] ? k[2].charAt(0).toUpperCase() + k[2].slice(1) : x.headline, points: x.points }] }); }).join('');
-      var monthly = table(['Month', 'Direct transactions', 'Sales and marketing transactions', 'Direct share'].concat(c.map(function(x){ return x + ' leads'; }), ['Direct calls', 'Leads and calls', 'Gross revenue per direct guest']),
-        d.months.map(function(m){ return [m.label + (m.toDate ? ' (to date)' : ''), d.hasChannel ? num(m.direct) : 'n/a', num(m.all), pct(m.share)].concat(c.map(function(x){ return num(m.leads[x]); }), [num(m.calls), num(c.reduce(function(a, x){ return a + (m.leads[x] || 0); }, m.calls || 0)), m.perGuest == null ? 'n/a' : '$' + Math.round(m.perGuest).toLocaleString('en-US')]); }));
+      var split = cl.length > 1 ? cl : [];
+      var monthly = table(['Month', 'US engaged website users'].concat(c.map(function(x){ return x + ' leads'; }), split.map(function(k){ return k.label + ' calls'; }), ['Calls', 'Leads and calls', 'Direct transactions', 'Sales and marketing transactions', 'Direct share', 'Gross revenue per direct guest']),
+        d.months.map(function(m){ var l = leadsOf(m); return [m.label + (m.toDate ? ' (to date)' : ''), num(m.usEngaged)].concat(c.map(function(x){ return num(m.leads[x]); }), split.map(function(k){ return num(m.calls == null ? null : (m.callsByClass[k.class] || 0)); }), [num(m.calls), num(l == null && m.calls == null ? null : (l || 0) + (m.calls || 0)), d.hasChannel ? num(m.direct) : 'n/a', num(m.all), pct(m.share), m.perGuest == null ? 'n/a' : '$' + Math.round(m.perGuest).toLocaleString('en-US')]); }));
       var cats = c.length ? '<h3 style="margin:16px 0 0;">Leads by category, complete months</h3>' + table(['Category', 'Leads', 'Booked', 'Share booked', 'Leads a year earlier', 'Share booked a year earlier'],
         d.categoryRows.map(function(r){ return [r.category, num(r.leads), r.booked == null ? 'Not loaded' : num(r.booked), pct(r.rate), r.priorLeads == null ? 'n/a' : num(r.priorLeads), pct(r.priorRate)]; })) : '';
-      el.innerHTML = kpi + why + (d.hasChannel ? chart(d.months) : '') + stack(d.months, c) + list + monthly + cats + d.notes.map(function(n){ return '<p class="strat-sub" style="margin:8px 0 0;">' + _0(n) + '</p>'; }).join('');
+      var tx = d.hasChannel && t.all ? '<p class="strat-reading" style="margin:16px 0 0;"><b>' + num(t.direct) + '</b> direct transactions, <b>' + pct(t.direct / t.all) + '</b> of ' + num(t.all) + ' sales and marketing transactions.</p>' : '';
+      var open = !!window.dtDetail;
+      el.innerHTML = kpi + line(d.months) + stack(d.months, c) + bullets('What this shows', d.findings) +
+        '<div style="margin:18px 0 0;"><button type="button" id="dtMore" class="btn-ghost" aria-expanded="' + open + '">' + (open ? 'Hide Report Details' : 'View Report Details') + '</button></div>' +
+        '<div id="dtDetail"' + (open ? '' : ' hidden') + '>' + monthly + cats + tx + bullets('Transactions', d.txFindings) + why + d.notes.map(function(n){ return '<p class="strat-sub" style="margin:8px 0 0;">' + _0(n) + '</p>'; }).join('') + '</div>';
+      var b = document.getElementById('dtMore');
+      b.onclick = function(){ var box = document.getElementById('dtDetail'), on = box.hidden; box.hidden = !on; window.dtDetail = on; b.setAttribute('aria-expanded', on); b.textContent = on ? 'Hide Report Details' : 'View Report Details'; };
     }).catch(function(e){ var el = document.getElementById('dtBody'); if (el) el.innerHTML = '<p class="strat-empty">' + _0(e.message) + '</p>'; });
   }
   A1['direct-transactions'] = { html: function(){ return '<div class="strat-card"><div class="strat-head"><h2>Demand Trends</h2></div><div id="dtBody"><p class="strat-empty">Loading…</p></div></div>'; }, init: load };

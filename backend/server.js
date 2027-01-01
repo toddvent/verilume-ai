@@ -22801,7 +22801,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-sepack-238';
+const BUILD_STAMP = '2026-12-31-sepack-239';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -29354,18 +29354,33 @@ function buildDirectTransactionsReport(accountId, from, to, now){
   });
   const rank = c => { const k = ['high value', 'growth', 'prospect', 'registration'].indexOf(c.toLowerCase()); return k < 0 ? 9 : k; };
   const categories = [...cats].sort((a, b) => rank(a) - rank(b) || a.localeCompare(b));
-  // 2026-12-30: direct consumer calls by month, stacked with the leads.
-  const calls = {};
-  try { db.prepare("SELECT * FROM account_call_counts WHERE account_id = ? AND provider = 'ringcentral'").all(accountId).forEach(r => {
-    if ((r.channel_class || callChannelClass(r.skill)) !== 'dtc') return;
-    const i = Number(r.year) * 12 + Number(r.month) - 1; calls[i] = (calls[i] || 0) + (Number(r.calls) || 0);
+  // 2026-12-31: calls by month for every call category the client checked to count in demand reports.
+  const calls = {}, byClass = {}, classSeen = new Set();
+  let use = [];
+  try { use = callUseSettings(accountId).demand; db.prepare("SELECT * FROM account_call_counts WHERE account_id = ? AND provider = 'ringcentral'").all(accountId).forEach(r => {
+    const cl = r.channel_class || callChannelClass(r.skill); if (use.indexOf(cl) < 0) return;
+    const i = Number(r.year) * 12 + Number(r.month) - 1, n = Number(r.calls) || 0; calls[i] = (calls[i] || 0) + n;
+    const m = byClass[i] || (byClass[i] = {}); m[cl] = (m[cl] || 0) + n; if (i >= lo && i <= hi) classSeen.add(cl);
   }); } catch (e){ console.warn('[direct-transactions-report] calls:', e && e.message); }
+  const callClasses = use.filter(c => classSeen.has(c)).map(c => ({ class: c, label: CALL_CLASS_LABELS[c] || c }));
+  // 2026-12-31: engaged website visits from the United States, by month. The location-filter set is used where it is stored, else device and location.
+  const us = {};
+  try {
+    const pad = i => Math.floor(i / 12) + '-' + String(i % 12 + 1).padStart(2, '0');
+    [['device_geo', 'd2'], ['geo_daily', 'd1']].forEach(k => {
+      db.prepare(`SELECT day, SUM(m2) AS e FROM account_ga4_detail WHERE accountid = ? AND kind = '${k[0]}' AND ${k[1]} = 'United States' AND day >= ? AND day <= ? GROUP BY day`).all(accountId, pad(lo - 12) + '-01', pad(hi) + '-31').forEach(r => {
+        const day = String(r.day).slice(0, 10), i = Number(day.slice(0, 4)) * 12 + Number(day.slice(5, 7)) - 1;
+        (us[i] || (us[i] = {}))[day] = Number(r.e) || 0;
+      });
+    });
+    Object.keys(us).forEach(i => { us[i] = Object.values(us[i]).reduce((a, b) => a + b, 0); });
+  } catch (e){ console.warn('[direct-transactions-report] website:', e && e.message); }
   const months = [];
   for (let i = lo; i <= hi; i++){
     const a = tx[i], l = leads[i] || {};
     months.push({ key: i, label: label(i), toDate: i === nowI, direct: a ? a.direct.size : null, all: a ? a.all.size : null,
       share: a && a.all.size && anyChannel ? a.direct.size / a.all.size : null,
-      leads: categories.reduce((o, c) => { o[c] = l[c] ? l[c].leads : null; return o; }, {}) , calls: calls[i] == null ? null : calls[i], perGuest: a && a.dg && anyChannel ? a.drv / a.dg : null });
+      leads: categories.reduce((o, c) => { o[c] = l[c] ? l[c].leads : null; return o; }, {}), calls: calls[i] == null ? null : calls[i], callsByClass: byClass[i] || {}, usEngaged: us[i] == null ? null : us[i], perGuest: a && a.dg && anyChannel ? a.drv / a.dg : null });
   }
   // Comparisons use complete months only, against the same months a year earlier.
   const done = months.filter(m => m.key < nowI);
@@ -29376,21 +29391,34 @@ function buildDirectTransactionsReport(accountId, from, to, now){
   const pct = x => (x * 100).toFixed(1) + '%', num = x => Math.round(x).toLocaleString('en-US'), usd = x => '$' + num(x);
   const chg = (a, b) => (a >= b ? 'up ' : 'down ') + Math.abs(Math.round((a / b - 1) * 100)) + '%';
   const span = keys => keys.length ? label(keys[0]) + (keys.length > 1 ? ' to ' + label(keys[keys.length - 1]) : '') : '';
-  const findings = [];
+  const findings = [], txFindings = [];
   if (anyChannel && cur.all){
     let s = 'Direct was ' + pct(cur.direct / cur.all) + ' of sales and marketing transactions (' + num(cur.direct) + ' of ' + num(cur.all) + '), ' + span(curKeys) + '.';
     if (prior && prior.all){
       s += ' A year earlier it was ' + pct(prior.direct / prior.all) + '.';
       if (prior.direct > 0 && prior.all - prior.direct > 0) s += ' Direct transactions are ' + chg(cur.direct, prior.direct) + ' and all other transactions are ' + chg(cur.all - cur.direct, prior.all - prior.direct) + '.';
     }
-    findings.push(s);
+    txFindings.push(s);
     const shares = done.filter(m => m.share != null);
     if (shares.length >= 3){
       const sorted = shares.slice().sort((a, b) => a.share - b.share);
-      findings.push('Direct share ran from ' + pct(sorted[0].share) + ' (' + sorted[0].label + ') to ' + pct(sorted[sorted.length - 1].share) + ' (' + sorted[sorted.length - 1].label + ').');
+      txFindings.push('Direct share ran from ' + pct(sorted[0].share) + ' (' + sorted[0].label + ') to ' + pct(sorted[sorted.length - 1].share) + ' (' + sorted[sorted.length - 1].label + ').');
     }
-    if (cur.direct >= 10 && cur.all - cur.direct >= 10) findings.push('The average direct transaction was ' + usd(cur.drv / cur.direct) + '. All other sales and marketing transactions averaged ' + usd((cur.rv - cur.drv) / (cur.all - cur.direct)) + '.');
+    if (cur.direct >= 10 && cur.all - cur.direct >= 10) txFindings.push('The average direct transaction was ' + usd(cur.drv / cur.direct) + '. All other sales and marketing transactions averaged ' + usd((cur.rv - cur.drv) / (cur.all - cur.direct)) + '.');
   }
+  // Demand findings: complete months with data, against the same months a year earlier.
+  const yoy = (name, series) => {
+    const keys = done.map(m => m.key).filter(i => series[i] != null); if (!keys.length) return;
+    const a = keys.reduce((t, i) => t + series[i], 0);
+    let s = name + ' were ' + num(a) + ', ' + span(keys) + '.';
+    if (keys.every(i => series[i - 12] != null)){ const b = keys.reduce((t, i) => t + series[i - 12], 0); if (b > 0) s += ' That is ' + chg(a, b) + ' on the same months a year earlier.'; }
+    findings.push(s);
+  };
+  const leadTotals = {};
+  Object.keys(leads).forEach(i => { leadTotals[i] = Object.values(leads[i]).reduce((t, x) => t + x.leads, 0); });
+  yoy('US engaged website users', us);
+  yoy('Leads', leadTotals);
+  yoy('Calls counted as demand', calls);
   const doneKeys = done.map(m => m.key);
   const categoryRows = categories.map(c => {
     const have = doneKeys.filter(i => leads[i] && leads[i][c]);
@@ -29416,13 +29444,14 @@ function buildDirectTransactionsReport(accountId, from, to, now){
   if (months.some(m => m.toDate)) notes.push(label(nowI) + ' is month to date and is left out of the comparisons.');
   notes.push('Transactions are counted by booking month. Charter and unticked bookings are left out.');
   notes.push('Leads are all leads by category, not only those that booked direct. Recent leads have had less time to book.');
-  notes.push('Direct calls are direct consumer reservation calls from the call center file. Trade, group and existing reservation calls are left out.' + (months.some(m => m.calls == null) ? ' Months with no call file loaded show Not loaded.' : ''));
+  notes.push('US engaged website users are engaged website sessions from the United States, from Google Analytics.');
+  notes.push((use.length ? 'Calls include the categories checked to count in demand reports: ' + use.map(c => CALL_CLASS_LABELS[c] || c).join(', ') + '.' : 'No call category is checked to count in demand reports, so no calls are shown.') + (months.some(m => m.calls == null) ? ' Months with no call file loaded show Not loaded.' : ''));
   let drivers = [];
   if (anyChannel){
     try { drivers = directChangeDrivers(accountId, rows, tx, done.map(m => m.key), label); } catch (e){ console.warn('[direct-drivers] failed:', e && e.message); }
     notes.push('A month is explained when its direct share or direct transactions differ from the six months before by more than normal variation (about 95% confidence).');
   }
-  return { months, categories, categoryRows, findings, drivers, notes, hasChannel: anyChannel, total: sumTx(months.map(m => m.key).filter(i => tx[i])) };
+  return { months, categories, categoryRows, callClasses, findings, txFindings, drivers, notes, hasChannel: anyChannel, total: sumTx(months.map(m => m.key).filter(i => tx[i])) };
 }
 function buildCampaignResultsReport(accountId, from, to){
   const num = v => (v == null || v === '' || !isFinite(Number(v))) ? null : Number(v);
