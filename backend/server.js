@@ -22801,7 +22801,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-sepack-242';
+const BUILD_STAMP = '2026-12-31-sepack-245';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -29490,6 +29490,58 @@ function buildMediaMix(accountId, yearIn){
   const year = years.indexOf(Number(yearIn)) >= 0 ? Number(yearIn) : years.indexOf(now) >= 0 ? now : (years[years.length - 1] || now);
   const rows = o => Object.entries(o[year] || {}).map(([k, v]) => ({ category: k.split('\u0001')[0], sub: k.split('\u0001')[1], amount: v }));
   return { year, years, budget: rows(budget), campaigns: rows(camp) };
+}
+// Channel results from web analytics: each source is placed under a channel and grouped by publisher.
+const GA_MAGAZINES = [['condenast','Conde Nast Traveler'],['cntraveler','Conde Nast Traveler'],['cntraveller','Conde Nast Traveler'],['travelleisure','Travel + Leisure'],['travelandleisure','Travel + Leisure'],['foodwine','Food & Wine'],['foodandwine','Food & Wine'],['gardengun','Garden & Gun'],['gardenandgun','Garden & Gun'],['afar','Afar'],['jetset','Jetset Magazine'],['elitetravel','Elite Traveler'],['nationalgeographic','National Geographic'],['natgeo','National Geographic'],['smithsonian','Smithsonian'],['forbes','Forbes'],['townandcountry','Town & Country'],['departures','Departures'],['porthole','Porthole']];
+const GA_NEWSPAPERS = [['nyt','The New York Times'],['wsj','The Wall Street Journal'],['wallstreetjournal','The Wall Street Journal'],['thewallstreetjournal','The Wall Street Journal'],['nytimes','The New York Times'],['newyorktimes','The New York Times'],['washingtonpost','The Washington Post'],['usatoday','USA Today'],['latimes','Los Angeles Times'],['chicagotribune','Chicago Tribune'],['bostonglobe','The Boston Globe'],['mcclatchy','McClatchy'],['sunsentinel','Sun Sentinel']];
+const GA_PARTNERS = [['shermans',"Sherman's Travel"],['dunhill','Dunhill'],['cruisecritic','Cruise Critic'],['boardscruisecritic','Cruise Critic'],['travelzoo','Travelzoo'],['tzblog','Travelzoo'],['smartluxury','Smart Luxury'],['luxurylink','Luxury Link']];
+const GA_SOCIAL = [['facebook','Facebook'],['instagram','Instagram'],['linkedin','LinkedIn'],['reddit','Reddit'],['youtube','YouTube'],['tiktok','TikTok'],['pinterest','Pinterest']];
+function gaPlace(group, sm, planned){
+  let parts = String(sm || '').split(' / '), src = (parts[0] || '').trim(), med = (parts.slice(1).join(' / ') || '').trim().toLowerCase();
+  if (/^paidsocial$/i.test(src)){ const t = src; src = med || t; med = 'paidsocial'; }
+  const low = src.toLowerCase(), host = low.replace(/^(www|m|l|lm)\./, ''), key = host.replace(/\.(com|net|org|co|co\.uk|travel)\/?$/, '').replace(/[^a-z0-9]/g, '');
+  const out = (channel, publisher, type) => ({ channel, publisher: publisher || '(not set)', type });
+  const pl = planned[key], hit = list => list.find(x => key === x[0] || key.startsWith(x[0]));
+  const mag = hit(GA_MAGAZINES), news = mag ? null : hit(GA_NEWSPAPERS);
+  if (pl || mag || news){
+    const channel = pl ? pl.channel : mag ? 'Magazines' : 'Newspapers', pubName = pl ? pl.name : (mag || news)[1], pubKind = channel === 'Newspapers' ? 'Newspaper' : 'Magazine';
+    // Print response arrives on QR codes and redirect links; everything else from the publisher is digital.
+    if (/^(ad|adl|magazinead|newspaperad|print|printad|qr|qrcode|redirect|direct[-_ ]?mail)$/.test(med)) return Object.assign(out(channel, pubName, 'Print'), { pub: pubKind });
+    const dtype = /email|newslett|announce/.test(med) ? 'Email' : med === 'cpm' ? 'Programmatic' : /display|banner/.test(med) ? 'Display' : /social/.test(med) ? 'Social' : group === 'Referral' || med === 'referral' ? 'Referral' : 'Other digital';
+    return Object.assign(out('Digital', pubName, dtype), { pub: pubKind });
+  }
+  if (/^(direct[-_ ]?mail|letter|ridealong|postcard)$/.test(med)) return out('Direct Mail', src, 'Tagged mail');
+  if (group === 'Paid Search' || group === 'Organic Search'){
+    const e = /google/.test(low) ? 'Google' : /bing/.test(low) ? 'Bing' : /yahoo/.test(low) ? 'Yahoo' : /duckduckgo/.test(low) ? 'DuckDuckGo' : src;
+    return out('Search', e, group === 'Paid Search' ? 'Paid' : 'Unpaid'); }
+  if (group === 'AI Assistant' || SE_AI_SOURCES.find(x => x[1].test(low))) return out('Other', 'AI assistants', 'AI');
+  const social = GA_SOCIAL.find(x => host === x[0] + '.com' || key === x[0]) || (/^(fb|meta)$/.test(low) ? ['', 'Facebook'] : /^ig$/.test(low) ? ['', 'Instagram'] : null) || (low === 'social' && GA_SOCIAL.find(x => x[0] === med));
+  if (social || group === 'Paid Social' || group === 'Organic Social' || med === 'social') return out('Social', social ? social[1] : src, group === 'Paid Social' || /paid|cpc/.test(med) ? 'Paid' : 'Unpaid');
+  const domainPlacement = med === 'cpm' && /\./.test(low);
+  const partner = GA_PARTNERS.find(x => key.startsWith(x[0]));
+  const name = partner ? partner[1] : src;
+  if (domainPlacement) return out('Digital', name, 'Programmatic');
+  if (low === 'uqr.to') return out('Other', 'QR codes (publisher not named)', 'QR');
+  const type = group === 'Email' || /email|newslett|announce/.test(med) ? 'Email' : /display|cpm|banner/.test(med) || group === 'Display' ? 'Display' : /cpc/.test(med) ? 'Paid clicks' : /ctv/.test(med) ? 'CTV' : /^(ad|magazinead|blog|back-drop)$/.test(med) ? 'Publisher ad' : null;
+  if (type) return out('Digital', /^(act-on|actonservice|klaviyo|iterable|hs_email|mailchimp|ws1)$/.test(low) ? 'Own email platforms' : name, type);
+  if (['Display','Paid Other','Cross-network','Affiliates','Organic Video','Email'].includes(group)) return out('Digital', group === 'Cross-network' ? 'Google cross-network' : name, group);
+  if (group === 'Direct') return out('Other', 'Direct', 'Direct');
+  return out('Other', partner ? name : src, group === 'Referral' ? 'Referral' : 'Not tagged');
+}
+function buildGaChannelResults(accountId, q){
+  const span = db.prepare('SELECT MIN(day) AS a, MAX(day) AS b FROM account_ga4_daily WHERE accountid = ?').get(accountId);
+  if (!span || !span.b) return { ready: false, connected: false };
+  const ok = v => /^\d{4}-\d{2}-\d{2}$/.test(String(v || ''));
+  const to = ok(q.to) ? q.to : String(span.b).slice(0, 10), from = ok(q.from) ? q.from : pdAddDays(to, -364);
+  const planned = {};
+  try { db.prepare("SELECT DISTINCT d.partner AS p, d.channel AS c FROM channel_planning_details d JOIN campaigns k ON k.id = d.campaignId WHERE k.accountId = ? AND d.channel IN ('Magazines','Newspapers')").all(accountId).forEach(r => {
+    const key = String(r.p || '').toLowerCase().replace(/[^a-z0-9]/g, ''); if (key.length >= 4) planned[key] = { name: r.p, channel: r.c }; }); } catch (e){}
+  const map = new Map();
+  db.prepare('SELECT channelgroup AS g, sourcemedium AS sm, SUM(sessions) AS s, SUM(keyevents) AS k FROM account_ga4_daily WHERE accountid = ? AND day >= ? AND day <= ? GROUP BY channelgroup, sourcemedium').all(accountId, from, to).forEach(r => {
+    const x = gaPlace(r.g, r.sm, planned), id = x.channel + '|' + x.publisher.toLowerCase() + '|' + x.type;
+    const c = map.get(id) || Object.assign(x, { visits: 0, keyEvents: 0 }); c.visits += Number(r.s) || 0; c.keyEvents += Number(r.k) || 0; map.set(id, c); });
+  const rows = [...map.values()].filter(x => x.visits > 0 || x.keyEvents > 0).map(x => Object.assign(x, { visits: Math.round(x.visits), keyEvents: Math.round(x.keyEvents) })).sort((a, b) => b.visits - a.visits);
+  return { ready: rows.length > 0, connected: true, from, to, firstDay: String(span.a).slice(0, 10), lastDay: String(span.b).slice(0, 10), rows };
 }
 function buildCampaignResultsReport(accountId, from, to){
   const num = v => (v == null || v === '' || !isFinite(Number(v))) ? null : Number(v);
@@ -40088,6 +40140,22 @@ function seAiVisits(accountId, organicClicks){
   } catch (e){ console.warn('[ai-visits]', e.message); }
   return { visits: Math.round(organicClicks * SE_PLAN.aiPer100 / 100), measured: false, basis: `an industry benchmark of ${SE_PLAN.aiPer100} AI assistant visits per 100 Google clicks, because your analytics history is not on file` };
 }
+// Unpaid visits from search engines other than Google (Bing, Yahoo, DuckDuckGo and so on), from analytics, scaled to a year.
+function seOtherSearchVisits(accountId){
+  try {
+    const last = db.prepare('SELECT MAX(day) AS d FROM account_ga4_daily WHERE accountid = ?').get(accountId);
+    if (!last || !last.d) return 0;
+    const to = String(last.d).slice(0, 10), from = pdAddDays(to, -364);
+    const c = db.prepare('SELECT COUNT(DISTINCT day) AS n FROM account_ga4_daily WHERE accountid = ? AND day >= ? AND day <= ?').get(accountId, from, to);
+    const days = Number(c && c.n) || 0; if (days < 60) return 0;
+    let t = 0;
+    db.prepare("SELECT sourcemedium AS sm, SUM(sessions) AS s FROM account_ga4_daily WHERE accountid = ? AND lower(channelgroup) = 'organic search' AND day >= ? AND day <= ? GROUP BY sourcemedium").all(accountId, from, to).forEach(r => {
+      const src = String(r.sm || '').toLowerCase().split(' / ')[0].trim();
+      if (/google/.test(src) || /^mail\./.test(src) || SE_AI_SOURCES.find(x => x[1].test(src))) return;
+      t += Number(r.s) || 0; });
+    return Math.round(days >= 330 ? t : t * 365 / days);
+  } catch (e){ console.warn('[other-search]', e.message); return 0; }
+}
 function seLostRevenue(accountId, latestDay){
   const res = { ready: false, vpc: seValuePerClick(accountId), assumptions: SE_MARKET, today: null, forward: [], notes: [] };
   if (!latestDay) return res;
@@ -40109,18 +40177,20 @@ function seLostRevenue(accountId, latestDay){
   if (b.days >= 60){
     const baseClicks = b.days >= 330 ? b.clicks : Math.round(b.clicks * 365 / b.days);
     res.baseClicks = baseClicks; res.baseDays = b.days; res.baseAnnualised = b.days < 330;
-    const cum = (rate, months) => { const m = Math.pow(1 - rate, 1 / 12); let s = 0; for (let k = 1; k <= months; k++) s += (1 - Math.pow(m, k)); return baseClicks / 12 * s; };
+    // All unpaid search: Google clicks plus visits from the other search engines.
+    const other = seOtherSearchVisits(accountId), allBase = baseClicks + other; res.otherSearchVisits = other;
+    const cum = (rate, months) => { const m = Math.pow(1 - rate, 1 / 12); let s = 0; for (let k = 1; k <= months; k++) s += (1 - Math.pow(m, k)); return allBase / 12 * s; };
     const geo = seAiVisits(accountId, baseClicks); res.plan = Object.assign({ aiBasis: geo.basis, aiMeasured: geo.measured }, SE_PLAN);
     res.forward = SE_MARKET.scenarios.map(sc => { const r = sc.ratePct / 100; const c12 = Math.round(cum(r, 12)), c24 = Math.round(cum(r, 24));
-      const f = { key: sc.key, label: sc.label, ratePct: sc.ratePct, note: sc.note, exitClicks12: Math.round(baseClicks * (1 - r)), exitClicks24: Math.round(baseClicks * Math.pow(1 - r, 2)), lostClicks12: c12, lostClicks24: c24, lostRevenue12: vpc != null ? Math.round(c12 * vpc) : null, lostRevenue24: vpc != null ? Math.round(c24 * vpc) : null, years: null };
+      const f = { key: sc.key, label: sc.label, ratePct: sc.ratePct, note: sc.note, exitClicks12: Math.round(allBase * (1 - r)), exitClicks24: Math.round(allBase * Math.pow(1 - r, 2)), lostClicks12: c12, lostClicks24: c24, lostRevenue12: vpc != null ? Math.round(c12 * vpc) : null, lostRevenue24: vpc != null ? Math.round(c24 * vpc) : null, years: null };
       if (vpc == null) return f;
       // Three years, search volume held flat: doing nothing against doing the Search Everywhere work.
-      f.todayClicks = baseClicks; f.todayRevenue = Math.round(baseClicks * vpc); f.todayGeoVisits = geo.visits; f.todayGeoRevenue = Math.round(geo.visits * vpc);
+      f.todayClicks = allBase; f.todayRevenue = Math.round(allBase * vpc); f.todayGoogleRevenue = Math.round(baseClicks * vpc); f.todayOtherRevenue = f.todayRevenue - f.todayGoogleRevenue; f.todayGeoVisits = geo.visits; f.todayGeoRevenue = Math.round(geo.visits * vpc);
       f.years = [1, 2, 3].map(y => {
-        const lost = cum(r, 12 * y) - cum(r, 12 * (y - 1)), atStake = Math.round(lost * vpc), seoRevenue = Math.round(baseClicks * vpc - lost * vpc);
+        const lost = cum(r, 12 * y) - cum(r, 12 * (y - 1)), atStake = Math.round(lost * vpc), seoRevenue = Math.round(allBase * vpc - lost * vpc);
         const aeo = Math.round(lost * vpc * SE_PLAN.aeoShare), geoVisits = Math.round(geo.visits * Math.pow(1 + SE_PLAN.geoGrowth, y)), geoRevenue = Math.round(geo.visits * Math.pow(1 + SE_PLAN.geoGrowth, y) * vpc);
         const doNothing = seoRevenue + f.todayGeoRevenue, withWork = seoRevenue + aeo + geoRevenue;
-        return { year: y, atStake, seoClicks: Math.round(baseClicks - lost), seoRevenue, aeo, geoVisits, geoRevenue, doNothing, withWork, opportunity: withWork - doNothing };
+        return { year: y, atStake, seoClicks: Math.round(allBase - lost), seoRevenue, aeo, geoVisits, geoRevenue, doNothing, withWork, opportunity: withWork - doNothing };
       });
       const sum = k => f.years.reduce((a, x) => a + x[k], 0);
       f.atStake36 = sum('atStake'); f.doNothing36 = sum('doNothing'); f.withWork36 = sum('withWork'); f.opportunity36 = sum('opportunity');
@@ -41957,7 +42027,7 @@ createTableIfNeeded(`
   );
 `);
 CATALOG_EXEMPT.add('search_partner_pages'); CATALOG_EXEMPT.add('search_speed_checks');
-const SE_AI_SOURCES = [['ChatGPT', /(^|\.)(chatgpt\.com|chat\.openai\.com|openai\.com)$|^chatgpt$/], ['Perplexity', /(^|\.)perplexity(\.ai)?$/], ['Gemini', /(^|\.)gemini\.google\.com$/], ['Copilot', /(^|\.)copilot\.microsoft\.com$/], ['Claude', /(^|\.)claude\.ai$/], ['Grok', /(^|\.)(grok\.com|x\.ai)$/]];
+const SE_AI_SOURCES = [['ChatGPT', /(^|\.)(chatgpt\.com|chat\.openai\.com|openai\.com)$|^chatgpt$/], ['Perplexity', /(^|\.)perplexity(\.ai)?$/], ['Gemini', /(^|\.)gemini\.google\.com$/], ['Copilot', /(^|\.)(copilot\.microsoft\.com|copilot\.com)$/], ['Claude', /(^|\.)claude\.ai$/], ['Grok', /(^|\.)(grok\.com|x\.ai)$/]];
 function seReferrals(accountId){
   const last = db.prepare('SELECT MAX(day) AS d FROM account_ga4_daily WHERE accountid = ?').get(accountId);
   if (!last || !last.d) return { ready: false };
@@ -55703,6 +55773,12 @@ Submit your response via the campaign_intake_turn tool.`;
       if (!requireAccount(req, res, accountId)) return;
       try { return sendJson(res, 200, buildMediaMix(accountId, new URL(req.url, 'http://x').searchParams.get('year'))); }
       catch (e){ console.warn('[media-mix] failed:', e && e.message); return sendJson(res, 500, { error: "We're checking a process. Please check again in a few minutes." }); }
+    }
+    if (parts.length === 4 && parts[0] === 'api' && parts[1] === 'accounts' && parts[3] === 'ga-channel-results' && req.method === 'GET'){
+      const accountId = decodeURIComponent(parts[2]);
+      if (!requireAccount(req, res, accountId)) return;
+      try { const u = new URL(req.url, 'http://x').searchParams; return sendJson(res, 200, buildGaChannelResults(accountId, { from: u.get('from'), to: u.get('to') })); }
+      catch (e){ console.warn('[ga-channel-results] failed:', e && e.message); return sendJson(res, 500, { error: "We're checking a process. Please check again in a few minutes." }); }
     }
     if (parts.length === 4 && parts[0] === 'api' && parts[1] === 'accounts' && parts[3] === 'campaign-results-report' && req.method === 'GET'){
       const accountId = decodeURIComponent(parts[2]);
