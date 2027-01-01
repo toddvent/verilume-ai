@@ -1582,6 +1582,7 @@ function ccDb(campaign){
 }
 ensureColumn('cx_ideas', 'headline_mode', "TEXT DEFAULT 'exact'");
 ensureColumn('cx_ideas', 'details_mode', "TEXT DEFAULT 'inspiration'");
+ensureColumn('cx_ideas', 'campaign_type', 'TEXT');
 // 2026-12-23: each saved asset maps to a broad category (the group) and an individual asset type, mirroring the Creative asset drop-downs (channel > asset type). Social also carries Organic or Paid.
 const AD_LIBRARY_CATALOG = [
   { category: 'Long format', types: ['Long form copy'] },
@@ -1609,7 +1610,7 @@ function ideaAsCampaign(row){
     id: g('id'), accountId: g('account_id'), name: g('name'), __idea: true,
     stage: g('stage') || '', segment: g('audiences') || '', productGroups: g('product_groups') || '', creativeFocusGroups: g('creative_focus') || '',
     primaryKpi: g('primary_kpi') || '', keyMessage: headline, keyMessageMode: (g('headline_mode') === 'inspiration') ? 'descriptive' : 'exact', __brief: g('copy_brief') || '', __details: details, __detailsMode: (g('details_mode') === 'exact') ? 'exact' : 'inspiration',
-    channels: g('channels') || '', campaignType: '', businessInitiative: '', roleStyle: '', mandatoryPhrase: '', status: 'Idea'
+    channels: g('channels') || '', campaignType: g('campaign_type') || '', businessInitiative: '', roleStyle: '', mandatoryPhrase: '', status: 'Idea'
   };
 }
 function getCampaignOrIdea(id){
@@ -1619,13 +1620,15 @@ function getCampaignOrIdea(id){
 function ideaOut(r){
   const g = k => aliasVal(r, k);
   return { id: g('id'), name: g('name'), stage: g('stage') || '', audiences: g('audiences') || '', productGroups: g('product_groups') || '', creativeFocus: g('creative_focus') || '', primaryKpi: g('primary_kpi') || '',
-    headline: g('headline') || '', headlineMode: g('headline_mode') === 'inspiration' ? 'inspiration' : 'exact', details: g('details') || '', detailsMode: g('details_mode') === 'exact' ? 'exact' : 'inspiration', channels: g('channels') || '', createdAt: g('created_at'), updatedAt: g('updated_at') || null, createdBy: g('created_by') || '' };
+    headline: g('headline') || '', headlineMode: g('headline_mode') === 'inspiration' ? 'inspiration' : 'exact', details: g('details') || '', detailsMode: g('details_mode') === 'exact' ? 'exact' : 'inspiration', channels: g('channels') || '', campaignType: g('campaign_type') || '', createdAt: g('created_at'), updatedAt: g('updated_at') || null, createdBy: g('created_by') || '' };
 }
 ensureColumn('cx_ad_library', 'asset_type', 'TEXT');
 ensureColumn('cx_ad_library', 'variant', 'TEXT');
+// 2026-12-31: assets are filed under their campaign (or idea), numbered as versions of each asset type.
+ensureColumn('cx_ad_library', 'version_no', 'INTEGER');
 function libraryOut(r){
   const g = k => aliasVal(r, k);
-  return { id: g('id'), name: g('name'), category: g('category'), assetType: g('asset_type') || '', variant: g('variant') || '', copy: g('copy_text'), sourceType: g('source_type') || '', sourceId: g('source_id') || '', sourceName: g('source_name') || '', stage: g('stage') || '',
+  return { id: g('id'), name: g('name'), version: Number(g('version_no')) || null, category: g('category'), assetType: g('asset_type') || '', variant: g('variant') || '', copy: g('copy_text'), sourceType: g('source_type') || '', sourceId: g('source_id') || '', sourceName: g('source_name') || '', stage: g('stage') || '',
     audiences: g('audiences') || '', channels: g('channels') || '', creativeFocus: g('creative_focus') || '', notes: g('notes') || '', createdAt: g('created_at'), createdBy: g('created_by') || '' };
 }
 
@@ -22787,7 +22790,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-sepack-224';
+const BUILD_STAMP = '2026-12-31-sepack-226';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -44014,26 +44017,113 @@ function enforcePlacementHeadline(copy, campaign){
   } catch (e){ /* leave the copy as the model wrote it */ }
   return copy;
 }
-// 2026-12-31: hold a finished placement draft to its spec. Print and other stacked placements have three labeled parts; the body's word
-// range comes from its field label ("Body (50–100 words)") and the character limits from each field. Returns what is wrong, in plain words.
-function placementProblems(copy, pl, exactHeadline){
-  if (!pl || pl.shape !== 'stacked' || !pl.fields || !pl.fields.length) return [];
-  const m = String(copy || '').match(/^\s*HEADLINE\s*:\s*([^\n]*)\n+\s*BODY\s*:\s*([\s\S]*?)\n+\s*CTA\s*:\s*([^\n]*)\s*$/i);
-  if (!m) return ['It is not laid out as HEADLINE, BODY and CTA lines.'];
-  const out = [], field = re => pl.fields.find(f => re.test(f.label));
-  const head = field(/^headline/i), body = field(/^(body|primary)/i), cta = field(/call to action|button|cta/i), sub = field(/subhead/i);
-  const headline = m[1].trim(), action = m[3].trim();
-  let lines = m[2].split('\n').map(s => s.trim()).filter(Boolean);
-  if (head && head.max && headline !== exactHeadline && headline.length > head.max) out.push(`The headline is ${headline.length} characters; the limit is ${head.max}.`);
-  if (sub && lines.length > 1 && lines[0].length <= sub.max) lines = lines.slice(1);
-  const text = lines.join(' ');
-  if (body){
-    const range = body.label.match(/(\d+)\s*[–-]\s*(\d+)\s*words/i), words = text ? text.split(/\s+/).length : 0;
-    if (range && (words < Number(range[1]) || words > Number(range[2]))) out.push(`The body is ${words} words; the spec is ${range[1]} to ${range[2]}.`);
-    else if (body.max && text.length > body.max) out.push(`The body is ${text.length} characters; the limit is ${body.max}.`);
+// 2026-12-31: copy written for a specific channel fits that channel's limits. Long-form is only for omni-channel work, which is then cut
+// to each channel. A placement's limits come from its fields: characters (max), a word range or cap in the label ("Body (50–100 words)",
+// "Headline (≤ 10 words)"), and how many lines a repeating field takes. Three layouts: stacked (HEADLINE / BODY / CTA), frames, and
+// labeled lines (search ads, scripts, press releases).
+const wordCount = t => (String(t || '').trim() ? String(t).trim().split(/\s+/).length : 0);
+function wordLimit(label){
+  const r = String(label || '').match(/(\d+)\s*[–-]\s*(\d+)\s*words/i); if (r) return { min: Number(r[1]), max: Number(r[2]) };
+  const u = String(label || '').match(/≤\s*(\d+)\s*words/i); return u ? { min: 0, max: Number(u[1]) } : null;
+}
+// Cut to the limits at a sentence where one fits, otherwise at a word. Never ends on a joining word.
+function cutToFit(text, maxChars, maxWords){
+  const fits = t => (!maxChars || t.length <= maxChars) && (!maxWords || wordCount(t) <= maxWords);
+  const t = String(text || '').trim(); if (fits(t)) return t;
+  let out = '';
+  let full = false;
+  for (const para of t.split('\n')){
+    let started = false;
+    for (const sent of para.split(/(?<=[.!?])\s+/)){ const next = out ? out + (started ? ' ' : '\n') + sent : sent; if (!fits(next)){ full = true; break; } out = next; started = true; }
+    if (full) break;
   }
-  if (cta && cta.max && action.length > cta.max) out.push(`The call to action is ${action.length} characters; the limit is ${cta.max}.`);
+  if (out && wordCount(out) >= wordCount(t) * 0.3) return out;
+  const words = t.split(/\s+/);
+  while (words.length > 1 && !fits(words.join(' '))) words.pop();
+  while (words.length > 1 && /^(and|or|a|an|the|of|to|for|in|on|at|by|with|from|your|our)$/i.test(words[words.length - 1])) words.pop();
+  let cut = words.join(' ').replace(/[,;:\-—–\s]+$/, '');
+  return maxChars && cut.length > maxChars ? cut.slice(0, maxChars).trim() : cut;
+}
+// The parts of a draft with the limits that apply to each: [{ name, text, maxChars, minWords, maxWords, set(text) }].
+function placementParts(copy, pl, exactHeadline){
+  const field = re => (pl.fields || []).find(f => re.test(f.label));
+  const part = (name, text, f, set) => { const w = wordLimit(f && f.label) || {}; return { name, text, maxChars: (f && f.max) || 0, minWords: w.min || 0, maxWords: w.max || 0, set }; };
+  const parts = [], problems = [];
+  if (pl.shape === 'stacked'){
+    const m = String(copy || '').match(/^\s*HEADLINE\s*:\s*([^\n]*)\n+\s*BODY\s*:\s*([\s\S]*?)\n+\s*CTA\s*:\s*([^\n]*)\s*$/i);
+    if (!m) return { parts: null, problems: ['It is not laid out as HEADLINE, BODY and CTA lines.'], build: null };
+    const doc = { head: m[1].trim(), lines: m[2].split('\n').map(x => x.trim()).filter(Boolean), cta: m[3].trim() };
+    const head = field(/headline|opening hook/i), cta = field(/call to action|button|cta/i);
+    if (doc.head !== exactHeadline) parts.push(part('headline', doc.head, head, v => { doc.head = v; }));
+    parts.push(part('call to action', doc.cta, cta, v => { doc.cta = v; }));
+    let rest = doc.lines.map((t, n) => n);
+    const take = (n, name, f, prefix) => { parts.push(part(name, doc.lines[n].replace(prefix || /^$/, ''), f, v => { const p0 = prefix ? (doc.lines[n].match(prefix) || [''])[0] : ''; doc.lines[n] = p0 + v; })); rest = rest.filter(x => x !== n); };
+    const labeled = (re, name, f) => { if (!f) return; const n = rest.find(x => re.test(doc.lines[x])); if (n != null) take(n, name, f, re); };
+    labeled(/^subject(\s*line)?\s*:\s*/i, 'subject line', field(/^subject/i));
+    labeled(/^preheader\s*:\s*/i, 'preheader', field(/^preheader/i));
+    const bullets = field(/benefit/i);
+    if (bullets) rest.filter(x => /^[•\-*]\s*/.test(doc.lines[x])).forEach(x => take(x, 'benefit line', bullets, /^[•\-*]\s*/));
+    labeled(/^P\.S\.\s*/i, 'postscript', field(/postscript|back panel/i));
+    const sub = field(/subhead|inside headline|salutation/i);
+    if (sub && rest.length > 1 && doc.lines[rest[0]].length <= sub.max) take(rest[0], 'subhead', sub);
+    const tail = (name, f) => { if (f && rest.length > 1 && doc.lines[rest[rest.length - 1]].length <= f.max) take(rest[rest.length - 1], name, f); };
+    tail('offer line', field(/^offer/i));
+    tail('description', field(/^description/i));
+    const body = field(/^(body|primary|supporting|proof)/i);
+    if (rest.length){
+      const first = rest[0];
+      parts.push(part('body', rest.map(x => doc.lines[x]).join('\n'), body, v => { rest.forEach(x => { doc.lines[x] = ''; }); doc.lines[first] = v; }));
+    }
+    return { parts, problems, build: () => `HEADLINE: ${doc.head}\nBODY: ${doc.lines.filter(Boolean).join('\n')}\nCTA: ${doc.cta}` };
+  }
+  const lines = String(copy || '').split('\n').map(x => x.trim()).filter(Boolean);
+  const edit = (n, name, f) => { const m = lines[n].match(/^([A-Za-z][A-Za-z ]*\s*\d*\s*:\s*)([\s\S]*)$/); const pre = m ? m[1] : ''; parts.push(part(name, m ? m[2] : lines[n], f, v => { lines[n] = pre + v; })); };
+  if (pl.shape === 'frames'){
+    const frame = field(/frame/i), cta = field(/call to action|button/i);
+    let frames = 0;
+    lines.forEach((l, n) => { if (/^frame\s*\d+\s*:/i.test(l)){ frames++; edit(n, 'frame ' + frames, frame); } else if (/^cta\s*:/i.test(l)) edit(n, 'call to action', cta); });
+    if (pl.frames && frames !== pl.frames) problems.push(`It has ${frames} frames; the spec is ${pl.frames}.`);
+    return { parts, problems, build: () => lines.join('\n') };
+  }
+  const script = field(/^script/i);
+  if (script){
+    parts.push(part('script', String(copy || '').trim(), script, v => { lines.splice(0, lines.length, v); }));
+    return { parts, problems, build: () => lines.join('\n') };
+  }
+  (pl.fields || []).forEach(f => {
+    const stem = f.label.replace(/\(.*$/, '').trim().split(/\s+/)[0].replace(/s$/i, '');
+    if (!/^(headline|description|subhead)$/i.test(stem)) return;
+    const re = new RegExp('^' + stem + 's?\\s*\\d*\\s*:', 'i');
+    let seen = 0;
+    lines.forEach((l, n) => { if (re.test(l)){ seen++; edit(n, stem.toLowerCase() + (f.multi ? ' ' + seen : ''), f); } });
+    if (f.multi && f.min && seen < f.min && !f.optional) problems.push(`It has ${seen} ${stem.toLowerCase()} lines; the spec needs at least ${f.min}.`);
+  });
+  return { parts, problems, build: () => lines.join('\n') };
+}
+function placementProblems(copy, pl, exactHeadline){
+  if (!pl || !pl.fields || !pl.fields.length) return [];
+  const p = placementParts(copy, pl, exactHeadline);
+  const out = p.problems.slice();
+  (p.parts || []).forEach(x => {
+    const words = wordCount(x.text), Name = x.name[0].toUpperCase() + x.name.slice(1);
+    if (x.maxWords && (words > x.maxWords || words < x.minWords)) out.push(`The ${x.name} is ${words} words; the spec is ${x.minWords ? x.minWords + ' to ' : 'no more than '}${x.maxWords}.`);
+    else if (x.maxChars && x.text.length > x.maxChars) out.push(`${Name} is ${x.text.length} characters; the limit is ${x.maxChars}.`);
+  });
   return out;
+}
+// Last resort after the writer has had two tries: cut whatever is still over. Short copy cannot be padded and stays flagged.
+function fitToPlacement(copy, pl, exactHeadline){
+  if (!pl || !pl.fields || !pl.fields.length) return copy;
+  let text = String(copy || '');
+  if (pl.shape === 'stacked' && !placementParts(text, pl, exactHeadline).parts){
+    const l = text.split('\n').map(x => x.replace(/^\s*(HEADLINE|BODY|CTA)\s*:\s*/i, '').trim()).filter(Boolean);
+    if (l.length < 3) return text;
+    text = `HEADLINE: ${l[0]}\nBODY: ${l.slice(1, -1).join('\n')}\nCTA: ${l[l.length - 1]}`;
+  }
+  const p = placementParts(text, pl, exactHeadline);
+  if (!p.build) return text;
+  (p.parts || []).forEach(x => { const t = cutToFit(x.text, x.maxChars, x.maxWords); if (t !== x.text) x.set(t); });
+  return p.build();
 }
 // Cuts a long note at a word, never in the middle of one.
 function shortenAtWord(v, n){
@@ -44059,7 +44149,7 @@ function placementPromptBlock(pl){
     return `- ${f.label}: ${count}${f.max ? `, ${f.multi ? 'each ' : ''}no longer than ${f.max} characters` : ''}${f.optional ? ' (optional)' : ''}`;
   }).join('\n');
   let format;
-  if (pl.shape === 'stacked') format = 'Put your answer in the "copy" field as exactly these labeled lines, in this order: "HEADLINE: ...", "BODY: ...", "CTA: ...". Use only the labeled lines, nothing else. The editor has just those three boxes, so fit the spec\'s fields into them: the headline field goes in HEADLINE; subhead, primary text, body, supporting line and description go in BODY (put each on its own line inside BODY, each within its own limit); the button or call to action goes in CTA.';
+  if (pl.shape === 'stacked') format = 'Put your answer in the "copy" field as exactly these labeled lines, in this order: "HEADLINE: ...", "BODY: ...", "CTA: ...". Use only the labeled lines, nothing else. The editor has just those three boxes, so fit the spec\'s fields into them: for an email, start BODY with a "Subject: ..." line and a "Preheader: ..." line; the headline field goes in HEADLINE; subhead, primary text, body, supporting line and description go in BODY (put each on its own line inside BODY, each within its own limit); the button or call to action goes in CTA.';
   else if (pl.shape === 'frames') format = `Put your answer in the "copy" field as exactly ${pl.frames || 'the required number of'} labeled lines, "FRAME 1: ...", "FRAME 2: ...", and so on, then a final line "CTA: ...". Nothing else.`;
   else format = 'Put your answer in the "copy" field as plain labeled lines, one piece of copy per line (for example "Headline 1: ...", "Description 1: ..."), exactly as the limits below allow. Nothing else.';
   return `\nPLACEMENT SPEC (this is the ONLY thing you are writing — one ${pl.channel} placement${pl.creativeType ? `, creative type "${pl.creativeType}"` : ''}${pl.spec ? `, size/format "${pl.spec}"` : ''}${pl.partner ? `, running with ${pl.partner}` : ''}):\n${pl.note ? `Best practice: ${pl.note}\n` : ''}${lines ? `Fields and hard limits:\n${lines}\n` : ''}Do not write long-form campaign copy, and do not write for any other channel. Use only offers, prices, dates and facts that appear in the brief above; never invent credits, discounts, perks or numbers, and state a deadline once at most. Count characters before you answer and stay inside every limit. If the brief above carries a HEADLINE REQUIREMENT (exact wording), that wording is the headline word for word and wins over the headline limit. ${format}\n`;
@@ -62676,6 +62766,10 @@ Submit the final copy with the submit_copy tool.`,
           }
         } catch (e){ console.warn('[copy final] ' + interviewId + ':', e && e.message); }
       }
+      if (plc && offSpec(best.copy).length){
+        const fitted = fitToPlacement(best.copy, plc, exactHeadline);
+        if (fitted !== best.copy){ best.copy = fitted; suggestions = suggestions.concat('Trimmed to fit the placement limits.'); }
+      }
       // What still breaks a fixed rule (not an opinion): the placement spec, a saved exact phrase, the mandatory phrase.
       const mustFix = offSpec(best.copy)
         .concat(exactPhraseFlags(best.copy, accountExactPhrases(account.accountId)), surveillanceFlags(best.copy))
@@ -62689,6 +62783,40 @@ Submit the final copy with the submit_copy tool.`,
         optimizedChanges: suggestions, optimizedBefore: improved ? base.combinedScore : null, mustFix });
       dbx.prepare('UPDATE campaign_copy_interviews SET candidatesJson = ? WHERE id = ?').run(JSON.stringify(candidates), interviewId);
       return reply();
+    }
+
+    // POST /api/campaigns/:id/copy-interview/:interviewId/channel-versions — 2026-12-31. Omni-channel: the approved long-form copy is cut
+    // into one version per channel, each held to that channel's limits.
+    if (req.method === 'POST' && parts.length === 6 && parts[0] === 'api' && parts[1] === 'campaigns' && parts[3] === 'copy-interview' && parts[5] === 'channel-versions'){
+      const campaignId = decodeURIComponent(parts[2]);
+      const interviewId = decodeURIComponent(parts[4]);
+      const campaign = getCampaignOrIdea(campaignId); const dbx = ccDb(campaign);
+      if (!campaign) return sendJson(res, 404, { error: 'campaign not found' });
+      if (!requireAccount(req, res, campaign.accountId)) return;
+      const interview = dbx.prepare('SELECT * FROM campaign_copy_interviews WHERE id = ? AND campaignId = ?').get(interviewId, campaignId);
+      if (!interview) return sendJson(res, 404, { error: 'copy not found for this campaign' });
+      const body = (await readBody(req)) || {};
+      let candidates = []; try { candidates = JSON.parse(interview.candidatesJson) || []; } catch (e){ candidates = []; }
+      const master = candidates.find(c => c.final);
+      const pls = (Array.isArray(body.placements) ? body.placements : []).slice(0, 8).map(sanitizePlacement).filter(Boolean);
+      if (!master || !pls.length) return sendJson(res, 400, { error: 'Draft the copy first, then choose its channels.' });
+      if (!process.env.ANTHROPIC_API_KEY) return sendJson(res, 200, { available: false, note: 'Channel versions are not available right now.' });
+      const exactHeadline = campaign.keyMessage && campaign.keyMessageMode !== 'descriptive' ? String(campaign.keyMessage).trim() : '';
+      const specs = pls.map((pl, n) => `\n=== VERSION ${n + 1} ===${placementPromptBlock(pl)}`).join('\n');
+      let got = [];
+      try {
+        const parsed = await callClaudeForJSON({ model: INTERVIEW_ANTHROPIC_SLOT.model, maxTokens: 3500, toolName: 'submit_versions', toolDescription: 'Submit one version per channel.', timeoutMs: 60000,
+          content: `Cut the approved long-form copy below into one version for each channel. Keep its idea, facts, offers and voice; add no new fact, price or date. Each version follows its own placement spec, and every limit is hard: count before you answer.${exactHeadline ? `\nThe headline is word for word: "${exactHeadline}".` : ''}\n\nAPPROVED COPY:\n${String(master.copy).slice(0, 5000)}\n${specs}\nReturn one entry per version, in order, with the version's copy in "copy".`,
+          schema: { type: 'object', properties: { versions: { type: 'array', items: { type: 'object', properties: { copy: { type: 'string' } }, required: ['copy'] } } }, required: ['versions'] } });
+        got = Array.isArray(parsed.versions) ? parsed.versions : [];
+      } catch (e){ console.warn('[channel versions] ' + interviewId + ':', e && e.message); }
+      const versions = pls.map((pl, n) => {
+        const raw = got[n] && typeof got[n].copy === 'string' ? got[n].copy.trim() : '';
+        if (!raw) return null;
+        const copy = fitToPlacement(enforcePlacementHeadline(raw, Object.assign({}, campaign, { __placement: pl })), pl, exactHeadline);
+        return { channel: pl.channel, copy, mustFix: placementProblems(copy, pl, exactHeadline) };
+      }).filter(Boolean);
+      return sendJson(res, 200, versions.length ? { available: true, versions } : { available: false, note: 'The channel versions did not come back. Try again.' });
     }
 
     // "Raise the scores": takes one draft and the auditor's own findings on it (Campaign Fit breakdown and note, Brand Fit note, the
@@ -71953,16 +72081,20 @@ Submit the rewritten copy with the submit_copy tool.`;
           const f = { stage: clip(body.stage, 60), audiences: clip(body.audiences, 600), product_groups: clip(body.productGroups, 600), creative_focus: clip(body.creativeFocus, 600),
             primary_kpi: clip(body.primaryKpi, 160), headline: clip(body.headline, 300), details: clip(body.details, 4000), channels: clip(body.channels, 600),
             headline_mode: body.headlineMode === 'inspiration' ? 'inspiration' : 'exact', details_mode: body.detailsMode === 'exact' ? 'exact' : 'inspiration' };
+          // Campaign type (Product Launch, Tactical Offer...) shapes the writing. Kept as is when a caller does not send it.
+          const campaignType = body.campaignType === undefined ? null : (CAMPAIGN_TYPE_REGISTRY[body.campaignType] ? body.campaignType : '');
           if (body.id){
             const ex = db.prepare('SELECT id FROM cx_ideas WHERE id = ? AND account_id = ? AND archived_at IS NULL').get(String(body.id), accountId);
             if (!ex) return sendJson(res, 404, { error: 'idea not found' });
             db.prepare('UPDATE cx_ideas SET name = ?, stage = ?, audiences = ?, product_groups = ?, creative_focus = ?, primary_kpi = ?, headline = ?, details = ?, channels = ?, headline_mode = ?, details_mode = ?, updated_at = ? WHERE id = ?')
               .run(name, f.stage, f.audiences, f.product_groups, f.creative_focus, f.primary_kpi, f.headline, f.details, f.channels, f.headline_mode, f.details_mode, now, String(body.id));
+            if (campaignType !== null) db.prepare('UPDATE cx_ideas SET campaign_type = ? WHERE id = ?').run(campaignType, String(body.id));
             return sendJson(res, 200, { idea: ideaOut(db.prepare('SELECT * FROM cx_ideas WHERE id = ?').get(String(body.id))) });
           }
           const id = 'IDEA-' + generateId('I').replace(/^I-?/, '');
           db.prepare('INSERT INTO cx_ideas (id, account_id, name, stage, audiences, product_groups, creative_focus, primary_kpi, headline, details, channels, headline_mode, details_mode, created_by, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
             .run(id, accountId, name, f.stage, f.audiences, f.product_groups, f.creative_focus, f.primary_kpi, f.headline, f.details, f.channels, f.headline_mode, f.details_mode, who, now, now);
+          if (campaignType) db.prepare('UPDATE cx_ideas SET campaign_type = ? WHERE id = ?').run(campaignType, id);
           return sendJson(res, 201, { idea: ideaOut(db.prepare('SELECT * FROM cx_ideas WHERE id = ?').get(id)) });
         }
         if (req.method === 'DELETE' && parts.length === 5){
@@ -71993,11 +72125,22 @@ Submit the rewritten copy with the submit_copy tool.`;
           if (!copy) return sendJson(res, 400, { error: 'There is no copy to save.' });
           let idea = null;
           if (/^IDEA-/.test(String(body.sourceId || ''))) idea = db.prepare('SELECT * FROM cx_ideas WHERE id = ? AND account_id = ?').get(String(body.sourceId), accountId);
+          // Same campaign and asset type: identical copy is not filed twice; anything new is the next version. Removed versions keep their number.
+          const sourceId = clip(body.sourceId, 80);
+          let versionNo = null;
+          if (sourceId){
+            const same = db.prepare('SELECT * FROM cx_ad_library WHERE account_id = ? AND source_id = ? AND category = ?').all(accountId, sourceId, body.category)
+              .filter(r => String(aliasVal(r, 'asset_type') || '') === (assetType || '') && String(aliasVal(r, 'variant') || '') === (variant || ''));
+            const twin = same.find(r => !aliasVal(r, 'archived_at') && String(aliasVal(r, 'copy_text') || '') === copy);
+            if (twin) return sendJson(res, 200, { item: libraryOut(twin), already: true });
+            versionNo = same.reduce((m, r) => Math.max(m, Number(aliasVal(r, 'version_no')) || 0), same.length) + 1;
+          }
           const id = generateId('ADL');
           db.prepare('INSERT INTO cx_ad_library (id, account_id, name, category, asset_type, variant, copy_text, source_type, source_id, source_name, stage, audiences, channels, creative_focus, notes, created_by, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
             .run(id, accountId, name, body.category, assetType || null, variant || null, copy, clip(body.sourceType, 30) || (idea ? 'idea' : 'manual'), clip(body.sourceId, 80) || null,
               idea ? aliasVal(idea, 'name') : (clip(body.sourceName, 160) || null), idea ? aliasVal(idea, 'stage') : clip(body.stage, 60), idea ? aliasVal(idea, 'audiences') : clip(body.audiences, 600),
               idea ? aliasVal(idea, 'channels') : clip(body.channels, 600), idea ? aliasVal(idea, 'creative_focus') : clip(body.creativeFocus, 600), clip(body.notes, 1000) || null, who, now);
+          if (versionNo) db.prepare('UPDATE cx_ad_library SET version_no = ? WHERE id = ?').run(versionNo, id);
           return sendJson(res, 201, { item: libraryOut(db.prepare('SELECT * FROM cx_ad_library WHERE id = ?').get(id)) });
         }
         if (req.method === 'DELETE' && parts.length === 5){
