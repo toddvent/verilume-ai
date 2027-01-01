@@ -14122,5 +14122,51 @@ window.vlGaLoad=function(){var q='';try{var w=vzWin();if(w)q='?from='+w.from.sli
   a.init=function(){window.vlGaLoad();return i&&i.apply(this,arguments)};});
 })();
 </script>
+<style>.vl-fold{height:0!important;min-height:0!important;overflow:hidden!important;margin:0!important;padding:0!important;border:0!important}.vl-fold-link{display:inline-block;background:none;border:0;padding:6px 0;margin:4px 0;color:#1F685C;font:600 13px Poppins,sans-serif;text-decoration:underline;cursor:pointer}@media print{.vl-fold{height:auto!important;overflow:visible!important}.vl-fold-link{display:none}}</style>
+<script>
+/* Rule for every report: a detail table that sits below a visual stays folded until View Report Details is selected.
+   Folded by height, not display, so readouts and downloads still read the numbers. */
+(function(){
+var open={};
+var NAMED=".gpc-mixtrack,.geo-track,.eff-meter-bar,.seo-sov-bar-row,.donut-svg-wrap,.gpc-chart,canvas";
+function heat(t){var td=t.querySelectorAll("tbody td"),n=0;for(var i=0;i<td.length;i++){if(/background/i.test(td[i].getAttribute("style")||""))n++}return td.length>0&&n/td.length>=.3}
+function visuals(root){
+  var out=[];
+  root.querySelectorAll(NAMED).forEach(function(e){if(!e.closest("table"))out.push(e)});
+  root.querySelectorAll("svg").forEach(function(s){if(s.closest("table,button,a"))return;var r=s.getBoundingClientRect();if(r.width>120&&r.height>40)out.push(s)});
+  var bars=Array.prototype.filter.call(root.querySelectorAll('div[style*="%"]'),function(d){var c=d.getAttribute("style")||"";return !d.closest("table")&&/(^|;)\s*(width|height)\s*:\s*[\d.]+%/.test(c)&&/background/.test(c)});
+  if(bars.length>=2)out.push(bars[0]);
+  root.querySelectorAll("table").forEach(function(t){if(heat(t))out.push(t)});
+  return out;
+}
+function label(b,on){b.textContent=on?"Hide Report Details":"View Report Details";b.setAttribute("aria-expanded",on?"true":"false")}
+function apply(){
+  var step=document.getElementById("step-visualize");if(!step||!step.classList.contains("active"))return;
+  var seen=new Map(),count={};
+  step.querySelectorAll("table").forEach(function(t){
+    if(t.closest(".vl-fold")||t.parentElement.closest("table")||t.querySelector("input,select,textarea")||heat(t))return;
+    var mount=t.closest("#vzMountBody,#vzMountDetail"),root=mount?mount.parentElement:t.closest("#vzLargeBody,.vzp-card,.exec-chart-card");
+    if(!root)return;
+    if(!seen.has(root))seen.set(root,visuals(root));
+    if(!seen.get(root).some(function(v){return v!==t&&(v.compareDocumentPosition(t)&Node.DOCUMENT_POSITION_FOLLOWING)&&!v.contains(t)}))return;
+    var box=t.parentElement;
+    if(box===root||box.children.length!==1||box.id){box=document.createElement("div");t.parentNode.insertBefore(box,t);box.appendChild(t)}
+    var base=String(window.vz&&vz.mountKey||typeof vz!=="undefined"&&vz.mountKey||"")+"|"+(t.querySelector("th")?t.querySelector("th").textContent:"");
+    count[base]=(count[base]||0)+1;var key=base+"|"+count[base];
+    var parts=[box],next=box.nextElementSibling;
+    if(next&&next.tagName==="P"&&/^Showing the first/.test(next.textContent||""))parts.push(next);
+    var b=document.createElement("button");b.type="button";b.className="vl-fold-link";
+    var set=function(on){parts.forEach(function(x){x.classList.toggle("vl-fold",!on);if(on)x.removeAttribute("inert");else x.setAttribute("inert","")});label(b,on)};
+    b.onclick=function(){open[key]=!open[key];set(!!open[key])};
+    var old=box.previousElementSibling;if(old&&old.classList.contains("vl-fold-link"))old.remove();
+    box.parentNode.insertBefore(b,box);set(!!open[key]);
+  });
+}
+var wait=false;
+function queue(){if(wait)return;wait=true;requestAnimationFrame(function(){wait=false;try{apply()}catch(e){console.warn("[report-details]",e)}})}
+new MutationObserver(queue).observe(document.body,{childList:true,subtree:true,attributes:true,attributeFilter:["class"]});
+queue();
+})();
+</script>
 </body>
 </html>
