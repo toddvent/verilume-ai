@@ -22547,7 +22547,7 @@ function fdInfer(text, card){
 // Reports that already exist. Checked first so the portal does not fill with near-duplicates.
 const FD_REGISTRY = [
   { key: 'call-center-calls', mount: 'ms-call-card', functions: ['Performance Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], title: 'Call center calls', tab: 'dataScientist', tabLabel: 'Leads & Calls', subjects: ['channel'], needs: ['list', 'compare', 'number', 'trend'], words: ['call center', 'calls', 'call volume', 'call counts', 'inbound calls', 'direct calls', 'trade calls', 'group calls', 'service calls'] },
-  { key: 'consensus-drivers', mount: 'consensus-drivers', functions: ['Marketing','Media Science','Strategy'], roles: ['Analyst','Marketer','Executive'], title: 'Macro Impact', tab: 'dataScientist', tabLabel: 'Executive', subjects: ['account'], needs: ['list','compare'], words: ['macro impact','analyst roundtable','verilume consensus','market drivers','macro economic','macroeconomic','geopolitical','competitive drivers','industry outlook','naics','economy'] },
+  { key: 'consensus-drivers', mount: 'consensus-drivers', functions: ['Marketing','Media Science','Strategy'], roles: ['Analyst','Marketer','Executive'], title: 'External Demand Impact', tab: 'dataScientist', tabLabel: 'Executive', subjects: ['account'], needs: ['list','compare'], words: ['external demand impact','macro impact','analyst roundtable','verilume consensus','market drivers','macro economic','macroeconomic','geopolitical','competitive drivers','industry outlook','naics','economy'] },
   { key: 'consensus-outlook', mount: 'consensus-outlook', functions: ['Marketing','Media Science','Strategy','Budgeting'], roles: ['Analyst','Marketer','Executive'], title: 'Performance Outlook', tab: 'dataScientist', tabLabel: 'Media Science', subjects: ['account'], needs: ['list','compare'], words: ['performance outlook','12 month outlook','quarterly goals','goal pace','on track','analyst roundtable'] },
   { key: 'consensus-mix', mount: 'consensus-mix', functions: ['Marketing','Media Science','Strategy','Budgeting'], roles: ['Analyst','Marketer','Executive'], title: 'Media Mix', tab: 'dataScientist', tabLabel: 'Media Science', subjects: ['account'], needs: ['list','compare'], words: ['media mix recommendation','media mix optimization','analyst roundtable media','channel shares','reallocate media'] },
   { key: 'ga4-daily', mount: 'ga4-daily', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], title: 'Daily website traffic', tab: 'dataScientist', tabLabel: 'Google Analytics (GA4)', subjects: ['channel'], needs: ['list', 'compare', 'number'], words: ['daily website traffic', 'daily sessions', 'sessions by day', 'key events by day'] },
@@ -22801,7 +22801,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-sepack-236';
+const BUILD_STAMP = '2026-12-31-sepack-238';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
