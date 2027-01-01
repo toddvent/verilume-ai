@@ -21453,6 +21453,32 @@ function campaignSignals(accountId){
 function signalsText(s, n){
   return (s.items || []).slice(0, n || 6).map(x => '- ' + x.headline + ' ' + x.points.join(' ')).join('\n');
 }
+// What else the website data shows for the same dates, so a readout can explain its chart and not only restate it. Cached, read-only.
+function vlWebContext(accountId, fromIn, toIn){
+  try {
+    const iso = /^\d{4}-\d{2}-\d{2}$/; const end = pdAddDays(pdToday(), -1);
+    let to = iso.test(fromIn && toIn || '') && toIn <= end ? toIn : end, from = iso.test(fromIn || '') && iso.test(toIn || '') && fromIn <= to ? fromIn : pdAddDays(to, -89);
+    if (pdDaysBetween(from, to) < 27) from = pdAddDays(to, -27);
+    return gpCached('webctx|' + accountId + '|' + from + '|' + to, 300000, () => {
+      const pf = dmShiftYear(from, -1), pt = dmShiftYear(to, -1);
+      const chan = (a, b) => db.prepare('SELECT channelgroup AS c, SUM(sessions) AS s, SUM(keyevents) AS k FROM account_ga4_daily WHERE accountid = ? AND day >= ? AND day <= ? GROUP BY channelgroup').all(accountId, a, b).map(r => ({ c: r.c || '(not set)', s: Number(r.s) || 0, k: Number(r.k) || 0 }));
+      const now = chan(from, to), old = chan(pf, pt); if (!now.length) return '';
+      const sum = (a, f) => a.reduce((x, r) => x + f(r), 0), pct = (a, b) => b > 0 ? Math.round(a / b * 1000) / 10 : null, n = v => Math.round(v).toLocaleString('en-US');
+      const leads = keActive(accountId); const isPaid = r => GA4_PAID_RE.test(r.c);
+      const line = (rows) => { const s = sum(rows, r => r.s), paid = rows.filter(isPaid), other = rows.filter(r => !isPaid(r)), ps = sum(paid, r => r.s);
+        return 'sessions ' + n(s) + ', paid media share ' + pct(ps, s) + '%' + (leads ? ', lead events ' + n(sum(rows, r => r.k)) + ', lead conversion ' + pct(sum(rows, r => r.k), s) + '% (paid ' + pct(sum(paid, r => r.k), ps) + '%, unpaid ' + pct(sum(other, r => r.k), s - ps) + '%)' : ''); };
+      const L = ['Website data, ' + from + ' to ' + to + ': ' + line(now) + '.'];
+      if (old.length){ L.push('Same dates a year earlier: ' + line(old) + '.');
+        const om = {}; old.forEach(r => { om[r.c] = r; });
+        L.push('Channels that moved most (sessions now, a year earlier): ' + now.slice().sort((x, y) => Math.abs(y.s - ((om[y.c] || {}).s || 0)) - Math.abs(x.s - ((om[x.c] || {}).s || 0))).slice(0, 4).map(r => r.c + ' ' + n(r.s) + ', ' + n((om[r.c] || {}).s || 0)).join('; ') + '.'); }
+      const dev = db.prepare("SELECT d1 AS d, SUM(m1) AS s FROM account_ga4_detail WHERE accountid = ? AND kind = 'device_geo' AND day >= ? AND day <= ? GROUP BY d1").all(accountId, from, to);
+      if (dev.length){ const km = {}; if (leads){ const names = keCounted(accountId); db.prepare(`SELECT d1 AS d, SUM(m1) AS v FROM account_ga4_detail WHERE accountid = ? AND kind = 'ke_device' AND day >= ? AND day <= ? AND lower(d4) IN (${names.map(() => '?').join(',')}) GROUP BY d1`).all(accountId, from, to, ...names).forEach(r => { km[r.d] = Number(r.v) || 0; }); }
+        const t = sum(dev, r => Number(r.s) || 0); L.push('Devices: ' + dev.map(r => r.d + ' ' + pct(Number(r.s) || 0, t) + '% of sessions' + (km[r.d] != null ? ', lead conversion ' + pct(km[r.d], Number(r.s) || 0) + '%' : '')).join('; ') + '.'); }
+      return L.join('\n');
+    });
+  } catch (e){ console.warn('[web-context] failed:', e && e.message); return ''; }
+}
+const VL_CONTEXT_RULE = 'Lead with what the chart shows. Use the website data only where it helps explain it, such as a shift between paid and unpaid traffic, channel mix or device; say it coincides rather than claiming it caused the result, and leave it out when it is not related.';
 async function vizReadout(accountId, b){
   const f = vizReadoutFacts(b.data); const plain = vizPlainReadout(f);
   const cardText = String(b.text || '').replace(/\s+/g, ' ').trim().slice(0, 2500);
@@ -21468,10 +21494,11 @@ async function vizReadout(accountId, b){
   stats.splice(2); if (f && f.top && f.top.share != null && f.additive) stats.push({ label: 'Largest share', value: f.top.label + ' ' + (Math.round(f.top.share * 10) / 10) + '%', tone: '' });
   let text = f ? plain : '', ai = false, why = '';
   try {
+    const web = vlWebContext(accountId, b.from, b.to); if (web) ctx += web + '\n' + VL_CONTEXT_RULE + '\n';
     const rows = f ? (b.data.labels || []).slice(0, 14).map((l, i) => `${l}: ${vizFmtNum(Number(b.data.series[0].values[i]) || 0, f.kind)}`).join('; ') : cardText;
     try { const sg = signalsFor(accountId, b.title); if (sg.items.length) ctx += 'Significant changes across this account in ' + sg.month + ' (tested against the six months before; use them to explain why, only where they relate to this chart, and do not claim cause beyond timing):\n' + signalsText(sg, 4) + '\n'; } catch (e){}
     const prompt = `You are a marketing analyst writing a short readout under a chart for a busy marketing leader.\nChart: ${String(b.title || '').slice(0, 120)}${b.period ? ' (' + String(b.period).slice(0, 60) + ')' : ''}.\nThe numbers shown on the report at its default time frame (use only these, do not invent any): ${rows}.\n${ctx ? 'Other headline numbers for this account that you may tie in only if they genuinely help explain the story:\n' + ctx : ''}\nWrite 2 to 4 plain sentences: lead with the one thing that matters, say what it means for the plan or budget, and end with what to look at next. No headings, no bullets, no hype. Never state a number that is not given above.`;
-    const r = await Promise.race([callClaudeForJSON({ model: ANTHROPIC_STANDARD_MODEL, maxTokens: 420, timeoutMs: 12000, content: prompt, toolName: 'write_readout', toolDescription: 'Write the analyst readout.', schema: { type: 'object', properties: { text: { type: 'string' } }, required: ['text'] } }), new Promise((_, rej) => setTimeout(() => rej(new Error('the AI did not answer within 18 seconds')), 18000))]);  // answer within 18s with the real reason instead of retrying for a minute
+    const r = await Promise.race([callClaudeForJSON({ model: ANTHROPIC_STANDARD_MODEL, maxTokens: 420, timeoutMs: 35000, content: prompt, toolName: 'write_readout', toolDescription: 'Write the analyst readout.', schema: { type: 'object', properties: { text: { type: 'string' } }, required: ['text'] } }), new Promise((_, rej) => setTimeout(() => rej(new Error('the AI did not answer within 40 seconds')), 40000))]);  // inside the browser's 60s limit, with the real reason
     if (!(r && r.text && String(r.text).length > 30)) why = 'the AI answered with too little text';
     if (r && r.text && String(r.text).length > 30){ let t = String(r.text); if (t.length > 900){ t = t.slice(0, 900); const e = Math.max(t.lastIndexOf('. '), t.lastIndexOf('.')); if (e > 200) t = t.slice(0, e + 1); } text = t; ai = true; }
   } catch (e){ why = String(e && e.message || e).slice(0, 160); console.warn('[visualize/readout] AI unavailable, plain readout used:', e && e.stack || e && e.message); }
@@ -22211,7 +22238,7 @@ function ga4CityDmaStatus(){ try { return db.prepare('SELECT status, updatedat, 
 const GA4_REPORTS = {
   'ga4-daily': { title: 'Daily totals' }, 'ga4-channels': { title: 'Channels' }, 'ga4-campaigns': { title: 'Campaigns' }, 'ga4-campaign-ids': { title: 'Campaign IDs' },
   'ga4-events': { title: 'Events' }, 'ga4-landing': { title: 'Landing pages' }, 'ga4-engagement': { title: 'Engagement by channel' },
-  'ga4-device-location': { title: 'Device and location' }, 'ga4-search-ads': { title: 'Google Ads search' }, 'ga4-city': { title: 'Cities and DMAs' }
+  'ga4-device-location': { title: 'Device performance' }, 'ga4-search-ads': { title: 'Google Ads search' }, 'ga4-city': { title: 'Cities and DMAs' }
 };
 function ga4GeoCond(f, ci, ri, params){ let c = ''; if (f.country){ c += ` AND d${ci} = ?`; params.push(f.country); } if (f.region){ c += ` AND d${ri} = ?`; params.push(f.region); } return c; }
 function ga4ReportRows(accountId, key, from, to, f){
@@ -22358,6 +22385,63 @@ function ga4AddLeads(accountId, key, from, to, f, c, out){
   } else (c.rows || []).forEach(r => { r.convPct = r.sessions > 0 ? Math.round(r.leads / r.sessions * 10000) / 100 : null; });
   (c.rows || []).forEach(r => { delete r.convSessions; delete r.convEngaged; });
 }
+// Device performance: what sits behind a device gap. Channel mix, paid share, on-site behaviour and which lead events, from the stored GA4 data.
+const GA4_PAID_RE = /^(paid|display|cross-network|affiliates)/i;
+function ga4DeviceDetail(accountId, from, to, f){
+  const out = { profile: [], channels: [], events: [], gap: null, channelsFrom: null, channelsTo: null };
+  const on = keActive(accountId); const names = on ? keCounted(accountId) : []; const marks = names.map(() => '?').join(',');
+  if (on){
+    let ex = ''; const p = []; if (f.country){ ex += ' AND d2 = ?'; p.push(f.country); } if (f.region){ ex += ' AND d3 = ?'; p.push(f.region); }
+    const m = new Map();
+    db.prepare(`SELECT d1 AS d, d4 AS e, SUM(m1) AS v FROM account_ga4_detail WHERE accountid = ? AND kind = 'ke_device' AND day >= ? AND day <= ? AND lower(d4) IN (${marks})${ex} GROUP BY d1, d4`).all(accountId, from, to, ...names, ...p)
+      .forEach(r => { let o = m.get(r.e); if (!o) m.set(r.e, o = { name: r.e, byDevice: {} }); o.byDevice[r.d] = Math.round(Number(r.v) || 0); });
+    const tot = o => Object.values(o.byDevice).reduce((a, b) => a + b, 0);
+    out.events = Array.from(m.values()).sort((a, b) => tot(b) - tot(a)).slice(0, 6);
+  }
+  if (f.country || f.region) return out; // channel by device is not split by location
+  const base = db.prepare("SELECT d1 AS d, d2 AS c, SUM(m1) AS s, SUM(m2) AS e, SUM(m3) AS t, SUM(m4) AS v FROM account_ga4_detail WHERE accountid = ? AND kind = 'device_channel' AND day >= ? AND day <= ? GROUP BY d1, d2").all(accountId, from, to);
+  if (!base.length) return out;
+  const span = db.prepare("SELECT MIN(day) AS a, MAX(day) AS b FROM account_ga4_detail WHERE accountid = ? AND kind = 'device_channel' AND day >= ? AND day <= ?").get(accountId, from, to);
+  out.channelsFrom = span.a; out.channelsTo = span.b;
+  const lead = new Map(); let haveLeads = false;
+  if (on && db.prepare("SELECT 1 AS x FROM account_ga4_detail WHERE accountid = ? AND kind = 'ke_device_channel' AND day >= ? AND day <= ? LIMIT 1").get(accountId, from, to)){
+    haveLeads = true;
+    db.prepare(`SELECT d1 AS d, d2 AS c, SUM(m1) AS v FROM account_ga4_detail WHERE accountid = ? AND kind = 'ke_device_channel' AND day >= ? AND day <= ? AND lower(d3) IN (${marks}) GROUP BY d1, d2`).all(accountId, from, to, ...names).forEach(r => lead.set(r.d + '|' + r.c, Number(r.v) || 0));
+  }
+  const dev = {}, ch = {};
+  base.forEach(r => {
+    const sessions = Number(r.s) || 0, leads = haveLeads ? Math.round(lead.get(r.d + '|' + r.c) || 0) : null, paid = GA4_PAID_RE.test(r.c || '');
+    const d = dev[r.d] || (dev[r.d] = { name: r.d, sessions: 0, engaged: 0, seconds: 0, views: 0, paid: 0, paidLeads: 0, leads: 0 });
+    d.sessions += sessions; d.engaged += Number(r.e) || 0; d.seconds += Number(r.t) || 0; d.views += Number(r.v) || 0; d.leads += leads || 0; if (paid){ d.paid += sessions; d.paidLeads += leads || 0; }
+    const c = ch[r.c] || (ch[r.c] = { name: r.c || '(not set)', paid, sessions: 0, byDevice: {} }); c.sessions += sessions; c.byDevice[r.d] = { sessions, leads };
+  });
+  const pct = (a, b) => b > 0 ? Math.round(a / b * 10000) / 100 : null;
+  out.profile = Object.values(dev).sort((a, b) => b.sessions - a.sessions).map(d => ({ name: d.name, sessions: d.sessions, engagementRate: pct(d.engaged, d.sessions), secondsPerSession: d.sessions ? Math.round(d.seconds / d.sessions) : null, pagesPerSession: d.sessions ? Math.round(d.views / d.sessions * 10) / 10 : null,
+    paidShare: pct(d.paid, d.sessions), paidConv: haveLeads ? pct(d.paidLeads, d.paid) : null, otherConv: haveLeads ? pct(d.leads - d.paidLeads, d.sessions - d.paid) : null }));
+  out.channels = Object.values(ch).sort((a, b) => b.sessions - a.sessions).slice(0, 10).map(c => {
+    const o = { name: c.name, paid: c.paid, devices: {} };
+    Object.keys(c.byDevice).forEach(k => { const x = c.byDevice[k]; o.devices[k] = { sessions: x.sessions, share: pct(x.sessions, dev[k].sessions), convPct: x.leads == null ? null : pct(x.leads, x.sessions) }; });
+    return o;
+  });
+  // How much of the mobile-to-desktop gap is channel mix: mobile's own conversion by channel, weighted to desktop's channel mix.
+  const m = dev.mobile, k = dev.desktop;
+  if (haveLeads && m && k && m.sessions && k.sessions){
+    let w = 0, covered = 0;
+    Object.values(ch).forEach(c => { const a = c.byDevice.mobile, b = c.byDevice.desktop; if (!b || !a || !a.sessions) return; w += b.sessions * (a.leads / a.sessions); covered += b.sessions; });
+    const mr = m.leads / m.sessions, dr = k.leads / k.sessions;
+    if (covered > 0 && Math.abs(dr - mr) > 1e-9){ const adj = w / covered; out.gap = { mobile: Math.round(mr * 10000) / 100, desktop: Math.round(dr * 10000) / 100, mobileAtDesktopMix: Math.round(adj * 10000) / 100, mixShare: Math.round((adj - mr) / (dr - mr) * 100) }; }
+  }
+  return out;
+}
+function ga4GapText(g){
+  if (!g) return '';
+  const more = g.desktop >= g.mobile, times = Math.round(Math.max(g.desktop, g.mobile) / Math.max(0.01, Math.min(g.desktop, g.mobile)) * 10) / 10;
+  const head = `Desktop converts ${g.desktop}% of sessions to leads and mobile ${g.mobile}%, ${times} times ${more ? 'higher on desktop' : 'higher on mobile'}. With desktop's channel mix, mobile would convert ${g.mobileAtDesktopMix}%.`;
+  if (g.mixShare >= 70) return head + ' Channel mix explains most of the gap.';
+  if (g.mixShare >= 30) return head + ` Channel mix explains about ${g.mixShare}% of the gap; the rest happens within the same channels.`;
+  if (g.mixShare > 0) return head + ' Channel mix explains little of the gap; most of it happens within the same channels.';
+  return head + ' Channel mix does not explain the gap; it happens within the same channels.';
+}
 function ga4ReportTotals(key, rows){
   const t = {}; const add = (k, v) => { t[k] = (t[k] || 0) + (Number(v) || 0); };
   rows.forEach(r => { Object.keys(r).forEach(k => { if (typeof r[k] === 'number' && k !== 'index' && k !== 'convPct') add(k, r[k]); }); });
@@ -22381,6 +22465,7 @@ function ga4Report(accountId, key, from, to, cmpFrom, cmpTo, f){
   if (cur.leadKind){ const span = db.prepare('SELECT MIN(day) AS a, MAX(day) AS b FROM account_ga4_detail WHERE accountid = ? AND kind = ?').get(accountId, cur.leadKind); if (span && span.a && (span.a > from || span.b < to)) out.notes = (out.notes || []).concat(['Lead events for this breakdown are loaded from ' + span.a + ' to ' + span.b + '. Days outside that range are not counted yet.']); }
   out.totals = ga4ReportTotals(key, cur.rows);
   if (cur.leadsOn && key === 'ga4-device-location') Object.assign(out.totals, ga4ReportTotals(key, cur.devices || []));
+  if (key === 'ga4-device-location'){ out.detail = ga4DeviceDetail(accountId, from, to, f); out.detail.gapText = ga4GapText(out.detail.gap); if (cmpFrom && cmpTo) out.compareDetail = ga4DeviceDetail(accountId, cmpFrom, cmpTo, f); }
   if (key === 'ga4-city') out.cityMap = { status: ga4CityDmaStatus(), mappedPct: cur.mappedPct };
   if (cmpFrom && cmpTo){ const c = ga4ReportRows(accountId, key, cmpFrom, cmpTo, f); apply(c); ga4AddLeads(accountId, key, cmpFrom, cmpTo, f, c, out); out.compare = { from: cmpFrom, to: cmpTo, rows: c.rows, totals: key === 'ga4-device-location' && c.leadsOn ? ga4ReportTotals(key, c.devices || []) : ga4ReportTotals(key, c.rows), devices: c.devices, countries: c.countries, states: c.states }; }
   const geoKind = (f.country || f.region || key === 'ga4-city') ? (key === 'ga4-city' ? 'geo_city' : cur.kind) : null;
@@ -22426,12 +22511,26 @@ function ga4ReadoutFacts(d, key){
       if (prev4.length === 4) L.push('Last 4 full weeks vs the 4 before: sessions ' + num(sum(last4, 's')) + ' vs ' + num(sum(prev4, 's')) + ' (' + pc(sum(last4, 's'), sum(prev4, 's')) + '%); engagement rate ' + (sum(last4, 's') ? Math.round(sum(last4, 'e') / sum(last4, 's') * 1000) / 10 : 'n/a') + '% vs ' + (sum(prev4, 's') ? Math.round(sum(prev4, 'e') / sum(prev4, 's') * 1000) / 10 : 'n/a') + '%; key events ' + num(sum(last4, 'k')) + ' vs ' + num(sum(prev4, 'k')) + '.');
       const half = Math.floor(ws.length / 2); if (half >= 4){ const a = ws.slice(0, half), b = ws.slice(half); L.push('First half of the window averages ' + num(sum(a, 's') / a.length) + ' sessions a week; second half ' + num(sum(b, 's') / b.length) + ' (' + pc(sum(b, 's') / b.length, sum(a, 's') / a.length) + '%).'); } }
     const top = rows.slice().sort((a, b) => b.sessions - a.sessions).slice(0, 5); L.push('Highest days: ' + top.map(r => r.day + ' ' + num(r.sessions)).join('; ') + '. Median day: ' + num(rows.map(r => r.sessions).sort((a, b) => a - b)[Math.floor(rows.length / 2)]) + ' sessions; ' + rows.length + ' days.');
-  } else if (rows.length){
+  } else if (rows.length && key !== 'ga4-device-location'){
     const tot = rows.reduce((a, r) => a + (r.sessions != null ? r.sessions : (r.eventCount || 0)), 0) || 1; const cm = {}; if (d.compare && d.compare.rows) d.compare.rows.forEach(r => { cm[(r.name || '') + '|' + (r.sub || r.region || '')] = r; });
     L.push('Top rows (name, share of total, sessions or events, engagement rate, key events, change vs comparison): ' + rows.slice(0, 10).map(r => { const v = r.sessions != null ? r.sessions : r.eventCount; const o = cm[(r.name || '') + '|' + (r.sub || r.region || '')]; const ov = o ? (o.sessions != null ? o.sessions : o.eventCount) : null; return (r.name || '(not set)') + (r.sub ? ' [' + r.sub + ']' : '') + ' ' + Math.round(v / tot * 1000) / 10 + '% ' + num(v) + (r.engaged != null && r.sessions ? ' eng ' + Math.round(r.engaged / r.sessions * 1000) / 10 + '%' : '') + (r.keyEvents != null ? ' key ' + num(r.keyEvents) : '') + (ov != null ? ' chg ' + (pc(v, ov) == null ? 'n/a' : pc(v, ov) + '%') : ''); }).join('; ') + '.');
     L.push('Rows in report: ' + rows.length + '.');
   }
-  if (key === 'ga4-device-location'){ const g = (a, n) => (a || []).slice(0, n).map(r => r.name + ' ' + num(r.sessions)).join('; '); L.push('Devices: ' + g(d.devices, 5) + '. Countries: ' + g(d.countries, 6) + '. States: ' + g(d.states, 8) + '.'); }
+  if (key === 'ga4-device-location'){
+    const rate = r => r.leads != null && r.sessions ? ', leads ' + num(r.leads) + ', lead conversion ' + (Math.round(r.leads / r.sessions * 10000) / 100) + '%' : '';
+    const old = {}; ((d.compare && d.compare.devices) || []).forEach(r => { old[r.name] = r; });
+    L.push('Devices now: ' + (d.devices || []).map(r => r.name + ' sessions ' + num(r.sessions) + rate(r)).join('; ') + '.');
+    if (d.compare && (d.compare.devices || []).length) L.push('Devices in the comparison window: ' + d.compare.devices.map(r => r.name + ' sessions ' + num(r.sessions) + rate(r)).join('; ') + '.');
+    const x = d.detail || {}, show = v => v == null ? 'n/a' : v;
+    if ((x.profile || []).length){
+      L.push('Behaviour and traffic source by device (from ' + x.channelsFrom + ' to ' + x.channelsTo + '): ' + x.profile.map(r => r.name + ' engagement rate ' + show(r.engagementRate) + '%, ' + show(r.secondsPerSession) + ' engaged seconds per session, ' + show(r.pagesPerSession) + ' pages per session, paid media share of sessions ' + show(r.paidShare) + '%, paid lead conversion ' + show(r.paidConv) + '%, unpaid lead conversion ' + show(r.otherConv) + '%').join('; ') + '.');
+      const py = (d.compareDetail && d.compareDetail.profile) || []; if (py.length) L.push('Paid media share of sessions in the comparison window: ' + py.map(r => r.name + ' ' + show(r.paidShare) + '%').join('; ') + '.');
+      L.push('Channels by device (share of that device\'s sessions / lead conversion): ' + x.channels.slice(0, 8).map(c => c.name + ' ' + ['mobile', 'desktop'].map(k => { const o = c.devices[k]; return k + ' ' + (o ? show(o.share) + '% / ' + show(o.convPct) + '%' : 'none'); }).join(', ')).join('; ') + '.');
+      if (x.gapText) L.push('Mix analysis (already calculated, use as stated): ' + x.gapText);
+    } else L.push('Data note: channel mix by device is not loaded for these dates, so do not say what causes a device gap.');
+    if ((x.events || []).length) L.push('Lead events by name and device: ' + x.events.map(e => e.name + ' ' + Object.keys(e.byDevice).map(k => k + ' ' + num(e.byDevice[k])).join(', ')).join('; ') + '.');
+    if (f.country || f.region) L.push('Countries: ' + (d.countries || []).slice(0, 5).map(r => r.name + ' ' + num(r.sessions)).join('; ') + '.');
+  }
   (d.notes || []).forEach(n => L.push('Data note: ' + n));
   if (f.country || f.region) L.push('Data note: location-filtered numbers come from a separate location pull; users are approximate and tiny rows are grouped as (other).');
   return L.join('\n');
@@ -22466,7 +22565,7 @@ function ga4DriverFacts(accountId, d, key){
   } catch (e){ console.warn('[ga4-readout] driver facts failed:', e && e.message); }
   return L.join('\n');
 }
-const GA4_CARD_LINK_NAMES = ['Daily website traffic', 'Website traffic by channel', 'Website traffic by campaign', 'Website traffic by campaign ID', 'Website events', 'Website landing pages', 'Website engagement by channel', 'Google Ads search traffic on the website', 'Website device and location', 'Website traffic by city and DMA'];
+const GA4_CARD_LINK_NAMES = ['Daily website traffic', 'Website traffic by channel', 'Website traffic by campaign', 'Website traffic by campaign ID', 'Website events', 'Website landing pages', 'Website engagement by channel', 'Google Ads search traffic on the website', 'Website device performance', 'Website traffic by city and DMA'];
 async function ga4Readout(accountId, b){
   const key = String(b.report || ''); if (!GA4_REPORTS[key]) return { text: '', why: 'unknown report' };
   const from = pdDay(b.from), to = pdDay(b.to); if (!from || !to) return { text: '', why: 'no dates' };
@@ -22475,10 +22574,12 @@ async function ga4Readout(accountId, b){
   const d = ga4Report(accountId, key, from, to, okC ? cF : null, okC ? cT : null, f);
   if (!d.hasData) return { text: '', why: 'no traffic is stored for this window and location' };
   let facts = ga4ReadoutFacts(d, key); const drv = (key === 'ga4-daily' || key === 'ga4-channels' || key === 'ga4-campaigns') ? ga4DriverFacts(accountId, d, key) : ''; if (drv) facts += '\n' + drv;
-  const prompt = 'You are a senior digital marketing analyst reading a website traffic report (Google Analytics 4) for a busy marketing leader at a cruise company.\n\nFACTS (use only these; never state a number that is not here; if something cannot be known from them, say so):\n' + facts + '\n\nWrite 4 to 6 plain sentences, no headings or bullets:\n1. Lead with the single most important thing that changed or stands out, with its numbers.\n2. Say what caused the change, from the WHAT MOVED facts: name the channel groups, campaigns, landing pages or days that account for most of it, with their before and after numbers and their share of the total change. Say plainly when the facts cannot tell the cause.\n3. Say what it means for marketing spend or the plan.\n4. Give one or two specific next actions. Everything stays inside this platform: when you point the reader to more detail, name the card in double square brackets, using exactly one of these names: ' + GA4_CARD_LINK_NAMES.filter(n => n !== d.title).map(n => '[[' + n + ']]').join(', ') + '. Never send the reader to Google Analytics or any other tool.\nIf the comparison window is present, anchor the story on the change against it. Sessions are visits, users are people, key events are conversions-type actions; do not mix them up. Note any data limit that could change the conclusion.';
+  const web = vlWebContext(accountId, from, to); if (web) facts += '\n' + web + '\n' + VL_CONTEXT_RULE;
+  const prompt = 'You are a senior digital marketing analyst reading a website traffic report (Google Analytics 4) for a busy marketing leader.\n\nFACTS (use only these; never state a number that is not here; if something cannot be known from them, say so):\n' + facts + '\n\nWrite 4 to 6 plain sentences, no headings or bullets:\n1. Lead with the single most important thing that changed or stands out, with its numbers.\n2. Say what caused the change, from the WHAT MOVED facts: name the channel groups, campaigns, landing pages or days that account for most of it, with their before and after numbers and their share of the total change. Say plainly when the facts cannot tell the cause.\n3. Say what it means for marketing spend or the plan.\n4. Give one or two specific next actions. Everything stays inside this platform: when you point the reader to more detail, name the card in double square brackets, using exactly one of these names: ' + GA4_CARD_LINK_NAMES.filter(n => n !== d.title).map(n => '[[' + n + ']]').join(', ') + '. Never send the reader to Google Analytics or any other tool.\nIf the comparison window is present, anchor the story on the change against it. Sessions are visits, users are people, key events are conversions-type actions; do not mix them up. Note any data limit that could change the conclusion.';
+  const focus = key === 'ga4-device-location' ? '\n\nTHIS IS A DEVICE PERFORMANCE REPORT. The subject is how mobile, desktop and tablet perform at producing leads, not geography. In place of the WHAT MOVED guidance above: lead with the device conversion gap and how it changed from the comparison window; explain it with the facts on paid versus unpaid traffic, channel mix by device, on-site behaviour and which lead events each device produces; say how much of the gap is channel mix and how much happens within the same channels; then give actions on media by device and on the mobile or desktop experience. Do not mention countries or states unless the report is filtered to one. Do not claim a cause the facts do not show.' : '';
   let why = '', text = '';
   try {
-    const r = await Promise.race([callClaudeForJSON({ model: ANTHROPIC_STANDARD_MODEL, maxTokens: 650, timeoutMs: 25000, content: prompt, toolName: 'write_readout', toolDescription: 'Write the analyst readout.', schema: { type: 'object', properties: { text: { type: 'string' } }, required: ['text'] } }), new Promise((_, rej) => setTimeout(() => rej(new Error('the AI did not answer within 30 seconds')), 30000))]);
+    const r = await Promise.race([callClaudeForJSON({ model: ANTHROPIC_STANDARD_MODEL, maxTokens: 850, timeoutMs: 40000, content: prompt + focus, toolName: 'write_readout', toolDescription: 'Write the analyst readout.', schema: { type: 'object', properties: { text: { type: 'string' } }, required: ['text'] } }), new Promise((_, rej) => setTimeout(() => rej(new Error('the AI did not answer within 45 seconds')), 45000))]);
     text = r && r.text ? String(r.text).trim() : '';
     if (text.length < 40){ why = 'the AI answered with too little text'; text = ''; }
     else if (text.length > 1400){ text = text.slice(0, 1400); const e = text.lastIndexOf('.'); if (e > 300) text = text.slice(0, e + 1); }
@@ -22648,7 +22749,7 @@ const FD_REGISTRY = [
   { key: 'ga4-events', mount: 'ga4-events', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], title: 'Website events', tab: 'dataScientist', tabLabel: 'Google Analytics (GA4)', subjects: ['channel'], needs: ['list', 'compare', 'number'], words: ['website events', 'key events', 'event count', 'ga4 events'] },
   { key: 'ga4-landing', mount: 'ga4-landing', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], title: 'Website landing pages', tab: 'dataScientist', tabLabel: 'Google Analytics (GA4)', subjects: ['channel'], needs: ['list', 'compare', 'number'], words: ['landing pages', 'landing page sessions'] },
   { key: 'ga4-engagement', mount: 'ga4-engagement', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], title: 'Website engagement by channel', tab: 'dataScientist', tabLabel: 'Google Analytics (GA4)', subjects: ['channel'], needs: ['list', 'compare', 'number'], words: ['new users', 'engaged time', 'pages per session', 'engagement by channel'] },
-  { key: 'ga4-device-location', mount: 'ga4-device-location', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], title: 'Website device and location', tab: 'dataScientist', tabLabel: 'Google Analytics (GA4)', subjects: ['channel'], needs: ['list', 'compare', 'number'], words: ['device and location', 'sessions by state', 'sessions by country', 'sessions by device'] },
+  { key: 'ga4-device-location', mount: 'ga4-device-location', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], title: 'Website device performance', tab: 'dataScientist', tabLabel: 'Google Analytics (GA4)', subjects: ['channel'], needs: ['list', 'compare', 'number'], words: ['device and location', 'sessions by state', 'sessions by country', 'sessions by device'] },
   { key: 'ga4-search-ads', mount: 'ga4-search-ads', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], title: 'Google Ads search traffic on the website', tab: 'dataScientist', tabLabel: 'Google Analytics (GA4)', subjects: ['channel'], needs: ['list', 'compare', 'number'], words: ['google ads search', 'search keywords', 'ad group sessions', 'search ads'] },
   { key: 'ga4-city', mount: 'ga4-city', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], title: 'Website traffic by city and DMA', tab: 'dataScientist', tabLabel: 'GEO Performance', subjects: ['channel'], needs: ['list', 'compare', 'number'], words: ['city', 'dma', 'market', 'sessions by city', 'sessions by dma'] },
   { key: 'se-clicks', mount: 'se-clicks', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], tab: 'brand', tabLabel: 'Organic Performance', title: 'Organic clicks by month', subjects: ['channel'], needs: ['trend','compare','number'], words: ['organic clicks','search clicks','seo clicks','search console','organic traffic','clicks by month','search everywhere'] },
@@ -22887,7 +22988,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-sepack-261';
+const BUILD_STAMP = '2026-12-31-sepack-262';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -30597,7 +30698,7 @@ const VOICE_REPORT_NOTES = {
   'ga4-events': 'Shows the actions visitors took on the website.',
   'ga4-landing': 'Shows the first pages visitors land on and how those pages perform.',
   'ga4-engagement': 'Shows how engaged website visitors are, by channel.',
-  'ga4-device-location': 'Shows website traffic by device type and location.',
+  'ga4-device-location': 'Shows how each device type performs at producing leads, and what is behind the difference.',
   'ga4-search-ads': 'Shows website traffic that came from your Google search ads.',
   'ga4-city': 'Shows website traffic by city and market area.',
   'se-clicks': 'Shows clicks from unpaid search results month by month.',
@@ -32530,12 +32631,14 @@ const GA4_DETAIL_SETS = {
     dims: ['sessionGoogleAdsCampaignName', 'sessionGoogleAdsAdGroupName', 'sessionGoogleAdsKeyword', 'sessionGoogleAdsAdNetworkType'],
     metrics: ['sessions', 'engagedSessions', 'keyEvents'] },
   // 2027-01-01: lead and booking-call events by device, landing page and campaign ID, so those reports can show lead totals and conversion.
+  device_channel: { internal: true, label: 'Channels by device', dims: ['deviceCategory', 'sessionDefaultChannelGroup'], metrics: ['sessions', 'engagedSessions', 'userEngagementDuration', 'screenPageViews'] },
+  ke_device_channel: { internal: true, ke: true, label: 'Lead events by device and channel', dims: ['deviceCategory', 'sessionDefaultChannelGroup', 'eventName'], metrics: ['keyEvents'] },
   ke_device: { internal: true, ke: true, label: 'Lead events by device', dims: ['deviceCategory', 'country', 'region', 'eventName'], metrics: ['keyEvents'] },
   ke_landing: { internal: true, ke: true, label: 'Lead events by landing page', dims: ['landingPage', 'eventName'], metrics: ['keyEvents'] },
   ke_utm: { internal: true, ke: true, label: 'Lead events by campaign ID', dims: ['sessionSourceMedium', 'sessionManualCampaignId', 'eventName'], metrics: ['keyEvents'] }
 };
 // What the Google Analytics reports are built from. Always pulled once history is on, whatever boxes were saved.
-const GA4_CORE_KINDS = ['utm', 'events', 'engagement', 'landing', 'device_geo', 'search', 'search_events', 'geo_city', 'ke_device', 'ke_landing', 'ke_utm'];
+const GA4_CORE_KINDS = ['utm', 'events', 'engagement', 'landing', 'device_geo', 'search', 'search_events', 'geo_city', 'ke_device', 'ke_landing', 'ke_utm', 'device_channel', 'ke_device_channel'];
 
 // ---- Which key events count (2027-01-01) ------------------------------------------------------------------------------
 // Only lead and booking-call events are reported as key events. The client's ticked list in Train the Brain rules; until
@@ -32773,7 +32876,7 @@ async function pdPullGa4Account(account, forceBackfill){
   const id = crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random();
   const today = pdToday(); const toDay = pdAddDays(today, -1);
   const settings = pdHistorySettings(account.accountId);
-  const ORDER = ['base', 'events', 'ke_device', 'ke_landing', 'ke_utm', 'utm', 'engagement', 'landing', 'device_geo', 'ecommerce', 'search', 'search_events'].concat(GA4_GEO_KINDS);
+  const ORDER = ['base', 'events', 'device_channel', 'ke_device_channel', 'ke_device', 'ke_landing', 'ke_utm', 'utm', 'engagement', 'landing', 'device_geo', 'ecommerce', 'search', 'search_events'].concat(GA4_GEO_KINDS);
   const kinds = ['base'].concat(ga4ExpandKinds(settings.sets)).sort((x, y) => ORDER.indexOf(x) - ORDER.indexOf(y));
   db.prepare('INSERT INTO ga4_pull_runs (id, accountid, startedat, status, fromday, today) VALUES (?,?,?,?,?,?)').run(id, account.accountId, new Date().toISOString(), 'running', pdAddDays(today, -settings.historyDays), toDay);
   try { db.prepare('DELETE FROM ga4_pull_log WHERE at < ?').run(new Date(Date.now() - 14 * 86400000).toISOString()); } catch (e){}
@@ -32899,7 +33002,7 @@ function pdQueueGa4Account(account, forceBackfill){
   const runId = crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random();
   const today = pdToday(); const toDay = pdAddDays(today, -1);
   const settings = pdHistorySettings(account.accountId);
-  const ORDER = ['base', 'events', 'ke_device', 'ke_landing', 'ke_utm', 'utm', 'engagement', 'landing', 'device_geo', 'ecommerce', 'search', 'search_events'].concat(GA4_GEO_KINDS);
+  const ORDER = ['base', 'events', 'device_channel', 'ke_device_channel', 'ke_device', 'ke_landing', 'ke_utm', 'utm', 'engagement', 'landing', 'device_geo', 'ecommerce', 'search', 'search_events'].concat(GA4_GEO_KINDS);
   const kinds = ['base'].concat(ga4ExpandKinds(settings.sets)).sort((x, y) => ORDER.indexOf(x) - ORDER.indexOf(y));
   const now = new Date().toISOString();
   db.prepare('INSERT INTO ga4_pull_runs (id, accountid, startedat, status, fromday, today, message) VALUES (?,?,?,?,?,?,?)')
@@ -54890,7 +54993,7 @@ async function handleRequestInner(req, res) {
         // POST /visualize/readout { title, period, data } -> { text, stats[], ai }  (2026-11-17, analyst readout under every report)
         if (req.method === 'POST' && parts.length === 5 && sub === 'readout'){
           const b = await readBody(req) || {};
-          try { return sendJson(res, 200, await vizReadout(accountId, { title: b.title, period: b.period, data: b.data, text: b.text })); }
+          try { return sendJson(res, 200, await vizReadout(accountId, { title: b.title, period: b.period, data: b.data, text: b.text, from: b.from, to: b.to })); }
           catch (e){ console.warn('[visualize/readout] failed:', e && e.message); return sendJson(res, 200, { text: '', stats: [], ai: false }); }
         }
         // POST /visualize/drivers { key, preset, from, to } -> what influenced the card's headline measure, plus team actions (2026-11-17)
