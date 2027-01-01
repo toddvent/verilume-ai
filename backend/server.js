@@ -22811,7 +22811,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-sepack-254';
+const BUILD_STAMP = '2026-12-31-sepack-255';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -29670,14 +29670,8 @@ function buildReport1(accountId, from, to, view, cmpFrom, cmpTo){
   if (!Object.keys(D.plans).length) out.notes.push('No annual plan targets are on file, so progress against plan cannot be shown. Upload the annual plan and targets.');
   if (cur.actual.budget == null) out.notes.push('No media spend or monthly marketing budget is on file for this range.');
   if (cur.actual.impressions == null) out.notes.push('No impressions are on file for this range.');
-  if (cur.daysWithData < days) out.notes.push('Google Analytics has data for ' + cur.daysWithData + ' of ' + days + ' days in this range.');
-  if (cur.actual.leads == null) out.notes.push('No leads are loaded.');
   out.callTypes = D.callClasses.map(c => CALL_CLASS_LABELS[c] || c);
-  if (cur.actual.calls == null && D.callClasses.length) out.notes.push('No calls are loaded.');
-  if (cur.actual.transactions == null) out.notes.push('Upload transactions in Train the Brain to see transactions, revenue and ROAS.');
   if (end !== to) out.notes.push('Shown to date, through ' + end + '.');
-  out.notes.push('Website users are daily users added up, so a repeat visitor counts more than once. Engaged users are engaged website sessions.');
-  out.notes.push('Leads, calls, transactions and revenue are stored by month, so part of a month takes its share of that month.');
   return out;
 }
 // Marketing Budget uploads by month across every category and scope.
