@@ -14035,7 +14035,7 @@ function geoAudienceProfile(accountId, dmaCodes){
 // Improves as more plans with impressions and budget go into Verilume; until then the platform blend applies.
 function geoAccountRates(accountId){
   return geoCached(`rates|${accountId}`, 300000, () => {
-    let rows = []; try { rows = db.prepare('SELECT d.channel AS channel, d.budget AS budget, d.impressions AS impressions FROM channel_planning_details d JOIN campaigns c ON c.id = d.campaignId WHERE c.accountId = ? AND d.budget > 0 AND d.impressions > 0').all(accountId); } catch (e){ rows = []; }
+    let rows = []; try { rows = db.prepare('SELECT d.channel AS channel, d.budget AS budget, d.impressions AS impressions FROM channel_planning_details d JOIN campaigns c ON c.id = d.campaignId WHERE c.accountId = ? AND d.budget > 0 AND d.impressions > 0 AND COALESCE(c.cancelled, 0) = 0').all(accountId); } catch (e){ rows = []; }
     const out = {};
     Object.keys(GEO_ECON).forEach(k => { const e = GEO_ECON[k]; const m = rows.filter(r => e.rx.test(String(r.channel || ''))); const b = m.reduce((a, r) => a + Number(r.budget), 0), i = m.reduce((a, r) => a + Number(r.impressions), 0);
       if (e.kind === 'piece'){ if (i >= 5000 && b / i >= 0.05 && b / i <= 10) out[k] = { perPiece: Math.round(b / i * 100) / 100, lines: m.length, volume: Math.round(i) }; }
@@ -16598,7 +16598,7 @@ function buildAccountBudgetAndPerformanceContextForPrompt(accountId, campaign){
     }
   }
   const pastCampaigns = db.prepare(
-    "SELECT id, name, stage, objective, primaryKpi, channels, budget, actualSpend, actualConversions FROM campaigns WHERE accountId = ? AND isAdHoc = 0 AND id != ? ORDER BY createdAt DESC LIMIT 40"
+    "SELECT id, name, stage, objective, primaryKpi, channels, budget, actualSpend, actualConversions FROM campaigns WHERE accountId = ? AND isAdHoc = 0 AND COALESCE(cancelled, 0) = 0 AND id != ? ORDER BY createdAt DESC LIMIT 40"
   ).all(accountId, campaign.id || '');
   const withPerf = pastCampaigns.filter(c => c.actualConversions != null && c.actualSpend);
   let performanceLines = '(no other campaign on this account has real actualSpend/actualConversions recorded yet — no historical performance to weigh)';
@@ -22811,7 +22811,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-sepack-253';
+const BUILD_STAMP = '2026-12-31-sepack-254';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -34885,7 +34885,7 @@ function pdBuildDaily(accountId, fromDay, toDay){
   const get = (day, channel, source) => { const k = day + '|' + source + '|' + channel; if (!rows.has(k)) rows.set(k, { day, source, channel, impressions: null, spend: null, sessions: null, engaged_sessions: null, users: null, ga4_key_events: null, bookings: null, booking_value: null, basis: {} }); return rows.get(k); };
   db.prepare('SELECT day, channelgroup, SUM(sessions) s, SUM(engagedsessions) e, SUM(users) u, SUM(keyevents) k FROM account_ga4_daily WHERE accountid = ? AND day >= ? AND day <= ? GROUP BY day, channelgroup').all(accountId, fromDay, toDay)
     .forEach(r => { const o = get(r.day, r.channelgroup || '(not set)', 'ga4'); o.sessions = r.s; o.engaged_sessions = r.e; o.users = r.u; o.ga4_key_events = r.k; o.basis = { sessions: 'measured', engaged_sessions: 'measured', users: 'measured (per-day only, never sum across days)', ga4_key_events: 'measured' }; });
-  db.prepare(`SELECT p.channel, p.impressions, p.budget, p.dropDate, p.hitDate, p.endDate FROM channel_planning_details p JOIN campaigns c ON c.id = p.campaignId WHERE c.accountId = ?`).all(accountId)
+  db.prepare(`SELECT p.channel, p.impressions, p.budget, p.dropDate, p.hitDate, p.endDate FROM channel_planning_details p JOIN campaigns c ON c.id = p.campaignId WHERE c.accountId = ? AND COALESCE(c.cancelled, 0) = 0`).all(accountId)
     .forEach(p => {
       const imp = pdAllocate(p.channel, p.impressions, p.dropDate, p.hitDate, p.endDate);
       const sp = pdAllocate(p.channel, p.budget, p.dropDate, p.hitDate, p.endDate);
@@ -59926,7 +59926,7 @@ Submit via the recommendation_from_intake tool.`;
       if (!spendControlsOn(accountId)) return sendJson(res, 200, { controlsOn: false, exceptions: [] });
       const today = new Date().toISOString().slice(0, 10);
       const exceptions = [];
-      db.prepare('SELECT * FROM campaigns WHERE accountId = ?').all(accountId).forEach(c => {
+      db.prepare('SELECT * FROM campaigns WHERE accountId = ? AND COALESCE(cancelled, 0) = 0').all(accountId).forEach(c => {
         const sent = !!aliasVal(c, 'trafficSentAt'); const sd = String(aliasVal(c, 'startDate') || '').slice(0, 10), ed = String(aliasVal(c, 'endDate') || '').slice(0, 10);
         const inMarket = sd && sd <= today && (!ed || today <= ed);
         if (!sent && !inMarket) return;
@@ -61241,7 +61241,7 @@ Write 2-4 sentences telling the Copywriter team the shape of this campaign — w
       const rows = db.prepare(`
         SELECT cpd.* FROM channel_planning_details cpd
         JOIN campaigns c ON c.id = cpd.campaignId
-        WHERE c.accountId = ? AND cpd.channel = ?
+        WHERE c.accountId = ? AND cpd.channel = ? AND COALESCE(c.cancelled, 0) = 0
       `).all(accountId, channel).map(serializeChannelPlanningRow);
 
       const byGroup = new Map();
@@ -61344,7 +61344,7 @@ Write 2-4 sentences telling the Copywriter team the shape of this campaign — w
       const W = { call: 0, qr: 0.25, url: 0.05, lead: 1 }; // labeled default weights (booking-equivalents are not learned yet)
       const isDM = /^direct mail/i.test(channel);
       const raw = db.prepare(`SELECT cpd.*, c.name AS campaignName, c.objective AS campaignObjective FROM channel_planning_details cpd
-        JOIN campaigns c ON c.id = cpd.campaignId WHERE c.accountId = ? AND cpd.channel = ?`).all(accountId, channel);
+        JOIN campaigns c ON c.id = cpd.campaignId WHERE c.accountId = ? AND cpd.channel = ? AND COALESCE(c.cancelled, 0) = 0`).all(accountId, channel);
       const inWindow = r => { const d = String(aliasVal(r, 'hitDate') || aliasVal(r, 'dropDate') || '').slice(0, 10); return /^\d{4}-\d{2}-\d{2}$/.test(d) && d >= from && d <= to; };
       const rows = raw.filter(inWindow).map(r => ({ ...serializeChannelPlanningRow(r), campaignName: r.campaignName, campaignObjective: r.campaignObjective }));
       const K = 20; // shrink strength: results-equivalents of evidence needed before the index is trusted
@@ -68559,7 +68559,7 @@ Submit the rewritten copy with the submit_copy tool.`;
       }, 'competitivePositioning'));
       // 6. internal channel cost (CPM)
       inputs.push(gather('internalCpm', 'Internal channel cost (CPM)', 'Campaign line items with spend + impressions; or edit Est. CPM on the media plan', () => {
-        const rows = db.prepare('SELECT li.category AS category, SUM(li.spend) AS spend, SUM(li.impressions) AS impressions, MAX(li.updatedAt) AS updatedAt FROM campaign_mmm_line_items li JOIN campaigns c ON c.id = li.campaignId WHERE c.accountId = ? GROUP BY li.category').all(accountId);
+        const rows = db.prepare('SELECT li.category AS category, SUM(li.spend) AS spend, SUM(li.impressions) AS impressions, MAX(li.updatedAt) AS updatedAt FROM campaign_mmm_line_items li JOIN campaigns c ON c.id = li.campaignId WHERE c.accountId = ? AND COALESCE(c.cancelled, 0) = 0 GROUP BY li.category').all(accountId);
         const cpmUpdated = rows.reduce((m, r) => (r.updatedAt && (!m || r.updatedAt > m)) ? r.updatedAt : m, null);
         const measured = {};
         rows.forEach(r => { const sp = num(r.spend), im = num(r.impressions); if (sp > 0 && im > 0) measured[r.category] = Math.round((sp / im) * 1000 * 100) / 100; });
@@ -71418,7 +71418,7 @@ Submit the rewritten copy with the submit_copy tool.`;
     if (req.method === 'GET' && parts.length === 4 && parts[0] === 'api' && parts[1] === 'accounts' && parts[3] === 'financial-summary'){
       const accountId = decodeURIComponent(parts[2]);
       if (!requireAccount(req, res, accountId)) return;
-      const campaigns = db.prepare('SELECT budget, actualSpend FROM campaigns WHERE accountId = ? AND isAdHoc = 0').all(accountId);
+      const campaigns = db.prepare('SELECT budget, actualSpend FROM campaigns WHERE accountId = ? AND isAdHoc = 0 AND COALESCE(cancelled, 0) = 0').all(accountId);
       const totalPlannedBudget = campaigns.reduce((sum, c) => sum + (c.budget || 0), 0);
       const campaignsWithActuals = campaigns.filter(c => c.actualSpend != null);
       const totalActualSpend = campaignsWithActuals.reduce((sum, c) => sum + (c.actualSpend || 0), 0);
