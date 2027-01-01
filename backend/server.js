@@ -22547,9 +22547,9 @@ function fdInfer(text, card){
 // Reports that already exist. Checked first so the portal does not fill with near-duplicates.
 const FD_REGISTRY = [
   { key: 'call-center-calls', mount: 'ms-call-card', functions: ['Performance Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], title: 'Call center calls', tab: 'dataScientist', tabLabel: 'Leads & Calls', subjects: ['channel'], needs: ['list', 'compare', 'number', 'trend'], words: ['call center', 'calls', 'call volume', 'call counts', 'inbound calls', 'direct calls', 'trade calls', 'group calls', 'service calls'] },
-  { key: 'consensus-drivers', mount: 'consensus-drivers', functions: ['Marketing','Media Science','Strategy'], roles: ['Analyst','Marketer','Executive'], title: 'Market Drivers: Analyst Roundtable', tab: 'dataScientist', tabLabel: 'Analyst Roundtable', subjects: ['account'], needs: ['list','compare'], words: ['analyst roundtable','verilume consensus','market drivers','macro economic','macroeconomic','geopolitical','competitive drivers','industry outlook','naics','economy'] },
-  { key: 'consensus-outlook', mount: 'consensus-outlook', functions: ['Marketing','Media Science','Strategy','Budgeting'], roles: ['Analyst','Marketer','Executive'], title: 'Performance Outlook: Analyst Roundtable', tab: 'dataScientist', tabLabel: 'Analyst Roundtable', subjects: ['account'], needs: ['list','compare'], words: ['performance outlook','12 month outlook','quarterly goals','goal pace','on track','analyst roundtable'] },
-  { key: 'consensus-mix', mount: 'consensus-mix', functions: ['Marketing','Media Science','Strategy','Budgeting'], roles: ['Analyst','Marketer','Executive'], title: 'Media Mix: Analyst Roundtable', tab: 'dataScientist', tabLabel: 'Analyst Roundtable', subjects: ['account'], needs: ['list','compare'], words: ['media mix recommendation','media mix optimization','analyst roundtable media','channel shares','reallocate media'] },
+  { key: 'consensus-drivers', mount: 'consensus-drivers', functions: ['Marketing','Media Science','Strategy'], roles: ['Analyst','Marketer','Executive'], title: 'Macro Impact', tab: 'dataScientist', tabLabel: 'Executive', subjects: ['account'], needs: ['list','compare'], words: ['macro impact','analyst roundtable','verilume consensus','market drivers','macro economic','macroeconomic','geopolitical','competitive drivers','industry outlook','naics','economy'] },
+  { key: 'consensus-outlook', mount: 'consensus-outlook', functions: ['Marketing','Media Science','Strategy','Budgeting'], roles: ['Analyst','Marketer','Executive'], title: 'Performance Outlook', tab: 'dataScientist', tabLabel: 'Media Science', subjects: ['account'], needs: ['list','compare'], words: ['performance outlook','12 month outlook','quarterly goals','goal pace','on track','analyst roundtable'] },
+  { key: 'consensus-mix', mount: 'consensus-mix', functions: ['Marketing','Media Science','Strategy','Budgeting'], roles: ['Analyst','Marketer','Executive'], title: 'Media Mix', tab: 'dataScientist', tabLabel: 'Media Science', subjects: ['account'], needs: ['list','compare'], words: ['media mix recommendation','media mix optimization','analyst roundtable media','channel shares','reallocate media'] },
   { key: 'ga4-daily', mount: 'ga4-daily', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], title: 'Daily website traffic', tab: 'dataScientist', tabLabel: 'Google Analytics (GA4)', subjects: ['channel'], needs: ['list', 'compare', 'number'], words: ['daily website traffic', 'daily sessions', 'sessions by day', 'key events by day'] },
   { key: 'ga4-channels', mount: 'ga4-channels', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], title: 'Website traffic by channel', tab: 'dataScientist', tabLabel: 'Google Analytics (GA4)', subjects: ['channel'], needs: ['list', 'compare', 'number'], words: ['website traffic by channel', 'sessions by channel', 'channel group sessions'] },
   { key: 'ga4-campaigns', mount: 'ga4-campaigns', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], title: 'Website traffic by campaign', tab: 'dataScientist', tabLabel: 'Google Analytics (GA4)', subjects: ['channel'], needs: ['list', 'compare', 'number'], words: ['website campaigns', 'campaign sessions', 'source medium'] },
@@ -22801,7 +22801,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-sepack-232';
+const BUILD_STAMP = '2026-12-31-sepack-233';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -39175,6 +39175,110 @@ function rtTallyMix(data, answers){
   rows.forEach(r => { r.share = Math.round(1000 * r.share / total) / 10; });
   return rows;
 }
+// ---- Ask the Analyst Roundtable about any report (2027-01-01) ----
+// The client sends the tables on screen. Before anything leaves, money and counts become an index (largest in the column = 100),
+// percentages stay, and row names that are not dates or common channels become "Item N". The real names are put back in the answer.
+const RA_KEEP = /^(?:(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?(?:\s+\d{2,4})?|\d{4}(?:-\d{2})?|q[1-4](?:\s+\d{4})?|paid search|paid social|organic search|organic social|display|direct mail|direct|email|e-?mail|tv|connected tv|ctv|radio|audio|print|magazine|newspaper|out of home|ooh|video|online video|affiliate|programmatic|digital|referral|sales|service|website|phone|web)$/i;
+const RA_WORDS = /^(?:yes|no|up|down|hold|flat|on track|at risk|off track|ahead|behind|high|medium|low|helps|hurts)$/i;
+const RA_TOTAL = /^(?:all\b|total\b|grand total|subtotal)/i;
+function raScrubber(accountId){
+  const account = db.prepare('SELECT * FROM accounts WHERE accountId = ?').get(accountId);
+  const own = aicBrandTerms(accountId, account); const name = String(account && (account.companyName || account.name) || '').toLowerCase().trim(); if (name.length >= 3) own.push(name);
+  let others = []; try { others = aicCompetitorList(accountId).reduce((t, c) => t.concat([String(c.name || '').toLowerCase()], [...(c.terms || [])]), []); } catch (e){}
+  const re = list => { const l = [...new Set(list.filter(x => x && x.length >= 3))].sort((a, b) => b.length - a.length).map(x => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')); return l.length ? new RegExp('(?:' + l.join('|') + ')', 'gi') : null; };
+  const a = re(own), b = re(others);
+  return v => { let s = String(v == null ? '' : v).replace(/\S+@\S+/g, 'an address').replace(/(?:https?:\/\/)?(?:[a-z0-9-]+\.)+(?:com|net|org|co|io|us|travel)\b\S*/gi, 'a website'); if (a) s = s.replace(a, 'the company'); if (b) s = s.replace(b, 'a competitor'); return s.replace(/[$€£]\s?[\d,.]+\s?[KMB]?/g, 'an amount').slice(0, 80); };
+}
+function raNumber(v){
+  const m = String(v == null ? '' : v).replace(/[$,\s]/g, '').match(/^([+-]?\d+(?:\.\d+)?)([KMB])?(%|x)?/i);
+  if (!m) return null;
+  return { n: Number(m[1]) * ({ k: 1e3, m: 1e6, b: 1e9 }[String(m[2] || '').toLowerCase()] || 1), pct: m[3] === '%' };
+}
+function raPrepare(accountId, tables){
+  const scrub = raScrubber(accountId), names = new Map(), out = [];
+  const label = v => { const s = String(v || '').trim(); if (!s) return ''; if (RA_KEEP.test(s) || RA_TOTAL.test(s)) return s; const k = s.toLowerCase(); if (!names.has(k)) names.set(k, { alias: 'Item ' + (names.size + 1), real: s.slice(0, 80) }); return names.get(k).alias; };
+  (Array.isArray(tables) ? tables : []).slice(0, 6).forEach(t => {
+    const rows = (Array.isArray(t && t.rows) ? t.rows : []).filter(Array.isArray).slice(0, 60); if (!rows.length) return;
+    const head = (Array.isArray(t.columns) ? t.columns : []).slice(0, 10).map(scrub), width = Math.min(10, Math.max(...rows.map(r => r.length)));
+    // A key-figure list mixes units down one column, so each row is scaled by itself and only its percentages are sent.
+    const mixed = head[0] === 'Measure' && head[1] === 'Value';
+    const max = []; for (let c = 1; c < width; c++) max[c] = Math.max(0, ...rows.filter(r => !RA_TOTAL.test(String(r[0] || ''))).map(r => { const x = raNumber(r[c]); return x && !x.pct ? Math.abs(x.n) : 0; }));
+    let found = 0;
+    const body = rows.filter(r => !RA_TOTAL.test(String(r[0] || ''))).map(r => {
+      const line = [mixed ? scrub(r[0]) : label(r[0])];
+      for (let c = 1; c < width; c++){
+        const raw = String(r[c] == null ? '' : r[c]).trim(), x = raNumber(raw);
+        if (x && x.pct){ line.push(x.n + '%'); found++; }
+        else if (x && !mixed && max[c]){ line.push(String(Math.round(1000 * x.n / max[c]) / 10)); found++; }
+        else line.push(RA_WORDS.test(raw) ? raw : '');
+      }
+      return line;
+    });
+    if (found) out.push({ name: scrub(t.name), columns: head.map((h, i) => (i && max[i] ? h + ' (index or %)' : h)), rows: body });
+  });
+  return { tables: out, names: [...names.values()], scrub };
+}
+function raRestore(text, names){ return rtWhy(text).replace(/\bItems? (\d+)\b/g, (m, n) => names[Number(n) - 1] ? names[Number(n) - 1].real : m); }
+async function raRun(accountId, runId, meta, prep){
+  const finish = (status, result, error) => db.prepare('UPDATE consensus_runs SET status = ?, finishedat = ?, resultjson = ?, errortext = ? WHERE id = ?').run(status, new Date().toISOString(), result ? JSON.stringify(result) : JSON.stringify({ hash: meta.hash }), error ? String(error).slice(0, 300) : null, runId);
+  try {
+    const account = db.prepare('SELECT * FROM accounts WHERE accountId = ?').get(accountId), ind = cxIndustry(account);
+    const drivers = rtDrivers(accountId), providers = CX_PROVIDERS.filter(p => process.env[p[1]]);
+    const prompt = `You are a marketing analyst. Today is ${new Date().toISOString().slice(0, 10)}. Industry: ${ind.label}${ind.naics ? ` (NAICS ${ind.naics})` : ''}. Market: United States.
+Below is one report from an anonymous business. Numbers are percentages, or an index where the largest value in a column is 100, so do not compare index values between columns and do not guess amounts. Names are replaced with "Item N". Do not use em dashes.
+Market drivers already identified: ${drivers.length ? JSON.stringify(drivers) : 'none on file'}.
+Report: ${meta.title}${meta.period ? ' (' + meta.period + ')' : ''}
+${JSON.stringify(prep.tables)}
+Give your opinion of what this report shows. Reply with JSON only: {"reading":"positive|mixed|concern","observations":["at most 3, one sentence each, at most 30 words"],"actions":["at most 3 things to do next, one sentence each, at most 30 words"]}`;
+    const answers = (await Promise.all(providers.map(async p => { try { return rtParse((await aicAsk(p[0], prompt, { maxTokens: 2000 })).text); } catch (e){ console.warn('[roundtable report] ' + p[0] + ' did not answer:', e.message); return null; } }))).filter(a => a && Array.isArray(a.observations) && a.observations.length);
+    if (answers.length < CX_MIN_ANSWERS) return finish('failed', null, `Only ${answers.length} of ${providers.length} models gave a usable answer. At least ${CX_MIN_ANSWERS} are needed for the roundtable.`);
+    const items = []; answers.forEach((a, i) => { [['observations', 'o'], ['actions', 'a']].forEach(k => (Array.isArray(a[k[0]]) ? a[k[0]] : []).slice(0, 3).forEach((t, j) => items.push({ id: `${k[1]}${i + 1}.${j + 1}`, by: i, kind: k[0], text: String(t).slice(0, 300) }))); });
+    let groups = [];
+    try {
+      const schema = { type: 'object', properties: { groups: { type: 'array', items: { type: 'object', properties: { text: { type: 'string', description: 'One sentence, at most 30 words, using only what the grouped items say.' }, ids: { type: 'array', items: { type: 'string' } } }, required: ['text', 'ids'] } } }, required: ['groups'] };
+      const o = await callClaudeForJSON({ model: ANTHROPIC_STANDARD_MODEL, maxTokens: 3000, timeoutMs: 90000, toolName: 'submit_groups', toolDescription: 'Group the points.', schema,
+        content: 'Group the points below. Put two in one group only when they say the same thing. Never mix ids starting with o and ids starting with a. Every id belongs to exactly one group. Add nothing new. Do not use em dashes.\n\n' + JSON.stringify(items.map(x => ({ id: x.id, text: x.text }))) });
+      groups = (o && o.groups) || [];
+    } catch (e){ console.warn('[roundtable report] grouping:', e.message); }
+    if (!groups.length) return finish('failed', null, 'The answers could not be grouped. Try again.');
+    const byId = new Map(items.map(x => [x.id, x])), used = new Set(), out = { observations: [], actions: [] };
+    const add = (text, ids) => { const mem = ids.map(i => byId.get(i)).filter(Boolean); if (!mem.length) return; const kind = mem[0].kind, n = new Set(mem.filter(m => m.kind === kind).map(m => m.by)).size; out[kind].push({ text: raRestore(text || mem[0].text, prep.names), models: n }); };
+    groups.forEach(g => { let ids = (Array.isArray(g && g.ids) ? g.ids : []).map(String).filter(i => byId.has(i) && !used.has(i)); if (ids.length){ const kind = byId.get(ids[0]).kind; ids = ids.filter(i => byId.get(i).kind === kind); } ids.forEach(i => used.add(i)); add(g.text, ids); });
+    items.filter(x => !used.has(x.id)).forEach(x => add(x.text, [x.id]));
+    Object.values(out).forEach(l => l.sort((a, b) => b.models - a.models));
+    const readings = { positive: 0, mixed: 0, concern: 0 }; answers.forEach(a => { const r = String(a.reading || '').toLowerCase().trim(); if (r in readings) readings[r]++; });
+    finish('ok', { hash: meta.hash, title: meta.shown, period: meta.period, readings, answered: answers.length, asked: providers.length, observations: out.observations.slice(0, 8), actions: out.actions.slice(0, 8) }, null);
+  } catch (e){ console.warn('[roundtable report] run failed:', e.message); try { finish('failed', null, 'The run could not be completed.'); } catch (e2){} }
+}
+function raState(accountId, key){
+  const kind = 'report:' + key, rows = db.prepare('SELECT * FROM consensus_runs WHERE accountid = ? AND kind = ? ORDER BY startedat DESC').all(accountId, kind);
+  const account = db.prepare('SELECT * FROM accounts WHERE accountId = ?').get(accountId), last = rows[0];
+  const running = !!(last && last.status === 'running' && Date.now() - Date.parse(last.startedat) < CX_STALE_RUN_MS);
+  let result = null; const ok = rows.find(r => r.status === 'ok'); if (ok){ try { result = JSON.parse(ok.resultjson); } catch (e){} }
+  if (result) delete result.hash;
+  return { paid: !!(account && account.paidTier && account.paidTier !== 'spark'), industry: !!cxIndustry(account), running, ranAt: ok ? ok.finishedat : null, result, error: last && last.status === 'failed' ? last.errortext : null };
+}
+function raAsk(accountId, key, body){
+  const s = raState(accountId, key);
+  if (!s.paid) return { status: 403, body: { error: 'Analyst Roundtable is part of paid plans.' } };
+  if (!s.industry) return { status: 400, body: { error: 'Set your industry and NAICS code on Company Overview first.' } };
+  if (s.running) return { status: 200, body: s };
+  const prep = raPrepare(accountId, body && body.tables);
+  if (!prep.tables.length) return { status: 400, body: { error: 'Data Has Not Been Added: this report has no figures to review for this period.' } };
+  const shown = String(body.title || 'Report').slice(0, 120), period = String(body.period || '').slice(0, 60);
+  const hash = require('crypto').createHash('sha256').update(JSON.stringify([period, prep.tables])).digest('hex');
+  const kind = 'report:' + key;
+  const same = db.prepare("SELECT resultjson, startedat FROM consensus_runs WHERE accountid = ? AND kind = ? AND status = 'ok' ORDER BY startedat DESC").get(accountId, kind);
+  let was = null; try { was = same && JSON.parse(same.resultjson).hash; } catch (e){}
+  if (was === hash && Date.now() - Date.parse(same.startedat) < 7 * 86400000) return { status: 200, body: Object.assign(s, { same: true }) };
+  const today = db.prepare("SELECT startedat FROM consensus_runs WHERE accountid = ? AND kind LIKE 'report:%'").all(accountId).filter(r => Date.now() - Date.parse(r.startedat) < 86400000).length;
+  if (today >= 25) return { status: 429, body: { error: 'The daily limit of 25 report opinions has been reached. Try again tomorrow.' } };
+  const id = 'cx_' + require('crypto').randomBytes(9).toString('hex');
+  db.prepare("INSERT INTO consensus_runs (id, accountid, kind, status, startedat) VALUES (?, ?, ?, 'running', ?)").run(id, accountId, kind, new Date().toISOString());
+  setImmediate(() => raRun(accountId, id, { hash, period, shown, title: prep.scrub(shown) }, prep).catch(e => console.warn('[roundtable report]', e.message)));
+  return { status: 200, body: raState(accountId, key) };
+}
+
 async function rtRun(accountId, kind, runId){
   const finish = (status, result, error) => db.prepare('UPDATE consensus_runs SET status = ?, finishedat = ?, resultjson = ?, errortext = ? WHERE id = ?').run(status, new Date().toISOString(), result ? JSON.stringify(result) : null, error ? String(error).slice(0, 300) : null, runId);
   try {
@@ -53863,6 +53967,16 @@ async function handleRequestInner(req, res) {
         if (!s.running) rtStart(accountId, kind);
       }
       return sendJson(res, 200, rtState(accountId, kind));
+    }
+    // Ask the Analyst Roundtable about one report. GET reads the saved opinion; POST asks with the tables on screen.
+    if (parts.length === 6 && parts[0] === 'api' && parts[1] === 'accounts' && parts[3] === 'consensus' && parts[4] === 'report' && (req.method === 'GET' || req.method === 'POST')){
+      const accountId = decodeURIComponent(parts[2]), key = decodeURIComponent(parts[5]);
+      if (!requireAccount(req, res, accountId)) return;
+      if (!/^[a-z0-9_-]{1,60}$/.test(key)) return sendJson(res, 400, { error: 'Unknown report.' });
+      if (req.method === 'GET') return sendJson(res, 200, raState(accountId, key));
+      let body = null; try { body = await readBody(req, 300000); } catch (e){ return sendJson(res, 400, { error: 'That report could not be read.' }); }
+      const out = raAsk(accountId, key, body);
+      return sendJson(res, out.status, out.body);
     }
     // Verilume Consensus. GET reads the latest Market Drivers; POST starts a new run (once a day).
     if (parts.length === 5 && parts[0] === 'api' && parts[1] === 'accounts' && parts[3] === 'consensus' && parts[4] === 'drivers' && (req.method === 'GET' || req.method === 'POST')){
