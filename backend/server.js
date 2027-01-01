@@ -22801,7 +22801,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-sepack-246';
+const BUILD_STAMP = '2026-12-31-sepack-248';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -29474,22 +29474,27 @@ function mediaMixGroup(name){
   if (/digital/.test(k)) return ['Digital', 'Digital, type not given'];
   return ['Other', String(name || '').trim() || 'Not assigned'];
 }
-function buildMediaMix(accountId, yearIn){
-  const now = new Date().getUTCFullYear(), budget = {}, camp = {};
-  const add = (into, year, name, v) => { if (!year || !(v > 0)) return; const g = mediaMixGroup(name), y = into[year] || (into[year] = {}), k = g[0] + '\u0001' + g[1]; y[k] = (y[k] || 0) + v; };
-  try { sotBudgetLines(accountId).forEach(r => { if (r.working) add(budget, Number(r.year), r.verilumeCategory && !/total|unspecified/i.test(r.verilumeCategory) ? r.verilumeCategory : r.category, r.amount); }); } catch (e){ console.warn('[media-mix] budget:', e && e.message); }
+function buildMediaMix(accountId, fromIn, toIn){
+  const y0 = new Date().getUTCFullYear(), iso = /^\d{4}-\d{2}-\d{2}$/;
+  let from = iso.test(fromIn || '') ? fromIn : y0 + '-01-01', to = iso.test(toIn || '') ? toIn : y0 + '-12-31';
+  if (to < from){ const t = from; from = to; to = t; }
+  const budget = {}, camp = {};
+  const add = (into, name, v) => { if (!(v > 0)) return; const g = mediaMixGroup(name), k = g[0] + '\u0001' + g[1]; into[k] = (into[k] || 0) + v; };
+  // The budget is kept by month, so every month the window touches is counted whole.
+  const mFrom = from.slice(0, 7), mTo = to.slice(0, 7);
+  const inBudget = r => { if (r.month) { const ym = Number(r.year) + '-' + String(r.month).padStart(2, '0'); return ym >= mFrom && ym <= mTo; } return mFrom <= Number(r.year) + '-01' && mTo >= Number(r.year) + '-12'; };
+  try { sotBudgetLines(accountId).forEach(r => { if (r.working && inBudget(r)) add(budget, r.verilumeCategory && !/total|unspecified/i.test(r.verilumeCategory) ? r.verilumeCategory : r.category, r.amount); }); } catch (e){ console.warn('[media-mix] budget:', e && e.message); }
+  const dated = v => { const d = v instanceof Date ? v.toISOString().slice(0, 10) : String(v || '').slice(0, 10); return iso.test(d) && d >= from && d <= to; };
   const detailed = new Set();
   db.prepare('SELECT d.*, c.startDate AS cStart FROM channel_planning_details d JOIN campaigns c ON c.id = d.campaignId WHERE c.accountId = ? AND COALESCE(c.isAdHoc, 0) = 0 AND COALESCE(c.cancelled, 0) = 0').all(accountId).forEach(r => {
     detailed.add(aliasVal(r, 'campaignId'));
-    add(camp, Number(String(aliasVal(r, 'hitDate') || aliasVal(r, 'dropDate') || aliasVal(r, 'cStart') || '').slice(0, 4)), r.channel, Number(r.budget) || 0);
+    if (dated(aliasVal(r, 'hitDate') || aliasVal(r, 'dropDate') || aliasVal(r, 'cStart'))) add(camp, r.channel, Number(r.budget) || 0);
   });
   db.prepare('SELECT * FROM campaigns WHERE accountId = ? AND COALESCE(isAdHoc, 0) = 0 AND COALESCE(cancelled, 0) = 0').all(accountId).forEach(c => {
-    if (!detailed.has(c.id)) add(camp, Number(String(aliasVal(c, 'startDate') || '').slice(0, 4)), 'Not assigned to a channel', Number(c.budget) || 0);
+    if (!detailed.has(c.id) && dated(aliasVal(c, 'startDate'))) add(camp, 'Not assigned to a channel', Number(c.budget) || 0);
   });
-  const years = [...new Set(Object.keys(budget).concat(Object.keys(camp)).map(Number))].filter(y => y >= 2024 && y <= 2028).sort();
-  const year = years.indexOf(Number(yearIn)) >= 0 ? Number(yearIn) : years.indexOf(now) >= 0 ? now : (years[years.length - 1] || now);
-  const rows = o => Object.entries(o[year] || {}).map(([k, v]) => ({ category: k.split('\u0001')[0], sub: k.split('\u0001')[1], amount: v }));
-  return { year, years, budget: rows(budget), campaigns: rows(camp) };
+  const rows = o => Object.entries(o).map(([k, v]) => ({ category: k.split('\u0001')[0], sub: k.split('\u0001')[1], amount: v }));
+  return { from, to, budget: rows(budget), campaigns: rows(camp) };
 }
 // Channel results from web analytics: each source is placed under a channel and grouped by publisher.
 const GA_MAGAZINES = [['condenast','Conde Nast Traveler'],['cntraveler','Conde Nast Traveler'],['cntraveller','Conde Nast Traveler'],['travelleisure','Travel + Leisure'],['travelandleisure','Travel + Leisure'],['foodwine','Food & Wine'],['foodandwine','Food & Wine'],['gardengun','Garden & Gun'],['gardenandgun','Garden & Gun'],['afar','Afar'],['jetset','Jetset Magazine'],['elitetravel','Elite Traveler'],['nationalgeographic','National Geographic'],['natgeo','National Geographic'],['smithsonian','Smithsonian'],['forbes','Forbes'],['townandcountry','Town & Country'],['departures','Departures'],['porthole','Porthole']];
@@ -55776,7 +55781,7 @@ Submit your response via the campaign_intake_turn tool.`;
     if (parts.length === 4 && parts[0] === 'api' && parts[1] === 'accounts' && parts[3] === 'media-mix' && req.method === 'GET'){
       const accountId = decodeURIComponent(parts[2]);
       if (!requireAccount(req, res, accountId)) return;
-      try { return sendJson(res, 200, buildMediaMix(accountId, new URL(req.url, 'http://x').searchParams.get('year'))); }
+      try { const q = new URL(req.url, 'http://x').searchParams; return sendJson(res, 200, buildMediaMix(accountId, q.get('from'), q.get('to'))); }
       catch (e){ console.warn('[media-mix] failed:', e && e.message); return sendJson(res, 500, { error: "We're checking a process. Please check again in a few minutes." }); }
     }
     if (parts.length === 4 && parts[0] === 'api' && parts[1] === 'accounts' && parts[3] === 'ga-channel-results' && req.method === 'GET'){

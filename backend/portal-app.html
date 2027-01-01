@@ -9960,7 +9960,7 @@ function vzRangeLabel(){if(/^y\d{4}$/.test(vz.rk))return"Full year "+vz.rk.slice
 vz.cmp=vz.cmp||"none";
 const VZ_CMP=[["none","No comparison"],["prev","Previous period"],["ly","Same period last year"]];
 function vzCmpWin(){if(vz.cmp!=="prev"&&vz.cmp!=="ly")return null;const w=vzRangeObj();if(!w||!w.from||!w.to)return null;const P=x=>{const m=/^(\d{4})-(\d{2})-(\d{2})/.exec(x);return Date.UTC(+m[1],+m[2]-1,+m[3])},I=t=>new Date(t).toISOString().slice(0,10);const f=P(w.from),t=P(w.to);if(vz.cmp==="ly"){const sh=x=>{const d=new Date(x);const y=d.getUTCFullYear()-1,m=d.getUTCMonth(),dd=d.getUTCDate();const r=new Date(Date.UTC(y,m,dd));if(r.getUTCMonth()!==m)return Date.UTC(y,m+1,0);return r.getTime()};return{from:I(sh(f)),to:I(sh(t)),label:"same period last year"}}const span=Math.round((t-f)/864e5)+1;return{from:I(f-span*864e5),to:I(f-864e5),label:"previous period"}}
-function vzCmpSupported(k){return !!(k==="web-engagement"||k==="budget-explorer"||["ms-core","ms-core-card","ms-call-card","strat-price","cx-media","gp-view","cx-core","geo-top","exec-report-1","meta-performance","meta-trend","meta-creative","meta-geo","test-results","test-learning-log","test-campaign-history","plan-budget-flow","plan-budget-tracking","plan-pacing","plan-loop-spend","plan-media-mix","plan-roas","plan-monthly"].includes(k)||(typeof Nc!=="undefined"&&Nc[k]&&k!=="ops"))}
+function vzCmpSupported(k){return !!(k==="consensus-mix"||k==="web-engagement"||k==="budget-explorer"||["ms-core","ms-core-card","ms-call-card","strat-price","cx-media","gp-view","cx-core","geo-top","exec-report-1","meta-performance","meta-trend","meta-creative","meta-geo","test-results","test-learning-log","test-campaign-history","plan-budget-flow","plan-budget-tracking","plan-pacing","plan-loop-spend","plan-media-mix","plan-roas","plan-monthly"].includes(k)||(typeof Nc!=="undefined"&&Nc[k]&&k!=="ops"))}
 function vzSetCmp(v){vz.cmp=v;vzPushScreen();if(vz.mode==="mount"){if(vz.mountKey==="web-engagement"){weRender();return}if(vz.mountKey==="exec-report-1"){r1Load(true);return}t4();return}if(vz.res&&(vz.res.request||vz.text))vzAsk(undefined,vz.res.request||vz.text);else t4()}
 function vzScreenCtx(){try{const w=(typeof vzRangeObj==="function")?vzRangeObj():null,c=vzCmpWin();const inV=!!document.getElementById("vzMountBody");let t="Tab: "+(Us||"dailyBrief")+".";if(inV&&vz.mode==="mount")t+=" Data Visualizer report open: "+(vz.mountTitle||vz.mountKey)+" ("+vz.mountKey+"). Date window: "+(w?vzRangeLabel()+" ("+w.from+" to "+w.to+")":"not set")+". Compare to: "+(c?c.label+" ("+c.from+" to "+c.to+")":"none")+".";else if(vz.mode==="gallery")t+=" Data Visualizer gallery is open.";try{const c=typeof consGet==="function"?consGet():"";if(c)t+=" Consortium filter on screen: "+c+". Answers read through the portal respect it; answers read aloud from the voice gateway do not yet."}catch(e){}return t}catch(e){return""}}
 function vzPushScreen(){try{if(typeof Wm!=="undefined"&&Wm.conversation&&Wm.conversation.sendContextualUpdate)Wm.conversation.sendContextualUpdate("Screen update: "+vzScreenCtx())}catch(e){}}
@@ -13895,9 +13895,10 @@ var vlCopyPage=(function(){
 })();
 </script>
 <script id="vl-media-mix">
-// 2027-01-01: Media Mix by budget or campaigns, as a pie that opens each category, with variances when comparing.
+// 2027-01-01: Media Mix by budget or campaigns for the selected dates, as a pie that opens each category.
+// Compare sets the selected dates against a comparison window: budget with budget, or campaigns with campaigns.
 (function(){
-  var ST = { view: 'budget', cat: '', year: '', data: null, cid: '', err: '', busy: false };
+  var ST = { view: 'budget', kind: 'budget', cat: '', data: null, prev: null, key: '', cid: '', err: '', busy: false };
   var CATS = ['Direct Mail', 'Print', 'Digital', 'Video', 'Other'];
   var COL = { 'Direct Mail': '#14213D', 'Print': '#C9932E', 'Digital': '#1F685C', 'Video': '#B8512F', 'Other': '#8A8672' };
   var SHADES = ['#14213D', '#C9932E', '#1F685C', '#B8512F', '#8A8672', '#D9CFB8', '#595647'];
@@ -13909,16 +13910,20 @@ var vlCopyPage=(function(){
     return by;
   }
   function names(){
-    var a = groups(ST.data.budget), b = groups(ST.data.campaigns), keys = Object.keys(Object.assign({}, a, b));
-    var use = ST.view === 'budget' ? a : ST.view === 'campaigns' ? b : null;
-    if (use) keys = Object.keys(use);
+    var a = groups(ST.data[ST.kind]), b = ST.view === 'compare' && ST.prev ? groups(ST.prev[ST.kind]) : {}, keys = Object.keys(Object.assign({}, a, b));
     if (!ST.cat) return CATS.filter(function(c){ return keys.indexOf(c) >= 0; });
-    return keys.sort(function(x, y){ return ((b[y] || 0) + (a[y] || 0)) - ((b[x] || 0) + (a[x] || 0)); });
+    return keys.sort(function(x, y){ return ((a[y] || 0) + (b[y] || 0)) - ((a[x] || 0) + (b[x] || 0)); });
   }
+  function day(s){ return new Date(s + 'T00:00:00Z').toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' }); }
+  function span(d){ return day(d.from) + ' to ' + day(d.to); }
+  function comparing(){ return typeof vz !== 'undefined' && (vz.cmp === 'prev' || vz.cmp === 'ly'); }
+  function win(){ return typeof vzWin === 'function' ? vzWin() : null; }
+  function cmpWin(){ return ST.view === 'compare' && typeof vzCmpWin === 'function' ? vzCmpWin() : null; }
+  function wanted(){ var w = win(), c = cmpWin(); return [state.companyId, w && w.from, w && w.to, c && c.from, c && c.to].join('|'); }
   function color(k, i){ return ST.cat ? SHADES[i % SHADES.length] : COL[k]; }
   function open(k){ return ST.cat ? '' : ' data-cat="' + esc(k) + '" style="cursor:pointer;" tabindex="0" role="button"'; }
-  function pie(title, by, keys){
-    var total = keys.reduce(function(t, k){ return t + (by[k] || 0); }, 0), head = '<div style="font-weight:600;color:#14213D;margin:0 0 8px;">' + title + ' <span class="strat-sub" style="margin:0;">' + usd(total) + '</span></div>';
+  function pie(title, when, by, keys){
+    var total = keys.reduce(function(t, k){ return t + (by[k] || 0); }, 0), head = '<div style="font-weight:600;color:#14213D;margin:0 0 8px;">' + title + ' <span class="strat-sub" style="margin:0;">' + usd(total) + '</span><div class="strat-sub" style="margin:2px 0 0;font-weight:400;">' + when + '</div></div>';
     if (!total) return '<div>' + head + '<p class="strat-empty">Data Has Not Been Added</p></div>';
     var at = -Math.PI / 2, R = 110, C = 120;
     var slices = keys.map(function(k, i){
@@ -13928,7 +13933,7 @@ var vlCopyPage=(function(){
       else out = '<path d="M' + C + ' ' + C + 'L' + (C + R * Math.cos(at)) + ' ' + (C + R * Math.sin(at)) + 'A' + R + ' ' + R + ' 0 ' + (share > 0.5 ? 1 : 0) + ' 1 ' + (C + R * Math.cos(end)) + ' ' + (C + R * Math.sin(end)) + 'Z" fill="' + color(k, i) + '" stroke="#FFFFFF" stroke-width="2">' + tip + '</path>';
       at = end; return '<g' + open(k) + '>' + out + '</g>';
     }).join('');
-    return '<div>' + head + '<svg width="240" height="240" viewBox="0 0 240 240" role="img" aria-label="' + esc(title) + ' by category">' + slices + '</svg></div>';
+    return '<div>' + head + '<svg width="240" height="240" viewBox="0 0 240 240" role="img" aria-label="' + esc(title + ' by category, ' + when) + '">' + slices + '</svg></div>';
   }
   function table(head, rows){
     return '<div style="overflow-x:auto;flex:1 1 420px;"><table class="strat-table" style="width:100%;"><thead><tr>' + head.map(function(h, i){ return '<th style="text-align:' + (i ? 'right' : 'left') + ';">' + h + '</th>'; }).join('') + '</tr></thead><tbody>' + rows.join('') + '</tbody></table></div>';
@@ -13937,52 +13942,77 @@ var vlCopyPage=(function(){
     var label = total ? '<b>' + esc(k) + '</b>' : '<span style="display:inline-block;width:11px;height:11px;border-radius:2px;background:' + color(k, i) + ';margin-right:8px;"></span>' + (ST.cat ? esc(k) : '<a class="flink" data-cat="' + esc(k) + '" tabindex="0" role="button" style="cursor:pointer;">' + esc(k) + '</a>');
     return '<tr><td>' + label + '</td>' + cells.map(function(c){ return '<td style="text-align:right;white-space:nowrap;">' + c + '</td>'; }).join('') + '</tr>';
   }
+  function chips(list, current, attr){
+    return list.map(function(t){ var on = current === t[0]; return '<button type="button" class="strat-chip" ' + attr + '="' + t[0] + '" aria-pressed="' + on + '" style="' + (on ? 'background:#14213D;color:#FFFFFF;border-color:#14213D;' : '') + '">' + t[1] + '</button>'; }).join(' ');
+  }
   function view(){
+    if (typeof vz !== 'undefined' && comparing() && ST.view !== 'compare'){ ST.kind = ST.view; ST.view = 'compare'; }
+    else if (ST.view === 'compare' && !comparing()) ST.view = ST.kind;
+    var bar = typeof vzRangeBar === 'function' ? vzRangeBar(true) : '';
+    var h = bar + '<div style="margin:0 0 12px;">' + chips([['budget', 'Budget'], ['campaigns', 'Campaigns'], ['compare', 'Compare']], ST.view, 'data-view') + '</div>';
+    if (ST.view === 'compare') h += '<div style="margin:0 0 12px;">' + chips([['budget', 'Budget vs budget'], ['campaigns', 'Campaigns vs campaigns']], ST.kind, 'data-kind') + '</div>';
+    if (!win()) return h + '<p class="strat-empty">Choose a start date and an end date.</p>';
     var d = ST.data;
-    if (!d) return '<p class="strat-empty">' + esc(ST.err || 'Loading…') + '</p>';
-    var tabs = [['budget', 'Budget'], ['campaigns', 'Campaigns'], ['compare', 'Compare']].map(function(t){ var on = ST.view === t[0]; return '<button type="button" class="strat-chip" data-view="' + t[0] + '" aria-pressed="' + on + '" style="' + (on ? 'background:#14213D;color:#FFFFFF;border-color:#14213D;' : '') + '">' + t[1] + '</button>'; }).join(' ');
-    var years = d.years.length > 1 ? '<select class="gpc-sel" data-year aria-label="Year">' + d.years.map(function(y){ return '<option' + (y === d.year ? ' selected' : '') + '>' + y + '</option>'; }).join('') + '</select>' : '<span style="font-weight:600;">' + d.year + '</span>';
-    var h = '<div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;justify-content:space-between;margin:0 0 12px;"><div>' + tabs + '</div>' + years + '</div>';
+    if (!d) return h + '<p class="strat-empty">' + esc(ST.err || 'Loading…') + '</p>';
     h += '<div style="margin:0 0 10px;">' + (ST.cat ? '<a class="flink" data-cat="" tabindex="0" role="button" style="cursor:pointer;">← All categories</a> <b style="margin-left:8px;">' + esc(ST.cat) + '</b>' : '<span class="strat-sub" style="margin:0;">Select a category to see what is inside it.</span>') + '</div>';
-    var a = groups(d.budget), b = groups(d.campaigns), keys = names();
+    var keys = names(), title = ST.kind === 'budget' ? 'Budget' : 'Campaigns', a = groups(d[ST.kind]);
     var sum = function(o){ return keys.reduce(function(t, k){ return t + (o[k] || 0); }, 0); };
+    var missing = 'Data Has Not Been Added: ' + (ST.kind === 'budget' ? 'a confirmed marketing budget' : 'campaign budgets') + (ST.cat ? ' in ' + esc(ST.cat) : '') + ' for ' + span(d) + '.';
     var body;
     if (ST.view === 'compare'){
-      var vari = function(x, y){ var v = y - x; return [usd(x), usd(y), (v > 0 ? '+' : '') + usd(v), x ? (v > 0 ? '+' : '') + Math.round(v / x * 100) + '%' : 'No budget']; };
-      body = '<div style="display:flex;gap:32px;flex-wrap:wrap;margin:0 0 14px;">' + pie('Budget', a, keys) + pie('Campaigns', b, keys) + '</div>' +
-        table(['Category', 'Budget', 'Campaigns', 'Variance', 'Variance %'], keys.map(function(k, i){ return row(k, i, vari(a[k] || 0, b[k] || 0)); }).concat([row('Total', 0, vari(sum(a), sum(b)), true)])) +
-        '<p class="strat-sub" style="margin:8px 0 0;">Variance is campaigns less budget. A minus figure is budget not yet in a campaign.</p>';
+      if (!ST.prev) return h + '<p class="strat-empty">' + esc(ST.err || 'Loading…') + '</p>';
+      var b = groups(ST.prev[ST.kind]);
+      var vari = function(x, y){ var v = x - y; return [usd(x), usd(y), (v > 0 ? '+' : '') + usd(v), y ? (v > 0 ? '+' : '') + Math.round(v / y * 100) + '%' : 'Not on file']; };
+      body = '<div style="display:flex;gap:32px;flex-wrap:wrap;margin:0 0 14px;">' + pie(title, span(d), a, keys) + pie(title, span(ST.prev), b, keys) + '</div>' +
+        (keys.length ? table(['Category', span(d), span(ST.prev), 'Variance', 'Variance %'], keys.map(function(k, i){ return row(k, i, vari(a[k] || 0, b[k] || 0)); }).concat([row('Total', 0, vari(sum(a), sum(b)), true)])) +
+        '<p class="strat-sub" style="margin:8px 0 0;">Variance is the selected dates less the comparison dates.</p>' : '');
     } else {
-      var use = ST.view === 'budget' ? a : b, total = sum(use);
-      body = !total ? '<p class="strat-empty">Data Has Not Been Added: ' + (ST.view === 'budget' ? 'a confirmed marketing budget' : 'campaign budgets') + ' for ' + d.year + (ST.cat ? ' in ' + esc(ST.cat) : '') + '.</p>' :
-        '<div style="display:flex;gap:32px;flex-wrap:wrap;align-items:flex-start;">' + pie(ST.view === 'budget' ? 'Budget' : 'Campaigns', use, keys) +
-        table(['Category', 'Amount', 'Share'], keys.map(function(k, i){ return row(k, i, [usd(use[k] || 0), Math.round((use[k] || 0) / total * 100) + '%']); }).concat([row('Total', 0, [usd(total), '100%'], true)])) + '</div>';
+      var total = sum(a);
+      body = !total ? '<p class="strat-empty">' + missing + '</p>' :
+        '<div style="display:flex;gap:32px;flex-wrap:wrap;align-items:flex-start;">' + pie(title, span(d), a, keys) +
+        table(['Category', 'Amount', 'Share'], keys.map(function(k, i){ return row(k, i, [usd(a[k] || 0), Math.round((a[k] || 0) / total * 100) + '%']); }).concat([row('Total', 0, [usd(total), '100%'], true)])) + '</div>';
     }
-    return h + body + '<p class="strat-sub" style="margin:10px 0 0;">Budget is working media in the confirmed marketing budget. Campaigns is the channel budget entered on campaigns dated in the year.</p>';
+    return h + body + '<p class="strat-sub" style="margin:10px 0 0;">' + (ST.kind === 'budget' ? 'Budget is working media in the confirmed marketing budget, counted by whole month.' : 'Campaigns is the channel budget entered on campaigns dated in the window.') + '</p>';
   }
   function draw(){ document.querySelectorAll('.vl-mix').forEach(function(e){ e.innerHTML = view(); }); }
+  async function get(cid, w){
+    var r = await zo(Ko + '/api/accounts/' + encodeURIComponent(cid) + '/media-mix?from=' + w.from + '&to=' + w.to), j = await r.json();
+    if (!r.ok) throw new Error(j.error || 'The report did not load.');
+    return j;
+  }
   async function load(){
-    if (ST.busy) return; ST.busy = true;
     var cid = state.companyId;
-    if (ST.cid !== cid){ ST.cid = cid; ST.data = null; ST.cat = ''; ST.year = ''; ST.view = 'budget'; }
+    if (ST.cid !== cid){ ST.cid = cid; ST.data = ST.prev = null; ST.cat = ''; ST.key = ''; ST.view = ST.kind = 'budget'; }
+    draw();
+    var want = wanted(), w = win(), c = cmpWin();
+    if (!w || want === ST.key || ST.busy === want) return;
+    ST.busy = want; ST.data = ST.prev = null; ST.err = ''; draw();
     try {
-      var r = await zo(Ko + '/api/accounts/' + encodeURIComponent(cid) + '/media-mix' + (ST.year ? '?year=' + ST.year : '')), j = await r.json();
-      if (!r.ok) throw new Error(j.error || 'The report did not load.');
-      if (cid === state.companyId){ ST.data = j; ST.err = ''; }
-    } catch (e){ ST.err = e.message; }
-    ST.busy = false; draw();
+      var got = await Promise.all([get(cid, w), c ? get(cid, c) : null]);
+      if (want === wanted()){ ST.data = got[0]; ST.prev = got[1]; ST.key = want; }
+    } catch (e){ if (want === wanted()) ST.err = e.message; }
+    if (ST.busy === want) ST.busy = false;
+    draw();
   }
   function act(e){
-    var t = e.target.closest && e.target.closest('.vl-mix [data-view], .vl-mix [data-cat]'); if (!t) return;
+    var t = e.target.closest && e.target.closest('.vl-mix [data-view], .vl-mix [data-cat], .vl-mix [data-kind]'); if (!t) return;
     if (e.type === 'keydown' && e.key !== 'Enter' && e.key !== ' ') return;
     if (e.type === 'keydown') e.preventDefault();
-    if (t.hasAttribute('data-view')) ST.view = t.getAttribute('data-view'); else ST.cat = t.getAttribute('data-cat');
-    draw();
+    if (t.hasAttribute('data-view')){
+      var v = t.getAttribute('data-view');
+      if (v === 'compare'){ if (ST.view !== 'compare') ST.kind = ST.view; ST.view = 'compare'; if (!comparing()) vz.cmp = 'ly'; }
+      else { ST.view = ST.kind = v; vz.cmp = 'none'; }
+    } else if (t.hasAttribute('data-kind')) ST.kind = t.getAttribute('data-kind');
+    else ST.cat = t.getAttribute('data-cat');
+    load();
   }
   document.addEventListener('click', act);
   document.addEventListener('keydown', function(e){ if (e.target && e.target.tagName !== 'BUTTON') act(e); });
-  document.addEventListener('change', function(e){ var t = e.target; if (t && t.hasAttribute && t.hasAttribute('data-year') && t.closest('.vl-mix')){ ST.year = t.value; ST.cat = ''; load(); } });
-  window.vlMixHtml = function(){ if (ST.cid !== state.companyId) ST.data = null; setTimeout(load, 0); return '<div class="vl-mix">' + view() + '</div>'; };
+  // The date controls redraw the page themselves; this also covers the card view, which they do not redraw.
+  function ranged(e){ if (e.target && e.target.closest && e.target.closest('.vl-mix .vz-range')) setTimeout(load, 0); }
+  document.addEventListener('click', ranged, true);
+  document.addEventListener('change', ranged, true);
+  window.vlMixHtml = function(){ if (ST.cid !== state.companyId){ ST.data = ST.prev = null; ST.key = ''; } else if (ST.key !== wanted()) ST.data = ST.prev = null; setTimeout(load, 0); return '<div class="vl-mix">' + view() + '</div>'; };
   var planning = function(){ return '<div class="strat-card"><div class="strat-head"><h2>Media Mix</h2></div>' + window.vlMixHtml() + '</div>'; };
   if (typeof A1 !== 'undefined' && typeof sdbCards !== 'undefined'){ sdbCards['plan-media-mix'] = ['Media Mix', planning]; A1['plan-media-mix'] = { swap: false, swapIds: [], html: planning, init: function(){} }; }
 })();
