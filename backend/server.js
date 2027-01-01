@@ -22811,7 +22811,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-sepack-256';
+const BUILD_STAMP = '2026-12-31-sepack-257';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -24805,30 +24805,36 @@ function vizBudgetBuild(accountId, key, text, opts){
   const curY = new Date().getUTCFullYear(); const t = String(text || '').toLowerCase(); const years = vizBudgetYears(accountId);
   const ms = Array.from(t.matchAll(/\b(20\d\d)\b/g)); let yr = Number(opts.year) || (ms.length ? Number(ms[ms.length - 1][1]) : (/last year|prior year/.test(t) ? curY - 1 : (years.includes(curY) ? curY : years[years.length - 1])));
   const basis = ['working', 'non', 'both'].includes(opts.basis) ? opts.basis : (/non[- ]?working/.test(t) ? (/working media and non|both/.test(t) ? 'both' : 'non') : 'working');
-  let L = lines.filter(r => r.year === yr);
-  // Date window: a budget is monthly, so a window inside the plan year keeps only the months it covers.
-  let winTxt = '';
-  { const wf = String(opts.from || ''), wt = String(opts.to || '');
-    if (/^\d{4}-\d{2}-\d{2}$/.test(wf) && /^\d{4}-\d{2}-\d{2}$/.test(wt) && wt >= wf){
-      const fm = Number(wf.slice(0, 4)) < yr ? 1 : Number(wf.slice(0, 4)) > yr ? 13 : Number(wf.slice(5, 7));
-      const tm = Number(wt.slice(0, 4)) > yr ? 12 : Number(wt.slice(0, 4)) < yr ? 0 : Number(wt.slice(5, 7));
-      if (fm > 1 || tm < 12){ L = L.filter(r => r.month && r.month >= fm && r.month <= tm); opts.__fm = fm; opts.__tm = tm; const MN = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec']; winTxt = fm <= tm ? (fm === tm ? MN[fm - 1] : MN[fm - 1] + ' to ' + MN[tm - 1]) : 'no months'; }
-    } }
+  // Date window: a budget is monthly, so the dates keep the whole months they touch, across years. Picking a different
+  // plan year by hand shows that whole year instead. A year on file is never reported as missing because of the dates.
+  const MN = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+  const wf = String(opts.from || ''), wt = String(opts.to || '');
+  const hasWin = /^\d{4}-\d{2}-\d{2}$/.test(wf) && /^\d{4}-\d{2}-\d{2}$/.test(wt) && wt >= wf;
+  const useWin = hasWin && (!Number(opts.year) || Number(opts.year) === Number(wt.slice(0, 4))) && key !== 'by_month_channel' && key !== 'allocation';
+  const ymOf = r => r.year + '-' + String(r.month).padStart(2, '0'), ymName = k => MN[Number(k.slice(5, 7)) - 1] + ' ' + k.slice(0, 4);
+  let L = lines.filter(r => r.year === yr), winTxt = '';
+  if (useWin){
+    yr = Number(wt.slice(0, 4));
+    const a1 = wf.slice(0, 7), a2 = wt.slice(0, 7);
+    L = lines.filter(r => r.month && ymOf(r) >= a1 && ymOf(r) <= a2);
+    winTxt = a1 === a2 ? ymName(a1) : ymName(a1) + ' to ' + ymName(a2);
+    if (!L.length) return { notOnFile: `a budget for ${winTxt} (Train the Brain, Annual Media Plan)`, years };
+  }
   if (!L.length) return { notOnFile: `a confirmed ${yr} marketing budget upload (Train the Brain, Annual Media Plan)`, years };
   const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
   const sum = rows => rows.reduce((a, r) => a + r.amount, 0);
   const W = L.filter(r => r.working), N = L.filter(r => !r.working); const working = sum(W), non = sum(N);
   const bl = basis === 'working' ? 'working media' : basis === 'non' ? 'non-working' : 'working and non-working';
-  const base = { period: `Plan year ${yr}${winTxt ? ', ' + winTxt : ''}`, years, year: yr, basis, notes: ['From the confirmed budget upload for the year. Working media is what is spent on media; non-working (fees, production and similar) is not media spend and is excluded from media totals.'], additive: true, kind: 'money' };
+  const base = { period: winTxt || `Plan year ${yr}`, years, year: yr, basis, notes: ['From the confirmed budget upload for the year. Working media is what is spent on media; non-working (fees, production and similar) is not media spend and is excluded from media totals.'], additive: true, kind: 'money' };
   const pick = rows => basis === 'working' ? rows.filter(r => r.working) : basis === 'non' ? rows.filter(r => !r.working) : rows;
   if (key === 'by_month'){
-    const labels = [], w = [], n = [];
-    for (let mo = 1; mo <= 12; mo++){ const rows = L.filter(r => r.month === mo); if (!rows.length) continue; labels.push(`${yr}-${String(mo).padStart(2, '0')}`); w.push(sum(rows.filter(r => r.working))); n.push(sum(rows.filter(r => !r.working))); }
+    const labels = Array.from(new Set(L.filter(r => r.month).map(ymOf))).sort(), w = [], n = [];
+    labels.forEach(k => { const rows = L.filter(r => r.month && ymOf(r) === k); w.push(sum(rows.filter(r => r.working))); n.push(sum(rows.filter(r => !r.working))); });
     if (!labels.length) return { notOnFile: `a ${yr} budget with months on its lines`, years };
     const series = []; if (basis !== 'non') series.push({ name: 'Working media', values: w }); if (basis !== 'working') series.push({ name: 'Non-working', values: n });
     const tot = labels.map((_, i) => series.reduce((a, x) => a + x.values[i], 0)); const pk = tot.indexOf(Math.max(...tot));
     const grand = basis === 'working' ? working : basis === 'non' ? non : working + non;
-    return Object.assign(base, { title: `Marketing budget by month, ${yr} (${bl})`, sentence: `The ${yr} ${bl} budget is ${money(grand)}. ${MON[Number(labels[pk].slice(5)) - 1]} is the largest month at ${money(tot[pk])}.`, labels, series, labelName: 'Month', suggestType: series.length > 1 ? 'stacked' : 'column' });
+    return Object.assign(base, { title: `Marketing budget by month, ${winTxt || yr} (${bl})`, sentence: `The ${winTxt || yr} ${bl} budget is ${money(grand)}.${labels.length > 1 ? ` ${ymName(labels[pk])} is the largest month at ${money(tot[pk])}.` : ''}`, labels, series, labelName: 'Month', suggestType: series.length > 1 ? 'stacked' : 'column' });
   }
   if (key === 'by_month_channel'){
     // Channel by month, working and non-working kept apart, with subtotals and a grand total. The detail table behind the monthly view.
@@ -24855,7 +24861,8 @@ function vizBudgetBuild(accountId, key, text, opts){
   }
   if (key === 'vs_spend'){
     const bm = sotBudgetMonthly(accountId, { working: true }), sp = sotCampaignSpendMonthly(accountId); const labels = [], b = [], a = [];
-    for (let mo = 1; mo <= 12; mo++){ if (opts.__fm && (mo < opts.__fm || mo > opts.__tm)) continue; const k = `${yr}-${String(mo).padStart(2, '0')}`; if (bm[k] == null && sp[k] == null) continue; labels.push(k); b.push(bm[k] || 0); a.push(sp[k] || 0); }
+    const keys = useWin ? Array.from(new Set(Object.keys(bm).concat(Object.keys(sp)))).filter(k => k >= wf.slice(0, 7) && k <= wt.slice(0, 7)).sort() : MON.map((_, i) => `${yr}-${String(i + 1).padStart(2, '0')}`);
+    keys.forEach(k => { if (bm[k] == null && sp[k] == null) return; labels.push(k); b.push(bm[k] || 0); a.push(sp[k] || 0); });
     if (!labels.length) return { notOnFile: `reported spend or a monthly budget for ${yr}`, years };
     const tb = b.reduce((x, y) => x + y, 0), ta = a.reduce((x, y) => x + y, 0);
     return Object.assign(base, { basis: 'working', title: `Budget versus reported spend, ${yr} (working media)`, sentence: `Across these months the budget is ${money(tb)} and reported spend is ${money(ta)}${tb ? ` (${Math.round(ta / tb * 100)}% of budget)` : ''}.`, labels, series: [{ name: 'Budget', values: b }, { name: 'Reported spend', values: a }], labelName: 'Month', additive: false, suggestType: 'column' });
@@ -54682,10 +54689,11 @@ async function handleRequestInner(req, res) {
                 const ns = r.series.map(sr => ({ name: sr.name, values: al(r, sr) })).concat(c.series.map(sr => ({ name: sr.name + ' (' + tag + ')', values: al(c, sr) })));
                 r.labels = labs; r.series = ns;
               } else {
-                const mk = l => String(l).slice(5, 7); const labs = Array.from(new Set(r.labels.map(mk).concat(c.labels.map(mk)))).sort();
-                const al = (src, sr) => labs.map(m => { const i = src.labels.findIndex(l => mk(l) === m); return i < 0 ? 0 : (sr.values[i] || 0); });
-                const ns = r.series.map(sr => ({ name: sr.name, values: al(r, sr) })).concat(c.series.map(sr => ({ name: sr.name + ' (' + tag + ')', values: al(c, sr) })));
-                r.labels = labs.map(m => (b.year || r.year) + '-' + m); r.series = ns;
+                const len = Math.max(r.labels.length, c.labels.length);
+                const al = sr => Array.from({ length: len }, (_, i) => sr.values[i] || 0);
+                const ns = r.series.map(sr => ({ name: sr.name, values: al(sr) })).concat(c.series.map(sr => ({ name: sr.name + ' (' + tag + ')', values: al(sr) })));
+                if (c.labels.length === 1 && r.labels.length === 1) r.notes = (r.notes || []).concat([`${r.labels[0]} is set beside ${c.labels[0]}.`]);
+                r.labels = Array.from({ length: len }, (_, i) => r.labels[i] || c.labels[i]); r.series = ns;
               }
               r.sentence = (r.sentence || '') + ' Drawn beside ' + tag.toLowerCase() + '.';
             }
