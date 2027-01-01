@@ -22640,14 +22640,9 @@ const FD_REGISTRY = [
   { key: 'roas', mount: 'roas', functions: ['Performance Marketing'], roles: ['Marketer'], title: 'Performance (ROAS and CAC)', tab: 'marketer', tabLabel: 'Growth & Performance', subjects: [], needs: [], words: ['roas', 'cac', 'performance card'] },
   { key: 'pacing', mount: 'pacing', functions: ['Performance Marketing'], roles: ['Marketer'], title: 'Demand pacing', tab: 'marketer', tabLabel: 'Growth & Performance', subjects: [], needs: [], words: ['demand pacing', 'pacing'] },
   { key: 'kpi', mount: 'kpi', functions: ['Performance Marketing'], roles: ['Marketer'], title: 'KPI story', tab: 'marketer', tabLabel: 'Growth & Performance', subjects: [], needs: [], words: ['kpi story'] },
-  { key: 'budget-explorer', mount: 'budget-explorer', functions: ['Budgeting', 'Strategy'], roles: ['Executive', 'Marketer'], title: 'Marketing budget by year: working and non-working', tab: 'strategy', tabLabel: 'Budgets & Planning', subjects: [], needs: [], words: ['marketing budget', 'working media', 'non-working', 'budget by category', 'budget by month'] },
-  { key: 'plan-budget-flow', mount: 'plan-budget-flow', functions: ['Budgeting', 'Strategy'], roles: ['Executive', 'Marketer'], title: 'Budget Flow', tab: 'strategy', tabLabel: 'Budgets & Planning', subjects: [], needs: [], words: ['budget flow', 'spent', 'scheduled', 'not yet scheduled'] },
-  { key: 'plan-budget-tracking', mount: 'plan-budget-tracking', functions: ['Budgeting', 'Strategy'], roles: ['Executive', 'Marketer'], title: 'Budget Tracking', tab: 'strategy', tabLabel: 'Budgets & Planning', subjects: [], needs: [], words: ['budget tracking', 'unplanned', 'planned spend', 'active spend', 'completed spend'] },
-  { key: 'plan-pacing', mount: 'plan-pacing', functions: ['Budgeting', 'Strategy'], roles: ['Executive', 'Marketer'], title: 'Plan Pacing', tab: 'strategy', tabLabel: 'Budgets & Planning', subjects: [], needs: [], words: ['plan pacing', 'pacing', 'committed'] },
+  { key: 'budget-explorer', mount: 'budget-explorer', functions: ['Budgeting', 'Strategy'], roles: ['Executive', 'Marketer'], title: 'Monthly Budget by Channel', tab: 'strategy', tabLabel: 'Budgets & Planning', subjects: [], needs: [], words: ['marketing budget', 'working media', 'non-working', 'budget by category', 'budget by month', 'monthly budget', 'monthly by channel', 'budget detail'] },
+  { key: 'plan-budget-flow', mount: 'plan-budget-flow', functions: ['Budgeting', 'Strategy'], roles: ['Executive', 'Marketer'], title: 'Campaign Planning and Budget Allocation Story', tab: 'strategy', tabLabel: 'Budgets & Planning', subjects: [], needs: [], words: ['campaign planning', 'budget allocation', 'budget flow', 'budget tracking', 'plan pacing', 'spent', 'scheduled', 'not yet scheduled', 'unplanned', 'committed'] },
   { key: 'plan-loop-spend', mount: 'plan-loop-spend', functions: ['Budgeting', 'Strategy'], roles: ['Executive', 'Marketer'], title: 'Marketing Loop Spend Distribution', tab: 'strategy', tabLabel: 'Budgets & Planning', subjects: [], needs: [], words: ['loop spend', 'marketing loop', 'stage spend'] },
-  { key: 'plan-media-mix', mount: 'plan-media-mix', functions: ['Budgeting', 'Strategy'], roles: ['Executive', 'Marketer'], title: 'Media Mix', tab: 'strategy', tabLabel: 'Budgets & Planning', subjects: [], needs: [], words: ['media mix', 'channel mix', 'channel media mix'] },
-  { key: 'plan-monthly', mount: 'plan-monthly', functions: ['Budgeting', 'Strategy'], roles: ['Executive', 'Marketer'], title: 'Monthly Budget by Channel', tab: 'strategy', tabLabel: 'Budgets & Planning', subjects: [], needs: [], words: ['monthly budget', 'budget by month', 'monthly by channel', 'working and non-working', 'budget detail'] },
-  { key: 'plan-roas', mount: 'plan-roas', functions: ['Budgeting', 'Strategy'], roles: ['Executive', 'Marketer'], title: 'ROAS', tab: 'strategy', tabLabel: 'Budgets & Planning', subjects: [], needs: [], words: ['roas', 'return on ad spend', 'return on spend'] },
   { key: 'geo-top', mount: 'geo-top', functions: ['Strategy', 'Media Science'], roles: ['Executive', 'Analyst'], title: 'Geographic: customers by region, top markets, classification and territories', tab: 'dataScientist', tabLabel: 'Customers', subjects: [], needs: [], words: ['geographic', 'markets', 'region', 'territories', 'dma'] },
   { key: 'ms-core', mount: 'ms-core', functions: ['Performance Marketing', 'Media Science'], roles: ['Analyst','Marketer','Executive'], title: 'Channel Results: spend, leads, calls and lead to booking by channel', tab: 'dataScientist', tabLabel: 'Digital Performance', subjects: [], needs: [], words: ['channel results', 'core elements', 'impressions', 'reach and frequency', 'cost per lead'] },
   { key: 'cx-core', mount: 'cx-core', functions: ['Creative'], roles: ['Marketer'], title: 'Creative delivery: assets due, in QA and cost per engagement', tab: 'brand', tabLabel: 'Customer Experiences', subjects: [], needs: [], words: ['creative schedule', 'customer experiences'] },
@@ -22811,7 +22806,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-sepack-257';
+const BUILD_STAMP = '2026-12-31-sepack-258';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -24810,7 +24805,7 @@ function vizBudgetBuild(accountId, key, text, opts){
   const MN = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
   const wf = String(opts.from || ''), wt = String(opts.to || '');
   const hasWin = /^\d{4}-\d{2}-\d{2}$/.test(wf) && /^\d{4}-\d{2}-\d{2}$/.test(wt) && wt >= wf;
-  const useWin = hasWin && (!Number(opts.year) || Number(opts.year) === Number(wt.slice(0, 4))) && key !== 'by_month_channel' && key !== 'allocation';
+  const useWin = hasWin && (!Number(opts.year) || Number(opts.year) === Number(wt.slice(0, 4))) && key !== 'allocation';
   const ymOf = r => r.year + '-' + String(r.month).padStart(2, '0'), ymName = k => MN[Number(k.slice(5, 7)) - 1] + ' ' + k.slice(0, 4);
   let L = lines.filter(r => r.year === yr), winTxt = '';
   if (useWin){
@@ -24839,19 +24834,22 @@ function vizBudgetBuild(accountId, key, text, opts){
   if (key === 'by_month_channel'){
     // Channel by month, working and non-working kept apart, with subtotals and a grand total. The detail table behind the monthly view.
     const catOf2 = r => r.working ? (r.verilumeCategory || r.category || 'Other') : (r.category || 'Other');
-    const build = rows => { const m = {}; rows.forEach(r => { if (!r.month) return; const c = catOf2(r); (m[c] = m[c] || new Array(12).fill(0))[r.month - 1] += r.amount; }); return m; };
+    // Columns are the months the dates cover (across years), or the twelve months of a plan year picked by hand.
+    const cols = useWin ? Array.from(new Set(L.filter(r => r.month).map(ymOf))).sort() : MON.map((_, i) => `${yr}-${String(i + 1).padStart(2, '0')}`);
+    const oneYear = new Set(cols.map(k => k.slice(0, 4))).size === 1;
+    const build = rows => { const m = {}; rows.forEach(r => { const i = r.month ? cols.indexOf(ymOf(r)) : -1; if (i < 0) return; const c = catOf2(r); (m[c] = m[c] || new Array(cols.length).fill(0))[i] += r.amount; }); return m; };
     const mw = build(W), mn = build(N);
     const labels = [], vals = []; const tot = a => a.reduce((x, y) => x + y, 0);
     const add = (label, arr) => { labels.push(label); vals.push(arr.concat([tot(arr)])); };
-    const addSection = (title, m) => { const names = Object.keys(m).sort((a, b) => tot(m[b]) - tot(m[a])); if (!names.length) return null; names.forEach(c => add(c, m[c])); const sub = new Array(12).fill(0); names.forEach(c => m[c].forEach((v, i) => { sub[i] += v; })); add(title, sub); return sub; };
+    const addSection = (title, m) => { const names = Object.keys(m).sort((a, b) => tot(m[b]) - tot(m[a])); if (!names.length) return null; names.forEach(c => add(c, m[c])); const sub = new Array(cols.length).fill(0); names.forEach(c => m[c].forEach((v, i) => { sub[i] += v; })); add(title, sub); return sub; };
     let sw = null, sn = null;
     if (basis !== 'non') sw = addSection('Working media total', mw);
     if (basis !== 'working') sn = addSection('Non-working total', mn);
     if (!labels.length) return { notOnFile: `monthly lines in the ${yr} budget`, years };
     if (sw && sn) add('Total budget', sw.map((v, i) => v + sn[i]));
-    const series = MON.map((mname, i) => ({ name: mname, values: vals.map(v => v[i]) })).concat([{ name: 'Total', values: vals.map(v => v[12]) }]);
+    const series = cols.map((k, i) => ({ name: oneYear ? MON[Number(k.slice(5, 7)) - 1] : ymName(k), values: vals.map(v => v[i]) })).concat([{ name: 'Total', values: vals.map(v => v[cols.length]) }]);
     const grand = basis === 'working' ? working : basis === 'non' ? non : working + non;
-    return Object.assign(base, { title: `Monthly budget by channel, ${yr} (${bl})`, sentence: `The ${yr} ${bl} budget is ${money(grand)}, by channel and month. Working media and non-working are totalled separately.`, labels, series, labelName: 'Channel', suggestType: 'table', notes: base.notes });
+    return Object.assign(base, { title: `Monthly budget by channel, ${winTxt || yr} (${bl})`, sentence: `The ${winTxt || yr} ${bl} budget is ${money(grand)}, by channel and month. Working media and non-working are totalled separately.`, labels, series, labelName: 'Channel', suggestType: 'table', notes: base.notes });
   }
   if (key === 'allocation'){
     let f; try { f = buildBudgetFlow(accountId, { year: yr }); } catch (e){ f = null; }
@@ -30562,14 +30560,9 @@ const VOICE_REPORT_NOTES = {
   'roas': 'Shows return on ad spend and cost per transaction.',
   'pacing': 'Shows how demand is pacing against plan.',
   'kpi': 'Tells the story of your key performance measures.',
-  'budget-explorer': 'Shows the yearly marketing budget, split into working and non-working.',
-  'plan-budget-flow': 'Shows budget that is spent, scheduled and not yet scheduled.',
-  'plan-budget-tracking': 'Tracks planned, active and completed spend, including unplanned items.',
-  'plan-pacing': 'Shows spend and commitments against the plan.',
+  'budget-explorer': 'Shows the budget by channel and month for the dates chosen, working and non-working.',
+  'plan-budget-flow': 'Shows how the budget is allocated, tracked and paced against campaigns.',
   'plan-loop-spend': 'Shows spend by Marketing Loop stage.',
-  'plan-media-mix': 'Shows the share of budget by channel.',
-  'plan-monthly': 'Shows the budget month by month for each channel.',
-  'plan-roas': 'Shows planned return on ad spend.',
   'geo-top': 'Shows where customers are, by region, market and territory.',
   'ms-core': 'Shows spend, leads, calls and lead to booking by channel.',
   'cx-core': 'Shows creative due and in quality check, and cost per engagement.',
@@ -54677,13 +54670,20 @@ async function handleRequestInner(req, res) {
           if (r.notOnFile) return sendJson(res, 200, { status: 'not_on_file', what: r.notOnFile, years });
           // Compare to: the same budget view over the comparison window, added as extra series (category and month views).
           let cmpNote = '';
-          if (b.cmpFrom && b.cmpTo && (view === 'by_category' || view === 'by_month')){
+          if (b.cmpFrom && b.cmpTo && (view === 'by_category' || view === 'by_month' || view === 'by_month_channel')){
             const cy = Number(String(b.cmpTo).slice(0, 4));
             const c = vizBudgetBuild(accountId, view, '', { year: cy, basis: b.basis, from: b.cmpFrom, to: b.cmpTo });
             if (c.notOnFile) cmpNote = `No budget is on file for the comparison window (${b.cmpFrom} to ${b.cmpTo}), so it is not drawn.`;
             else {
               const tag = b.cmpLabel ? String(b.cmpLabel).slice(0, 40) : 'Comparison';
-              if (view === 'by_category'){
+              if (view === 'by_month_channel'){
+                // Channel table: the comparison window's total for each line, and the change against it.
+                const cur = r.series[r.series.length - 1].values, was = c.series[c.series.length - 1].values;
+                const labs = r.labels.slice(); c.labels.forEach(l => { if (!labs.includes(l)) labs.push(l); });
+                const at = (src, vals, l) => { const i = src.labels.indexOf(l); return i < 0 ? 0 : (vals[i] || 0); };
+                r.series = r.series.map(sr => ({ name: sr.name, values: labs.map(l => at(r, sr.values, l)) })).concat([{ name: 'Total (' + tag + ')', values: labs.map(l => at(c, was, l)) }, { name: 'Change', values: labs.map(l => at(r, cur, l) - at(c, was, l)) }]);
+                r.labels = labs;
+              } else if (view === 'by_category'){
                 const labs = r.labels.slice(); c.labels.forEach(l => { if (!labs.includes(l)) labs.push(l); });
                 const al = (src, sr) => labs.map(l => { const i = src.labels.indexOf(l); return i < 0 ? 0 : (sr.values[i] || 0); });
                 const ns = r.series.map(sr => ({ name: sr.name, values: al(r, sr) })).concat(c.series.map(sr => ({ name: sr.name + ' (' + tag + ')', values: al(c, sr) })));
