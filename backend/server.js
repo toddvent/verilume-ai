@@ -22291,10 +22291,19 @@ function ga4ReportTotals(key, rows){
 }
 function ga4Report(accountId, key, from, to, cmpFrom, cmpTo, f){
   const cur = ga4ReportRows(accountId, key, from, to, f); const out = { report: key, title: GA4_REPORTS[key].title, from, to, filter: f, source: cur.kind, notes: cur.notes || [] };
-  Object.assign(out, cur); out.totals = ga4ReportTotals(key, cur.rows);
+  Object.assign(out, cur);
+  const ke = keActive(accountId) ? new Set(keCounted(accountId)) : null;
+  const strip = a => (a || []).forEach(r => { delete r.keyEvents; });
+  const apply = c => {
+    if (!ke) return;
+    if (key === 'ga4-events') (c.rows || []).forEach(r => { if (!ke.has(String(r.name || '').toLowerCase())) r.keyEventCount = 0; });
+    else if (c.kind !== 'base'){ strip(c.rows); strip(c.devices); strip(c.countries); strip(c.states); out.noKeyEvents = true; }
+  };
+  apply(cur); out.totals = ga4ReportTotals(key, cur.rows);
   if (key === 'ga4-city') out.cityMap = { status: ga4CityDmaStatus(), mappedPct: cur.mappedPct };
-  if (cmpFrom && cmpTo){ const c = ga4ReportRows(accountId, key, cmpFrom, cmpTo, f); out.compare = { from: cmpFrom, to: cmpTo, rows: c.rows, totals: ga4ReportTotals(key, c.rows), devices: c.devices, countries: c.countries, states: c.states }; }
+  if (cmpFrom && cmpTo){ const c = ga4ReportRows(accountId, key, cmpFrom, cmpTo, f); apply(c); out.compare = { from: cmpFrom, to: cmpTo, rows: c.rows, totals: ga4ReportTotals(key, c.rows), devices: c.devices, countries: c.countries, states: c.states }; }
   const geoKind = (f.country || f.region || key === 'ga4-city') ? (key === 'ga4-city' ? 'geo_city' : cur.kind) : null;
+  if (out.noKeyEvents) out.notes = (out.notes || []).concat(['Key events are not shown here. This breakdown is not split by event name, so lead and booking-call events cannot be separated from the rest.']);
   out.hasData = cur.rows.length > 0;
   if (!out.hasData){
     const k = cur.kind === 'base' ? null : cur.kind;
@@ -22370,6 +22379,7 @@ function ga4DriverFacts(accountId, d, key){
         const sp = top.map(r => { let c = []; try { c = geo ? [] : db.prepare("SELECT channelgroup AS k, SUM(sessions) AS s FROM account_ga4_daily WHERE accountid = ? AND day = ? GROUP BY channelgroup ORDER BY 2 DESC LIMIT 2").all(accountId, r.day); } catch (e){} return r.day + ' (' + num(r.sessions) + ' sessions' + (c.length ? '; mostly ' + c.map(x => (x.k || '(not set)') + ' ' + num(N(x.s))).join(', ') : '') + ')'; });
         L.push('Biggest days and what they were made of: ' + sp.join('; ') + '.'); }
       const ev = two((a, b) => { if (geo) return []; return db.prepare("SELECT d1 AS k, SUM(m2) AS s FROM account_ga4_detail WHERE accountid = ? AND kind = 'events' AND day >= ? AND day <= ? GROUP BY d1 HAVING SUM(m2) > 0").all(accountId, a, b); });
+      const kc = keActive(accountId) ? new Set(keCounted(accountId)) : null; if (kc) for (let i = ev.length - 1; i >= 0; i--) if (!kc.has(String(ev[i].k || '').toLowerCase())) ev.splice(i, 1);
       if (ev.length) L.push('Key events by name, biggest movers: ' + fmt(ev.slice().sort((x, y) => Math.abs(y.cur - y.prev) - Math.abs(x.cur - x.prev)), 4) + '.');
     }
   } catch (e){ console.warn('[ga4-readout] driver facts failed:', e && e.message); }
@@ -22801,7 +22811,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-sepack-248';
+const BUILD_STAMP = '2026-12-31-sepack-250';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -28957,7 +28967,9 @@ function r1KeyEventDef(accountId){
   const r = db.prepare('SELECT eventsjson, definition, updatedat, updatedby FROM account_key_event_defs WHERE accountid = ?').get(accountId);
   let events = []; try { events = JSON.parse(r && r.eventsjson || '[]'); } catch (e){ events = []; }
   events = (Array.isArray(events) ? events : []).map(x => String(x).slice(0, 120)).filter(Boolean);
-  return { events, definition: r && r.definition || '', updatedAt: r && r.updatedat || null, updatedBy: r && r.updatedby || null, set: !!(events.length && r && String(r.definition || '').trim()) };
+  const set = !!(events.length && r && String(r.definition || '').trim());
+  if (!events.length) events = keSuggest(accountId);   // lead and booking-call events until the client saves their own list
+  return { events, definition: r && r.definition || '', updatedAt: r && r.updatedat || null, updatedBy: r && r.updatedby || null, set };
 }
 function r1Dim(y, m){ return new Date(Date.UTC(y, m, 0)).getUTCDate(); }
 function r1MonthShare(y, m, from, to){   // share of calendar month (y, 1-12) that falls inside [from, to]
@@ -32416,6 +32428,84 @@ const GA4_DETAIL_SETS = {
     metrics: ['sessions', 'engagedSessions', 'keyEvents'] }
 };
 
+// ---- Which key events count (2027-01-01) ------------------------------------------------------------------------------
+// Only lead and booking-call events are reported as key events. The client's ticked list in Train the Brain rules; until
+// they save one, events whose names read as a lead or a booking call are used. The stored daily key-event figure is worked
+// out from the event-by-name rows, and Google Analytics' own total is kept beside it so the choice can be changed.
+ensureColumn('account_ga4_daily', 'keyevents_all', 'REAL');
+createTableIfNeeded(`
+  CREATE TABLE IF NOT EXISTS account_ke_applied (accountid TEXT PRIMARY KEY, sig TEXT NOT NULL, at TEXT NOT NULL);
+`);
+const KE_LEAD = /(lead|quote|request|contact|brochure|catalog|subscribe|sign[_-]?up|register|inquir|enquir|booking|appointment|high[_-]?intent|_form|form_submit|purchase|consult)/;
+const KE_NOT = /(^|[_-])(all|cta|click|clicks|view|start|scroll|variant|existing|agent|agents|popup)([_-]|$)|existing[_-]?reservation|travel[_-]?agent|crazyegg/;
+function keLooksCounted(name){ const n = String(name || '').toLowerCase(); return KE_LEAD.test(n) && !KE_NOT.test(n); }
+const keSuggestCache = new Map();
+function keSuggest(accountId){
+  const hit = keSuggestCache.get(accountId); if (hit && Date.now() - hit.at < 600000) return hit.list;
+  let list = [];
+  try { list = db.prepare("SELECT d1 AS event FROM account_ga4_detail WHERE accountid = ? AND kind = 'events' GROUP BY d1 HAVING SUM(m2) > 0 ORDER BY SUM(m2) DESC").all(accountId).map(r => r.event).filter(keLooksCounted).slice(0, 60); } catch (e){ console.warn('[key-events] suggest:', e && e.message); }
+  if (list.length) keSuggestCache.set(accountId, { at: Date.now(), list });
+  return list;
+}
+// The names that count, lower case. Empty when there is nothing to go on, and then Google Analytics' own figure stands.
+function keCounted(accountId){ try { return r1KeyEventDef(accountId).events.map(e => e.toLowerCase()); } catch (e){ return []; } }
+function keActive(accountId){
+  try { return keCounted(accountId).length > 0 && !!db.prepare("SELECT 1 AS x FROM account_ga4_detail WHERE accountid = ? AND kind = 'events' LIMIT 1").get(accountId); } catch (e){ return false; }
+}
+const keBusy = new Set();
+// Recount the stored daily rows between two days, a month at a time so the server stays responsive.
+async function keApply(accountId, fromDay, toDay){
+  if (!keActive(accountId)) return false;
+  const names = keCounted(accountId), marks = names.map(() => '?').join(',');
+  const span = db.prepare('SELECT MIN(day) AS a, MAX(day) AS b FROM account_ga4_daily WHERE accountid = ?').get(accountId);
+  if (!span || !span.a) return false;
+  const lo = fromDay && fromDay > span.a ? fromDay : span.a, hi = toDay && toDay < span.b ? toDay : span.b;
+  let y = Number(lo.slice(0, 4)), m = Number(lo.slice(5, 7));
+  while (y + '-' + String(m).padStart(2, '0') <= hi.slice(0, 7)){
+    const ym = y + '-' + String(m).padStart(2, '0'), a = ym + '-01', b = ym + '-31';
+    db.prepare('UPDATE account_ga4_daily SET keyevents_all = keyevents WHERE accountid = ? AND day >= ? AND day <= ? AND keyevents_all IS NULL').run(accountId, a, b);
+    db.prepare(`UPDATE account_ga4_daily AS t SET keyevents = x.v FROM (
+        SELECT r.day, r.channelgroup, r.sourcemedium, r.campaign,
+          COALESCE(e.k, 0) * CASE WHEN SUM(r.keyevents_all) OVER (PARTITION BY r.day, r.sourcemedium, r.campaign) > 0
+            THEN r.keyevents_all * 1.0 / SUM(r.keyevents_all) OVER (PARTITION BY r.day, r.sourcemedium, r.campaign)
+            ELSE 1.0 / COUNT(*) OVER (PARTITION BY r.day, r.sourcemedium, r.campaign) END AS v
+        FROM account_ga4_daily r LEFT JOIN (
+          SELECT day, d2, d3, SUM(m2) AS k FROM account_ga4_detail WHERE accountid = ? AND kind = 'events' AND day >= ? AND day <= ? AND lower(d1) IN (${marks}) GROUP BY day, d2, d3
+        ) e ON e.day = r.day AND e.d2 = r.sourcemedium AND e.d3 = r.campaign
+        WHERE r.accountid = ? AND r.day >= ? AND r.day <= ?
+      ) AS x WHERE t.accountid = ? AND t.day >= ? AND t.day <= ? AND t.day = x.day AND t.channelgroup = x.channelgroup AND t.sourcemedium = x.sourcemedium AND t.campaign = x.campaign`)
+      .run(accountId, a, b, ...names, accountId, a, b, accountId, a, b);
+    await new Promise(r => setImmediate(r));
+    m++; if (m > 12){ m = 1; y++; }
+  }
+  // Days with history but no event-by-name rows count nothing: ask the next pull to fetch the event rows that are missing.
+  try {
+    const d = db.prepare('SELECT COUNT(DISTINCT day) AS n FROM account_ga4_daily WHERE accountid = ?').get(accountId);
+    const ev = db.prepare("SELECT COUNT(DISTINCT day) AS n FROM account_ga4_detail WHERE accountid = ? AND kind = 'events'").get(accountId);
+    if (d && ev && Number(ev.n) < Number(d.n) - 3) db.prepare("DELETE FROM ga4_backfill_state WHERE accountid = ? AND kind = 'events' AND doneat < ?").run(accountId, new Date(Date.now() - 20 * 3600000).toISOString());
+  } catch (e){}
+  return true;
+}
+// Recount an account's whole history when the counted list is new or has changed.
+async function keEnsure(accountId){
+  if (keBusy.has(accountId) || !keActive(accountId)) return;
+  const sig = keCounted(accountId).slice().sort().join('|');
+  const have = db.prepare('SELECT sig FROM account_ke_applied WHERE accountid = ?').get(accountId);
+  if (have && have.sig === sig) return;
+  keBusy.add(accountId);
+  try {
+    await keApply(accountId, null, null);
+    db.prepare('INSERT INTO account_ke_applied (accountid, sig, at) VALUES (?,?,?) ON CONFLICT(accountid) DO UPDATE SET sig=excluded.sig, at=excluded.at').run(accountId, sig, new Date().toISOString());
+    try { aiBrainCtxInvalidatePrefix('acct:' + accountId + ':'); } catch (e){}
+  } catch (e){ console.warn('[key-events] recount failed:', accountId, e && e.message); }
+  finally { keBusy.delete(accountId); }
+}
+async function keEnsureAll(){
+  let ids = [];
+  try { ids = db.prepare('SELECT accountid FROM account_ga4_history_settings').all().map(r => r.accountid); } catch (e){ return; }
+  for (const id of ids){ try { await keEnsure(id); } catch (e){ console.warn('[key-events]', id, e && e.message); } await new Promise(r => setImmediate(r)); }
+}
+
 const GA4_GEO_KINDS = ['geo_daily', 'geo_channel', 'geo_campaign', 'geo_utm', 'geo_events', 'geo_landing', 'geo_search', 'geo_city'];
 const GA4_GEO_DAYS = 400;   // location-crossed sets keep about 13 months
 function ga4ExpandKinds(sets){ const out = []; (sets || []).forEach(k => { if (k === 'geo_filter') GA4_GEO_KINDS.forEach(g => out.push(g)); else { out.push(k); if (k === 'search') out.push('search_events'); } }); return out; }
@@ -32502,10 +32592,10 @@ async function fetchGa4Set(propertyId, fromDay, toDay, set, tokenIn){
 function pdStoreRowsSingle(accountId, kind, rows){
   const stamp = new Date().toISOString();
   if (kind === 'base'){
-    const up = db.prepare(`INSERT INTO account_ga4_daily (accountid, day, channelgroup, sourcemedium, campaign, sessions, engagedsessions, users, keyevents, pulledat)
-      VALUES (?,?,?,?,?,?,?,?,?,?)
-      ON CONFLICT(accountid, day, channelgroup, sourcemedium, campaign) DO UPDATE SET sessions=excluded.sessions, engagedsessions=excluded.engagedsessions, users=excluded.users, keyevents=excluded.keyevents, pulledat=excluded.pulledat`);
-    rows.forEach(r => up.run(accountId, r.day, r.dims[0], r.dims[1], r.dims[2], r.mets[0], r.mets[1], r.mets[2], r.mets[3], stamp));
+    const up = db.prepare(`INSERT INTO account_ga4_daily (accountid, day, channelgroup, sourcemedium, campaign, sessions, engagedsessions, users, keyevents, keyevents_all, pulledat)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?)
+      ON CONFLICT(accountid, day, channelgroup, sourcemedium, campaign) DO UPDATE SET sessions=excluded.sessions, engagedsessions=excluded.engagedsessions, users=excluded.users, keyevents=excluded.keyevents, keyevents_all=excluded.keyevents_all, pulledat=excluded.pulledat`);
+    rows.forEach(r => up.run(accountId, r.day, r.dims[0], r.dims[1], r.dims[2], r.mets[0], r.mets[1], r.mets[2], r.mets[3], r.mets[3], stamp));
   } else {
     const up = db.prepare(`INSERT INTO account_ga4_detail (accountid, kind, day, d1, d2, d3, d4, m1, m2, m3, m4, m5, m6, pulledat)
       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
@@ -32527,10 +32617,10 @@ function pdStoreRows(accountId, kind, rows){
       const list = Array.from(seen.values()); if (!list.length) continue;
       const params = [];
       try {
-      list.forEach(r => params.push(accountId, r.day, r.dims[0], r.dims[1], r.dims[2], r.mets[0], r.mets[1], r.mets[2], r.mets[3], stamp));
-      db.prepare(`INSERT INTO account_ga4_daily (accountid, day, channelgroup, sourcemedium, campaign, sessions, engagedsessions, users, keyevents, pulledat) VALUES `
-        + list.map(() => '(?,?,?,?,?,?,?,?,?,?)').join(',')
-        + ` ON CONFLICT(accountid, day, channelgroup, sourcemedium, campaign) DO UPDATE SET sessions=excluded.sessions, engagedsessions=excluded.engagedsessions, users=excluded.users, keyevents=excluded.keyevents, pulledat=excluded.pulledat`).run(...params);
+      list.forEach(r => params.push(accountId, r.day, r.dims[0], r.dims[1], r.dims[2], r.mets[0], r.mets[1], r.mets[2], r.mets[3], r.mets[3], stamp));
+      db.prepare(`INSERT INTO account_ga4_daily (accountid, day, channelgroup, sourcemedium, campaign, sessions, engagedsessions, users, keyevents, keyevents_all, pulledat) VALUES `
+        + list.map(() => '(?,?,?,?,?,?,?,?,?,?,?)').join(',')
+        + ` ON CONFLICT(accountid, day, channelgroup, sourcemedium, campaign) DO UPDATE SET sessions=excluded.sessions, engagedsessions=excluded.engagedsessions, users=excluded.users, keyevents=excluded.keyevents, keyevents_all=excluded.keyevents_all, pulledat=excluded.pulledat`).run(...params);
       } catch (eB){ pdStoreRowsSingle(accountId, kind, list); }
     } else {
       const norm = part.map(r => ({ day: r.day, d: r.dims.concat(['', '', '', '']).slice(0, 4), m: r.mets.concat([null, null, null, null, null, null]).slice(0, 6) }));
@@ -32815,6 +32905,7 @@ async function pdRunJob(jobId){
     db.prepare('INSERT INTO ga4_backfill_state (accountid, kind, doneat) VALUES (?,?,?) ON CONFLICT(accountid, kind) DO UPDATE SET doneat=excluded.doneat').run(account.accountId, kind, new Date().toISOString());
   }
   const note = kind + ': ' + (unresolved.length ? 'failed, ' + unresolved.length + ' window(s) did not load (' + lastErr + ') · ' : '') + rowsDone + (backfill ? ' (history)' : '') + (kindTrunc ? ' (some rows grouped as other)' : '');
+  if (kind === 'base' || kind === 'events'){ try { await keApply(account.accountId, job.startday, job.todayday); } catch (e){ console.warn('[key-events] after load:', e && e.message); } }
   finish(unresolved.length ? 'failed' : 'done', note);
 }
 
@@ -32867,6 +32958,7 @@ function vlHandleStop(sig){
 
 // Hourly look; each opted-in account is pulled once per Eastern day (after 4am Eastern so GA4 has settled).
 async function pdGa4Tick(){
+  await keEnsureAll();
   const hour = Number(new Intl.DateTimeFormat('en-US', { timeZone: PD_TZ, hour: '2-digit', hour12: false }).format(new Date()));
   if (hour < 4) return;
   const todayEt = pdToday();
@@ -55717,11 +55809,13 @@ Submit your response via the campaign_intake_turn tool.`;
         db.prepare(`INSERT INTO account_key_event_defs (accountid, eventsjson, definition, updatedat, updatedby) VALUES (?,?,?,?,?)
           ON CONFLICT(accountid) DO UPDATE SET eventsjson=excluded.eventsjson, definition=excluded.definition, updatedat=excluded.updatedat, updatedby=excluded.updatedby`).run(accountId, JSON.stringify(events), definition, new Date().toISOString(), String(body.by || '').slice(0, 120));
         try { aiBrainCtxInvalidatePrefix('acct:' + accountId + ':'); } catch (e){}
+        keEnsure(accountId).catch(e => console.warn('[key-events] save:', e && e.message));
       }
       const def = r1KeyEventDef(accountId);
       let available = [];
       try { available = db.prepare("SELECT d1 AS event, SUM(m1) AS count, SUM(m2) AS keyflagged FROM account_ga4_detail WHERE accountid = ? AND kind = 'events' GROUP BY d1 ORDER BY SUM(m1) DESC LIMIT 200").all(accountId).map(r => ({ event: r.event, count: Math.round(Number(r.count) || 0), ga4KeyEvents: Math.round(Number(r.keyflagged) || 0) })); } catch (e){ available = []; }
-      return sendJson(res, 200, { events: def.events, definition: def.definition, set: def.set, updatedAt: def.updatedAt, available, note: available.length ? null : 'The events from Google Analytics are not loaded yet. Switch on "Key events by name" on the Google Analytics card.' });
+      const on = new Set(def.events); available.sort((a, b) => (on.has(b.event) - on.has(a.event)) || (b.ga4KeyEvents - a.ga4KeyEvents) || (b.count - a.count));
+      return sendJson(res, 200, { events: def.events, definition: def.definition || 'A visitor who sends a lead form or makes a booking call.', set: def.set, updatedAt: def.updatedAt, available, note: available.length ? null : 'The events from Google Analytics are not loaded yet. Switch on "Key events by name" on the Google Analytics card.' });
     }
     if (parts.length === 4 && parts[0] === 'api' && parts[1] === 'accounts' && parts[3] === 'paid-channels' && (req.method === 'GET' || req.method === 'POST')){
       const accountId = decodeURIComponent(parts[2]);
