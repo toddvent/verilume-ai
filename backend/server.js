@@ -22801,7 +22801,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-sepack-231';
+const BUILD_STAMP = '2026-12-31-sepack-232';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -25376,17 +25376,22 @@ function storyLatestMonth(accountId, source){
   const ks = rows.filter(r => r.year && r.month).map(key).sort();
   return ks.length ? ks[ks.length - 1] : null;
 }
-function storyWindowEndingAtData(asOf, months, latest){
+// `from` is the first month of a window the person chose. Nothing before it is ever shown in its place: with no data yet,
+// the window is that empty month and the report says so.
+function storyWindowEndingAtData(asOf, months, latest, from){
   const lastComplete = storyMonthKeys(asOf, 1)[0];
   const end = (latest && latest < lastComplete) ? latest : lastComplete;
   const [y, m] = end.split('-').map(Number);
-  return storyMonthKeys(new Date(Date.UTC(y, m, 15)), months); // the `months` complete months up to and including `end`
+  const keys = storyMonthKeys(new Date(Date.UTC(y, m, 15)), months); // the `months` complete months up to and including `end`
+  if (!from) return keys;
+  const inWindow = keys.filter(k => k >= from);
+  return inWindow.length ? inWindow : [from];
 }
 
 function buildStoryPriceVolume(accountId, opts){
   const asOf = opts.asOf; const months = Math.max(3, Math.min(36, Number(opts.months) || 18));
   const dim = opts.dim === 'creativeFocus' ? 'creativeFocus' : 'productGroup';
-  const win = storyWindowEndingAtData(asOf, months, storyLatestMonth(accountId, dim === 'creativeFocus' ? 'guest' : 'txn'));
+  const win = storyWindowEndingAtData(asOf, months, storyLatestMonth(accountId, dim === 'creativeFocus' ? 'guest' : 'txn'), opts.from);
   const need = new Set(win.concat(win.map(k => storyShiftYear(k, -1))));
   const series = {}; const totals = {}; const groups = new Set(); const focusByGroup = {}; const productGroups = new Set(); const optionSet = new Set();
   const add = (g, k, gross, vol) => { if (!need.has(k)) return; groups.add(g); const s = series[g] || (series[g] = {}); const c = s[k] || (s[k] = { gross: 0, volume: 0 }); c.gross += gross; c.volume += vol; const t = totals[k] || (totals[k] = { gross: 0, volume: 0 }); t.gross += gross; t.volume += vol; };
@@ -25442,7 +25447,7 @@ function buildStoryPriceVolume(accountId, opts){
 
 function buildStoryAudienceGrowth(accountId, opts){
   const asOf = opts.asOf; const months = Math.max(3, Math.min(36, Number(opts.months) || 18));
-  const win = storyWindowEndingAtData(asOf, months, storyLatestMonth(accountId, 'leads')); const need = new Set(win.concat(win.map(k => storyShiftYear(k, -1))));
+  const win = storyWindowEndingAtData(asOf, months, storyLatestMonth(accountId, 'leads'), opts.from); const need = new Set(win.concat(win.map(k => storyShiftYear(k, -1))));
   const key = (y, m) => `${y}-${String(m).padStart(2, '0')}`;
   const byType = { 'High Value': {}, 'Growth': {}, 'Prospect': {} }; const forms = {};
   sotLeadRows(accountId).forEach(r => {
@@ -25516,7 +25521,7 @@ function buildMediaScience(accountId, opts){
   const dp = db.prepare("SELECT * FROM account_digital_performance WHERE accountId = ? AND grain = 'overview'").all(accountId).map(r => ({ year: r.year, month: r.month, channel: aliasVal(r, 'channel'), impressions: r.impressions, clicks: r.clicks, spend: r.spend, leads: r.leads, calls: r.calls }));
   const key = (y, m) => `${y}-${String(m).padStart(2, '0')}`;
   const latest = dp.map(r => key(r.year, r.month)).sort().pop() || null;
-  const win = storyWindowEndingAtData(asOfDate, months, latest); const prev = win.map(k => storyShiftYear(k, -1)); const wset = new Set(win), pset = new Set(prev);
+  const win = storyWindowEndingAtData(asOfDate, months, latest, opts.from); const prev = win.map(k => storyShiftYear(k, -1)); const wset = new Set(win), pset = new Set(prev);
   const pack = set => { const byCh = {}; const tot = { impressions: 0, clicks: 0, spend: 0, leads: 0, calls: 0, any: false };
     dp.forEach(r => { if (!set.has(key(r.year, r.month))) return; const c = byCh[r.channel] = byCh[r.channel] || { channel: r.channel, impressions: 0, clicks: 0, spend: 0, leads: 0, calls: 0 };
       ['impressions','clicks','spend','leads','calls'].forEach(f => { const v = Number(r[f]) || 0; c[f] += v; tot[f] += v; }); tot.any = true; });
@@ -25574,7 +25579,7 @@ function buildCreativeMedia(accountId, opts){
   const key = (y, m) => `${y}-${String(m).padStart(2, '0')}`;
   const dp = db.prepare('SELECT * FROM account_digital_performance WHERE accountId = ?').all(accountId).map(r => ({ year: r.year, month: r.month, grain: r.grain, channel: aliasVal(r, 'channel'), offer: String(aliasVal(r, 'creativeOffer') || '').trim(), impressions: Number(r.impressions) || 0, clicks: Number(r.clicks) || 0, spend: Number(r.spend) || 0, leads: Number(r.leads) || 0, calls: Number(r.calls) || 0 }));
   const latest = dp.map(r => key(r.year, r.month)).sort().pop() || null;
-  const win = storyWindowEndingAtData(asOfDate, months, latest); const wset = new Set(win);
+  const win = storyWindowEndingAtData(asOfDate, months, latest, opts.from); const wset = new Set(win);
   // Cost per engagement (spend per click) by month, all channels, overview grain.
   const byMonth = {}; win.forEach(k => { byMonth[k] = { month: k, spend: 0, clicks: 0, impressions: 0 }; });
   dp.filter(r => r.grain === 'overview' && wset.has(key(r.year, r.month))).forEach(r => { const m = byMonth[key(r.year, r.month)]; m.spend += r.spend; m.clicks += r.clicks; m.impressions += r.impressions; });
@@ -27279,7 +27284,7 @@ function buildGrowthPerformance(accountId, opts){
   const users = sotWebUserRows(accountId).map(r => ({ k: key(r.year, r.month), users: Number(r.users) || 0 }));
   const leadRows = sotLeadRows(accountId).map(r => ({ sales: leadIsSales(r.leadType, r.formName, r.source), k: key(r.year, r.month), type: String(aliasVal(r, 'leadType') || '') === 'Registration' ? 'Growth' : String(aliasVal(r, 'leadType') || 'Other'), count: Number(r.count) || 0, bookings: Number(r.bookings) || 0, days: aliasVal(r, 'avgDaysToConvert') }));
   const latestAll = dp.map(r => r.k).concat(users.map(r => r.k)).concat(leadRows.map(r => r.k)).sort().pop() || null;
-  const win = storyWindowEndingAtData(asOfDate, months, latestAll); const wset = new Set(win); const pset = new Set(win.map(k => storyShiftYear(k, -1)));
+  const win = storyWindowEndingAtData(asOfDate, months, latestAll, opts.from); const wset = new Set(win); const pset = new Set(win.map(k => storyShiftYear(k, -1)));
   const sum = (rows, set, f) => rows.filter(r => set.has(r.k)).reduce((n, r) => n + r[f], 0);
   const has = (rows, set) => rows.some(r => set.has(r.k));
   const perfTot = set => has(dp, set) ? { impressions: sum(dp, set, 'impressions'), clicks: sum(dp, set, 'clicks'), spend: sum(dp, set, 'spend'), leads: sum(dp, set, 'leads'), calls: sum(dp, set, 'calls'), visits: has(users, set) ? sum(users, set, 'users') : null } : null;
@@ -54545,7 +54550,7 @@ async function handleRequestInner(req, res) {
       const accountId = decodeURIComponent(parts[2]);
       if (!requireAccount(req, res, accountId)) return;
       const qs = Object.fromEntries(new URL(req.url, 'http://x').searchParams.entries());
-      const opts = { asOf: storyAsOf(qs), months: qs.months, dim: qs.dim, productGroup: qs.productGroup, creativeFocus: qs.creativeFocus, outcomes: qs.outcomes === '1', channel: qs.channel || '', audience: qs.audience || '' };
+      const opts = { asOf: storyAsOf(qs), months: qs.months, dim: qs.dim, productGroup: qs.productGroup, creativeFocus: qs.creativeFocus, outcomes: qs.outcomes === '1', channel: qs.channel || '', audience: qs.audience || '', from: /^\d{4}-\d{2}$/.test(String(qs.from || '')) ? String(qs.from) : null };
       if (parts[4] === 'story' && !qs.months){ try { opts.range = dateRangeForRequest(req, accountId, qs); } catch (e){ opts.range = null; } }
       try {
         const data = parts[4] === 'story' ? buildStoryDemand(accountId, opts)
@@ -54561,7 +54566,7 @@ async function handleRequestInner(req, res) {
         // Compare to: the same report over a second window (cmpAsOf YYYY-MM, cmpMonths), attached as data.compare.
         if (data && qs.cmpAsOf && /^\d{4}-\d{2}$/.test(String(qs.cmpAsOf)) && ['media-science', 'price-volume', 'audience-growth', 'creative-media', 'growth-performance'].includes(parts[4])){
           try {
-            const o2 = Object.assign({}, opts, { asOf: storyAsOf({ asOf: qs.cmpAsOf }), months: qs.cmpMonths || qs.months });
+            const o2 = Object.assign({}, opts, { asOf: storyAsOf({ asOf: qs.cmpAsOf }), months: qs.cmpMonths || qs.months, from: /^\d{4}-\d{2}$/.test(String(qs.cmpFrom || '')) ? String(qs.cmpFrom) : null });
             const c = parts[4] === 'media-science' ? buildMediaScience(accountId, o2) : parts[4] === 'creative-media' ? buildCreativeMedia(accountId, o2) : parts[4] === 'growth-performance' ? buildGrowthPerformance(accountId, o2) : parts[4] === 'price-volume' ? buildStoryPriceVolume(accountId, o2) : buildStoryAudienceGrowth(accountId, o2);
             data.compare = c;
           } catch (e){ data.compare = null; data.compareError = 'The comparison window could not be built.'; }
