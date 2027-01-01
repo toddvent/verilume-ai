@@ -1590,10 +1590,11 @@ const AD_LIBRARY_CATALOG = [
   { category: 'Social', variants: { Organic: ['Feed post', 'Story / Reel', 'Carousel', 'Text / link post'], Paid: ['Feed post', 'Story / Reel', 'Carousel', 'Lead form ad', 'Click-to-message ad'] } },
   { category: 'Digital ad', types: ['Standard banner', 'High-impact display', 'Native ad', 'Rich media', 'Sponsored product tile', 'Responsive search ad', 'Call-only ad', 'Dynamic product/offer ad', 'Static retargeting ad', 'Performance Max asset group'] },
   { category: 'Print', types: ['Magazine: Full page', 'Magazine: Half page', 'Magazine: Two-page spread', 'Magazine: Inside cover', 'Newspaper: Full page', 'Newspaper: Half page', 'Postcard', 'Letter package', 'Self-mailer', 'Dimensional mailer', 'Catalog / booklet'] },
+  { category: 'Presentation', types: ['Slide outline'] },
   { category: 'Radio & Podcast', types: ['Radio :15 spot', 'Radio :30 spot', 'Podcast: Host-read spot', 'Podcast: Produced spot'] },
   { category: 'Out-of-Home', types: ['Bulletin', 'Poster'] },
   { category: 'Email', types: ['Standalone send', 'Newsletter placement'] },
-  { category: 'PR & Field', types: ['Media pitch', 'Press kit blurb', 'Invitation', 'On-site signage / collateral'] }
+  { category: 'PR & Field', types: ['Press release', 'Media pitch', 'Press kit blurb', 'Invitation', 'On-site signage / collateral'] }
 ];
 const AD_LIBRARY_CATEGORIES = AD_LIBRARY_CATALOG.map(c => c.category);
 function adLibraryTypesFor(category, variant){
@@ -1602,6 +1603,13 @@ function adLibraryTypesFor(category, variant){
   return c.types || [];
 }
 ['project_id', 'project_task', 'copy_brief'].forEach(c => ensureColumn('cx_ideas', c, 'TEXT'));
+// Type of Ask (2026-12-31): what an idea is for. Press releases and presentations carry their own format instruction;
+// the ad types are held to placement limits sent by the portal.
+const ASK_TYPES = ['omni', 'video', 'press', 'presentation', 'social', 'digital', 'print'];
+const ASK_FORMATS = {
+  press: 'A press release. In this order: a headline; a one-line subhead; a dateline written [CITY, Date]; three or four short paragraphs with the most important news first; one quote marked [Quote from a named spokesperson] unless a real quote is supplied in the details; a short "About" paragraph using only brand facts; and "Media contact: [name, email]". 300 to 450 words.',
+  presentation: 'A presentation outline of 6 to 8 slides. For each slide write "SLIDE n: title", then two to four bullets of no more than 12 words each, then one line starting "Notes:" with what the presenter says. Open with the idea and close with the next step.'
+};
 function ideaAsCampaign(row){
   if (!row) return null;
   const g = k => aliasVal(row, k);
@@ -1610,7 +1618,7 @@ function ideaAsCampaign(row){
     id: g('id'), accountId: g('account_id'), name: g('name'), __idea: true,
     stage: g('stage') || '', segment: g('audiences') || '', productGroups: g('product_groups') || '', creativeFocusGroups: g('creative_focus') || '',
     primaryKpi: g('primary_kpi') || '', keyMessage: headline, keyMessageMode: (g('headline_mode') === 'inspiration') ? 'descriptive' : 'exact', __brief: g('copy_brief') || '', __details: details, __detailsMode: (g('details_mode') === 'exact') ? 'exact' : 'inspiration',
-    channels: g('channels') || '', campaignType: g('campaign_type') || '', businessInitiative: '', roleStyle: '', mandatoryPhrase: '', status: 'Idea'
+    channels: g('channels') || '', campaignType: g('campaign_type') || '', __format: ASK_FORMATS[g('ask_type')] || '', businessInitiative: '', roleStyle: '', mandatoryPhrase: '', status: 'Idea'
   };
 }
 function getCampaignOrIdea(id){
@@ -1620,8 +1628,9 @@ function getCampaignOrIdea(id){
 function ideaOut(r){
   const g = k => aliasVal(r, k);
   return { id: g('id'), name: g('name'), stage: g('stage') || '', audiences: g('audiences') || '', productGroups: g('product_groups') || '', creativeFocus: g('creative_focus') || '', primaryKpi: g('primary_kpi') || '',
-    headline: g('headline') || '', headlineMode: g('headline_mode') === 'inspiration' ? 'inspiration' : 'exact', details: g('details') || '', detailsMode: g('details_mode') === 'exact' ? 'exact' : 'inspiration', channels: g('channels') || '', campaignType: g('campaign_type') || '', createdAt: g('created_at'), updatedAt: g('updated_at') || null, createdBy: g('created_by') || '' };
+    headline: g('headline') || '', headlineMode: g('headline_mode') === 'inspiration' ? 'inspiration' : 'exact', details: g('details') || '', detailsMode: g('details_mode') === 'exact' ? 'exact' : 'inspiration', channels: g('channels') || '', campaignType: g('campaign_type') || '', askType: g('ask_type') || '', createdAt: g('created_at'), updatedAt: g('updated_at') || null, createdBy: g('created_by') || '' };
 }
+ensureColumn('cx_ideas', 'ask_type', 'TEXT');
 ensureColumn('cx_ad_library', 'asset_type', 'TEXT');
 ensureColumn('cx_ad_library', 'variant', 'TEXT');
 // 2026-12-31: assets are filed under their campaign (or idea), numbered as versions of each asset type.
@@ -22539,6 +22548,8 @@ function fdInfer(text, card){
 const FD_REGISTRY = [
   { key: 'call-center-calls', mount: 'ms-call-card', functions: ['Performance Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], title: 'Call center calls', tab: 'dataScientist', tabLabel: 'Leads & Calls', subjects: ['channel'], needs: ['list', 'compare', 'number', 'trend'], words: ['call center', 'calls', 'call volume', 'call counts', 'inbound calls', 'direct calls', 'trade calls', 'group calls', 'service calls'] },
   { key: 'consensus-drivers', mount: 'consensus-drivers', functions: ['Marketing','Media Science','Strategy'], roles: ['Analyst','Marketer','Executive'], title: 'Market Drivers: Analyst Roundtable', tab: 'dataScientist', tabLabel: 'Analyst Roundtable', subjects: ['account'], needs: ['list','compare'], words: ['analyst roundtable','verilume consensus','market drivers','macro economic','macroeconomic','geopolitical','competitive drivers','industry outlook','naics','economy'] },
+  { key: 'consensus-outlook', mount: 'consensus-outlook', functions: ['Marketing','Media Science','Strategy','Budgeting'], roles: ['Analyst','Marketer','Executive'], title: 'Performance Outlook: Analyst Roundtable', tab: 'dataScientist', tabLabel: 'Analyst Roundtable', subjects: ['account'], needs: ['list','compare'], words: ['performance outlook','12 month outlook','quarterly goals','goal pace','on track','analyst roundtable'] },
+  { key: 'consensus-mix', mount: 'consensus-mix', functions: ['Marketing','Media Science','Strategy','Budgeting'], roles: ['Analyst','Marketer','Executive'], title: 'Media Mix: Analyst Roundtable', tab: 'dataScientist', tabLabel: 'Analyst Roundtable', subjects: ['account'], needs: ['list','compare'], words: ['media mix recommendation','media mix optimization','analyst roundtable media','channel shares','reallocate media'] },
   { key: 'ga4-daily', mount: 'ga4-daily', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], title: 'Daily website traffic', tab: 'dataScientist', tabLabel: 'Google Analytics (GA4)', subjects: ['channel'], needs: ['list', 'compare', 'number'], words: ['daily website traffic', 'daily sessions', 'sessions by day', 'key events by day'] },
   { key: 'ga4-channels', mount: 'ga4-channels', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], title: 'Website traffic by channel', tab: 'dataScientist', tabLabel: 'Google Analytics (GA4)', subjects: ['channel'], needs: ['list', 'compare', 'number'], words: ['website traffic by channel', 'sessions by channel', 'channel group sessions'] },
   { key: 'ga4-campaigns', mount: 'ga4-campaigns', functions: ['Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], title: 'Website traffic by campaign', tab: 'dataScientist', tabLabel: 'Google Analytics (GA4)', subjects: ['channel'], needs: ['list', 'compare', 'number'], words: ['website campaigns', 'campaign sessions', 'source medium'] },
@@ -22790,7 +22801,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-sepack-226';
+const BUILD_STAMP = '2026-12-31-sepack-228';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -39007,6 +39018,164 @@ function cxStart(accountId){
   db.prepare("INSERT INTO consensus_runs (id, accountid, kind, status, startedat) VALUES (?, ?, 'drivers', 'running', ?)").run(id, accountId, new Date().toISOString());
   setImmediate(() => cxRunDrivers(accountId, id).catch(e => console.warn('[consensus]', e.message)));
 }
+// ---- Analyst Roundtable: Performance Outlook and Media Mix (2026-12-31) ----
+// Figures are worked out here from the account's own files. The models see percentages, channel names, the industry and the
+// public drivers only, never a dollar figure, a count or the client's name. The tally is counted here, not by a model.
+const RT_METRICS = [
+  ['revenue', 'Sales and marketing revenue', 'revenue', ['grossRevenue'], true], ['transactions', 'Transactions', 'transactions', ['bookings'], false],
+  ['spend', 'Marketing spend', 'spend', ['workingMedia'], true], ['impressions', 'Impressions', 'impressions', ['impressions'], false],
+  ['users', 'Website users', 'visits', ['websiteUsers'], false], ['leads', 'Leads', 'salesLeads', ['prospectLeads', 'growthLeads', 'valueLeads'], false]
+];
+const rtKey = (y, m) => `${y}-${String(m).padStart(2, '0')}`;
+const rtSum = (o, keys) => { let n = 0, c = 0; keys.forEach(k => { if (o[k] != null){ n += o[k]; c++; } }); return { n: c ? n : null, c }; };
+const rtPct = (a, b) => (a != null && b > 0) ? Math.round((a / b - 1) * 1000) / 10 : null;
+function rtMedian(a){ const s = a.slice().sort((x, y) => x - y), m = Math.floor(s.length / 2); return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2; }
+function rtTarget(accountId, year){ return db.prepare("SELECT * FROM account_annual_plan WHERE accountId = ? AND year = ? AND kind = 'target' LIMIT 1").get(accountId, year) || null; }
+function rtPlanValue(row, cols){ if (!row) return null; let n = 0, any = false; cols.forEach(c => { const v = aliasVal(row, c); if (v != null && v !== ''){ n += Number(v) || 0; any = true; } }); return any && n > 0 ? n : null; }
+// The plan's revenue goal is total revenue. The outlook compares sales and marketing revenue only, so additional and
+// charter revenue are taken out: the planned figure where one is entered, otherwise the year before, as the plan table holds them.
+function rtRevenueGoal(accountId, year){
+  try {
+    const p = planBaselinePlan(accountId, year, null, 'calendar'); if (!(p.revenueTarget > 0)) return null;
+    const other = (p.plannedAdditional != null ? p.plannedAdditional : (p.split ? p.split.additional : 0)) + (p.plannedCharter != null ? p.plannedCharter : (p.split ? p.split.charter : 0));
+    return p.revenueTarget > other ? p.revenueTarget - other : null;
+  } catch (e){ console.warn('[roundtable] revenue goal:', e.message); return null; }
+}
+function rtSeries(accountId){
+  const S = buildForecastSeries(accountId);
+  const leads = {}; Object.keys(S.salesLeads || {}).forEach(k => { leads[k] = S.salesLeads[k].total; });
+  return Object.assign({}, S, { salesLeads: leads });
+}
+function rtOutlookData(accountId, asOfIn){
+  const asOf = asOfIn || new Date(), year = asOf.getUTCFullYear(), lastDone = storyMonthKeys(asOf, 1)[0], S = rtSeries(accountId), target = rtTarget(accountId, year);
+  const back = (k, n) => { let y = Number(k.slice(0, 4)), m = Number(k.slice(5, 7)) - n; while (m < 1){ m += 12; y -= 1; } while (m > 12){ m -= 12; y += 1; } return rtKey(y, m); };
+  const last12 = Array.from({ length: 12 }, (x, i) => back(lastDone, 11 - i));
+  const prior = m => rtKey(year - 1, m), qm = q => [q * 3 + 1, q * 3 + 2, q * 3 + 3];
+  const metrics = [];
+  RT_METRICS.forEach(M => {
+    const series = S[M[2]] || {}, l12 = rtSum(series, last12), goal = M[0] === 'revenue' ? rtRevenueGoal(accountId, year) : rtPlanValue(target, M[3]);
+    if (l12.n == null && goal == null) return;
+    // Recent pace: the latest three months on file against the same months a year before, kept within half to one and a half.
+    const recent = Object.keys(series).filter(k => k <= lastDone && series[back(k, 12)] != null).sort().slice(-3);
+    const a = rtSum(series, recent).n, b = rtSum(series, recent.map(k => back(k, 12))).n;
+    const trend = (recent.length === 3 && b > 0) ? Math.min(1.5, Math.max(0.5, a / b)) : null;
+    const lyAll = rtSum(series, [1,2,3,4,5,6,7,8,9,10,11,12].map(prior));
+    const quarters = [0, 1, 2, 3].map(q => {
+      const ly = rtSum(series, qm(q).map(prior)), done = qm(q).map(m => rtKey(year, m)).filter(k => k <= lastDone), act = rtSum(series, done);
+      // A quarter's share of the goal follows last year's shape when last year is complete; otherwise a quarter each.
+      const g = goal == null ? null : (lyAll.c === 12 && lyAll.n > 0 ? goal * ly.n / lyAll.n : goal / 4);
+      const pace = (ly.c === 3 && trend != null) ? ly.n * trend : null;
+      return { label: 'Q' + (q + 1) + ' ' + year, goal: g, lastYear: ly.c === 3 ? ly.n : null, actual: act.c ? act.n : null, monthsDone: done.length, pace, vsGoal: rtPct(pace, g) };
+    });
+    // Next 12 months at recent pace: each month is the same month in the last 12 complete months, times the recent change.
+    const pace = (l12.c === 12 && trend != null) ? l12.n * trend : null;
+    metrics.push({ key: M[0], label: M[1], money: M[4], goal, last12: l12.n, monthsOnFile: l12.c, trendPct: trend == null ? null : Math.round((trend - 1) * 1000) / 10, pace, goalGrowthPct: rtPct(goal, l12.n), paceVsGoalPct: rtPct(pace, goal), quarters });
+  });
+  const today = asOf.toISOString().slice(0, 10), from = `${year}-01-01`, to = `${year}-12-31`;
+  const campaigns = { completed: { n: 0, budget: 0, impressions: 0 }, active: { n: 0, budget: 0, impressions: 0 }, planned: { n: 0, budget: 0, impressions: 0 } };
+  db.prepare('SELECT * FROM campaigns WHERE accountId = ?').all(accountId).forEach(c => {
+    if (aliasVal(c, 'cancelled')) return;
+    const s = String(aliasVal(c, 'startDate') || '').slice(0, 10), e = String(aliasVal(c, 'endDate') || '').slice(0, 10) || s;
+    if (!s || s > to || e < from) return;
+    const b = campaigns[e < today ? 'completed' : s > today ? 'planned' : 'active'];
+    b.n++; b.budget += Number(aliasVal(c, 'budget')) || 0; b.impressions += Number(aliasVal(c, 'plannedImpressions')) || 0;
+  });
+  return { year, through: lastDone, hasTarget: !!target, metrics, campaigns };
+}
+function rtMixData(accountId, asOfIn){
+  const asOf = asOfIn || new Date(), year = asOf.getUTCFullYear(), lastDone = storyMonthKeys(asOf, 1)[0];
+  const first = (() => { let y = Number(lastDone.slice(0, 4)), m = Number(lastDone.slice(5, 7)) - 11; if (m < 1){ m += 12; y -= 1; } return rtKey(y, m); })();
+  const by = {}, touch = c => by[c] || (by[c] = { channel: c, spend: 0, impressions: 0, leads: 0 });
+  getEffectiveMmmTotals(accountId).totals.forEach(t => { const p = String(t.periodLabel || ''); if (p < first || p > lastDone || !t.category) return; const x = touch(t.category); x.spend += Number(t.spend) || 0; x.impressions += Number(t.impressions) || 0; });
+  try { db.prepare("SELECT * FROM account_digital_performance WHERE accountId = ? AND grain = 'overview'").all(accountId).forEach(r => { const p = rtKey(aliasVal(r, 'year'), aliasVal(r, 'month')), c = aliasVal(r, 'channel'); if (p >= first && p <= lastDone && by[c]) by[c].leads += Number(r.leads) || 0; }); } catch (e){}
+  const rows = Object.values(by).filter(x => x.spend > 0).sort((a, b) => b.spend - a.spend);
+  const spend = rows.reduce((t, x) => t + x.spend, 0), imps = rows.reduce((t, x) => t + (x.impressions > 0 ? x.impressions : 0), 0), impSpend = rows.reduce((t, x) => t + (x.impressions > 0 ? x.spend : 0), 0), leads = rows.reduce((t, x) => t + x.leads, 0), leadSpend = rows.reduce((t, x) => t + (x.leads > 0 ? x.spend : 0), 0);
+  const channels = rows.map(x => ({ channel: x.channel, spend: x.spend, sharePct: Math.round(1000 * x.spend / spend) / 10, impressionSharePct: imps ? Math.round(1000 * x.impressions / imps) / 10 : null,
+    cpmIndex: (x.impressions > 0 && imps) ? Math.round(100 * (x.spend / x.impressions) / (impSpend / imps)) : null, leadSharePct: (x.leads > 0 && leads) ? Math.round(1000 * x.leads / leads) / 10 : null, costPerLeadIndex: (x.leads > 0 && leads) ? Math.round(100 * (x.spend / x.leads) / (leadSpend / leads)) : null }));
+  const target = rtTarget(accountId, year), budget = rtPlanValue(target, ['workingMedia']);
+  const out = rtOutlookData(accountId, asOf);
+  return { year, from: first, through: lastDone, channels, budget, totalSpend: spend, goals: out.metrics.filter(m => m.goalGrowthPct != null).map(m => ({ key: m.key, label: m.label, goalGrowthPct: m.goalGrowthPct, trendPct: m.trendPct })) };
+}
+function rtDrivers(accountId){
+  const r = cxRows(accountId).find(x => x.status === 'ok'); if (!r) return [];
+  let j = null; try { j = JSON.parse(r.resultjson); } catch (e){ return []; }
+  return (j.drivers || []).map(d => ({ title: d.title, effect: d.effect, when: d.when, weight: cxWeigh(d) })).sort((a, b) => b.weight - a.weight).slice(0, 8);
+}
+function rtReady(kind, data){
+  if (kind === 'outlook') return data.metrics.some(m => m.pace != null) ? null : 'A Performance Outlook needs at least 15 months of results on file, so recent pace can be compared with last year. Add them in Train the Brain.';
+  return data.channels.length >= 2 ? null : 'A Media Mix needs spend by channel for at least two channels in the last 12 months. Add it in Train the Brain.';
+}
+function rtPrompt(kind, ind, data, drivers){
+  const head = `You are a marketing analyst. Today is ${new Date().toISOString().slice(0, 10)}. Industry: ${ind.label}${ind.naics ? ` (NAICS ${ind.naics})` : ''}. Market: United States. All figures below are percentages or indexes from one anonymous business. Do not guess dollar amounts. Do not use em dashes.\nMarket drivers already identified: ${drivers.length ? JSON.stringify(drivers) : 'none on file; search for current conditions'}.\n`;
+  if (kind === 'outlook'){
+    const camp = data.campaigns, total = ['completed', 'active', 'planned'].reduce((t, k) => t + camp[k].impressions, 0), goalImps = (data.metrics.find(m => m.key === 'impressions') || {}).goal;
+    const rows = data.metrics.filter(m => m.pace != null).map(m => ({ key: m.key, measure: m.label, growthTheGoalNeedsPct: m.goalGrowthPct, recentChangePct: m.trendPct, recentPaceAgainstGoalPct: m.paceVsGoalPct }));
+    return `${head}Results over the next 12 months, at recent pace: ${JSON.stringify(rows)}\nCampaigns for the year as a share of planned campaign impressions: ${total ? JSON.stringify({ completed: Math.round(100 * camp.completed.impressions / total), active: Math.round(100 * camp.active.impressions / total), planned: Math.round(100 * camp.planned.impressions / total), plannedImpressionsAsPctOfImpressionGoal: goalImps ? Math.round(100 * total / goalImps) : null }) : 'none entered'}\nFor each measure, judge how much the market drivers could move the next 12 months compared with recent pace, as a low and a high percentage between -25 and 25, and whether the goal is on track, at risk or off track.\nReply with JSON only: {"measures":[{"key":"","low":0,"high":0,"outlook":"on track|at risk|off track","why":"one sentence, at most 30 words"}]}`;
+  }
+  const rows = data.channels.map(c => ({ channel: c.channel, currentSharePct: c.sharePct, impressionSharePct: c.impressionSharePct, costPerThousandIndex: c.cpmIndex, leadSharePct: c.leadSharePct, costPerLeadIndex: c.costPerLeadIndex }));
+  return `${head}Media spend by channel over the last 12 months (index 100 = average; a missing lead figure means leads are not tracked for that channel, not that it produces none): ${JSON.stringify(rows)}\nGrowth the annual goals need over the last 12 months: ${data.goals.length ? JSON.stringify(data.goals.map(g => ({ measure: g.label, pct: g.goalGrowthPct, recentChangePct: g.trendPct }))) : 'no goals on file'}\nRecommend next-year share of media spend for these channels only. Shares add to 100. Do not move any channel by more than a third of its current share plus 3 points.\nReply with JSON only: {"channels":[{"channel":"exactly as given","share":0,"why":"one sentence, at most 25 words"}]}`;
+}
+function rtParse(text){ const t = String(text || ''), a = t.indexOf('{'), b = t.lastIndexOf('}'); if (a < 0 || b <= a) return null; try { return JSON.parse(t.slice(a, b + 1)); } catch (e){ return null; } }
+const rtWhy = v => String(v || '').replace(/\[\d+\]/g, '').replace(/\u2014/g, ',').trim().slice(0, 240);
+const rtStatus = (top, n) => top === n ? 'consensus' : top * 2 > n ? 'split' : 'no majority';
+function rtTallyOutlook(data, answers){
+  const out = {};
+  data.metrics.filter(m => m.pace != null).forEach(m => {
+    const got = answers.map(a => (Array.isArray(a.measures) ? a.measures : []).find(x => x && x.key === m.key)).filter(x => x && isFinite(Number(x.low)) && isFinite(Number(x.high)));
+    if (got.length < CX_MIN_ANSWERS) return;
+    const clip = v => Math.max(-25, Math.min(25, Number(v)));
+    const low = rtMedian(got.map(x => Math.min(clip(x.low), clip(x.high)))), high = rtMedian(got.map(x => Math.max(clip(x.low), clip(x.high))));
+    const votes = {}; got.forEach(x => { const o = String(x.outlook || '').toLowerCase().trim(); if (['on track', 'at risk', 'off track'].indexOf(o) >= 0) votes[o] = (votes[o] || 0) + 1; });
+    const top = Object.keys(votes).sort((a, b) => votes[b] - votes[a])[0], status = rtStatus(votes[top] || 0, got.length);
+    const pick = got.find(x => String(x.outlook || '').toLowerCase().trim() === top) || got[0];
+    out[m.key] = { lowPct: Math.round(low), highPct: Math.round(high), outlook: m.goal == null ? null : status === 'no majority' ? 'mixed' : top, agree: votes[top] || 0, of: got.length, status, why: rtWhy(pick.why) };
+  });
+  return out;
+}
+function rtTallyMix(data, answers){
+  const rows = data.channels.map(c => {
+    const got = answers.map(a => (Array.isArray(a.channels) ? a.channels : []).find(x => x && String(x.channel).toLowerCase() === c.channel.toLowerCase())).filter(x => x && isFinite(Number(x.share)) && Number(x.share) >= 0);
+    if (got.length < CX_MIN_ANSWERS) return null;
+    // The limit the models were given is enforced here too.
+    const room = c.sharePct / 3 + 3, shares = got.map(x => Math.max(0, Math.max(c.sharePct - room, Math.min(c.sharePct + room, Number(x.share)))));
+    const dirs = shares.map(s => s > c.sharePct + 1 ? 'up' : s < c.sharePct - 1 ? 'down' : 'hold');
+    const count = {}; dirs.forEach(d => { count[d] = (count[d] || 0) + 1; });
+    const top = Object.keys(count).sort((a, b) => count[b] - count[a])[0], status = rtStatus(count[top], got.length), at = dirs.indexOf(top);
+    return { channel: c.channel, share: status === 'no majority' ? c.sharePct : rtMedian(shares), low: Math.round(Math.min(...shares)), high: Math.round(Math.max(...shares)), direction: status === 'no majority' ? 'hold' : top, agree: count[top], of: got.length, status, why: rtWhy(got[at] && got[at].why) };
+  }).filter(Boolean);
+  if (rows.length !== data.channels.length) return null;
+  const total = rows.reduce((t, r) => t + r.share, 0) || 1;
+  rows.forEach(r => { r.share = Math.round(1000 * r.share / total) / 10; });
+  return rows;
+}
+async function rtRun(accountId, kind, runId){
+  const finish = (status, result, error) => db.prepare('UPDATE consensus_runs SET status = ?, finishedat = ?, resultjson = ?, errortext = ? WHERE id = ?').run(status, new Date().toISOString(), result ? JSON.stringify(result) : null, error ? String(error).slice(0, 300) : null, runId);
+  try {
+    const account = db.prepare('SELECT * FROM accounts WHERE accountId = ?').get(accountId), ind = cxIndustry(account); if (!ind) return finish('failed', null, 'No industry is on file.');
+    const data = kind === 'outlook' ? rtOutlookData(accountId) : rtMixData(accountId), need = rtReady(kind, data); if (need) return finish('failed', null, need);
+    const prompt = rtPrompt(kind, ind, data, rtDrivers(accountId)), providers = CX_PROVIDERS.filter(p => process.env[p[1]]);
+    const answers = (await Promise.all(providers.map(async p => { try { return rtParse((await aicAsk(p[0], prompt)).text); } catch (e){ console.warn('[roundtable ' + kind + '] ' + p[0] + ' did not answer:', e.message); return null; } }))).filter(a => a && Array.isArray(kind === 'outlook' ? a.measures : a.channels));
+    const short = `Only ${answers.length} of ${providers.length} models gave a usable answer. At least ${CX_MIN_ANSWERS} are needed for the roundtable.`;
+    if (answers.length < CX_MIN_ANSWERS) return finish('failed', null, short);
+    const view = kind === 'outlook' ? rtTallyOutlook(data, answers) : rtTallyMix(data, answers);
+    if (!view || !Object.keys(view).length) return finish('failed', null, 'The answers did not cover every line. Try again.');
+    finish('ok', { view, answered: answers.length, asked: providers.length }, null);
+  } catch (e){ console.warn('[roundtable ' + kind + '] run failed:', e.message); try { finish('failed', null, 'The run could not be completed.'); } catch (e2){} }
+}
+function rtState(accountId, kind){
+  const rows = db.prepare('SELECT * FROM consensus_runs WHERE accountid = ? AND kind = ? ORDER BY startedat DESC').all(accountId, kind);
+  const account = db.prepare('SELECT * FROM accounts WHERE accountId = ?').get(accountId), ind = cxIndustry(account), last = rows[0], ok = rows.find(r => r.status === 'ok');
+  const running = !!(last && last.status === 'running' && Date.now() - Date.parse(last.startedat) < CX_STALE_RUN_MS);
+  let result = null; if (ok){ try { result = JSON.parse(ok.resultjson); } catch (e){} }
+  let data = null, need = null; try { data = kind === 'outlook' ? rtOutlookData(accountId) : rtMixData(accountId); need = rtReady(kind, data); } catch (e){ console.warn('[roundtable ' + kind + '] data:', e.message); need = 'The figures could not be read.'; }
+  const paid = !!(account && account.paidTier && account.paidTier !== 'spark'), fresh = !!(ok && Date.now() - Date.parse(ok.startedat) < 86400000);
+  return { kind, industry: ind, paid, running, ranAt: ok ? ok.finishedat : null, result, data, need, error: last && last.status === 'failed' ? last.errortext : null, canRun: paid && !!ind && !need && !running && !fresh, fresh };
+}
+function rtStart(accountId, kind){
+  const id = 'cx_' + require('crypto').randomBytes(9).toString('hex');
+  db.prepare("INSERT INTO consensus_runs (id, accountid, kind, status, startedat) VALUES (?, ?, ?, 'running', ?)").run(id, accountId, kind, new Date().toISOString());
+  setImmediate(() => rtRun(accountId, kind, id).catch(e => console.warn('[roundtable]', e.message)));
+}
 // Weekly refresh, to match the Brain Dump, one account per tick. A failed account is left for a week.
 function cxAutoTick(){
   try {
@@ -44166,6 +44335,8 @@ function buildInterviewPrompt(campaign, account, sampleContext, audienceLabel, o
   const channelsText = placement ? placement.channel : campaignChannelsText(campaign);
   const lengthInstruction = campaign.__brief
     ? 'Write real, finished, publish-ready copy of the kind set out under WHAT THIS COPY MUST BE below.'
+    : campaign.__format
+    ? 'Write real, finished, publish-ready copy in the format set out under FORMAT below.'
     : placement
     ? `Write real, finished, publish-ready ${placement.channel} ad copy that follows the placement spec below exactly — not long-form copy, not a summary, not a template.`
     : opts.longForm
@@ -44191,7 +44362,7 @@ ${keyMessageHeadlineRule(campaign)}${campaign.__details ? '- Details supplied by
 - Channels this copy will run on: ${channelsText || '(not yet set on this campaign -- write copy that reads naturally across channels)'}
 - Creative Focus / destination${campaign.creativeFocusGroups && campaign.creativeFocusGroups.includes(',') ? 's' : ''}, if set: ${campaign.creativeFocusGroups || '(none set)'}
 ${campaign.mandatoryPhrase ? `- MANDATORY PHRASE (required verbatim, word-for-word, somewhere in the copy -- this is not optional, its absence is a compliance failure): "${campaign.mandatoryPhrase}"\n` : ''}${campaignTypeBriefContext(campaign)}${businessInitiativeBriefContext(campaign)}
-${placement ? placementPromptBlock(placement) : ''}
+${placement ? placementPromptBlock(placement) : ''}${campaign.__format ? `\nFORMAT (follow it exactly, and leave a [bracketed placeholder] for any fact you do not have):\n${campaign.__format}\n` : ''}
 Submit your draft via the submit_copy tool (name: "copy"; also include a one-sentence "approach" field naming the real strategic approach you actually took). If you have no tool-calling capability, reply with exactly one JSON object of the form {"copy": "...", "approach": "..."} and nothing else.`;
 }
 // One partner's generation call (the Anthropic slot) — a lighter-weight
@@ -44210,7 +44381,7 @@ async function generateInterviewCandidateCopy(slot, campaign, account, sampleCon
       const prompt = buildInterviewPrompt(campaign, account, sampleContext, audienceLabel, opts);
       const parsed = await callClaudeForJSON({
         model: slot.model,
-        maxTokens: campaign.__brief ? 2500 : opts && opts.longForm ? 1200 : 900,
+        maxTokens: campaign.__brief || campaign.__format ? 2500 : opts && opts.longForm ? 1200 : 900,
         content: prompt,
         toolName: 'submit_copy',
         toolDescription: 'Submit the drafted copy and the approach you took.',
@@ -53652,6 +53823,20 @@ async function handleRequestInner(req, res) {
       } catch (e){ console.warn('[brain-train/lessons] failed:', e.message); return sendJson(res, 500, { error: 'could not read or save lessons' }); }
     }
 
+    // Analyst Roundtable: Performance Outlook and Media Mix. GET reads figures and the latest run; POST runs once a day.
+    if (parts.length === 5 && parts[0] === 'api' && parts[1] === 'accounts' && parts[3] === 'consensus' && (parts[4] === 'outlook' || parts[4] === 'mix') && (req.method === 'GET' || req.method === 'POST')){
+      const accountId = decodeURIComponent(parts[2]), kind = parts[4];
+      if (!requireAccount(req, res, accountId)) return;
+      if (req.method === 'POST'){
+        const s = rtState(accountId, kind);
+        if (!s.paid) return sendJson(res, 403, { error: 'Analyst Roundtable is part of paid plans.' });
+        if (!s.industry) return sendJson(res, 400, { error: 'Set your industry and NAICS code on Company Overview first.' });
+        if (s.need) return sendJson(res, 400, { error: s.need });
+        if (s.fresh) return sendJson(res, 429, { error: 'This was updated in the last 24 hours.' });
+        if (!s.running) rtStart(accountId, kind);
+      }
+      return sendJson(res, 200, rtState(accountId, kind));
+    }
     // Verilume Consensus. GET reads the latest Market Drivers; POST starts a new run (once a day).
     if (parts.length === 5 && parts[0] === 'api' && parts[1] === 'accounts' && parts[3] === 'consensus' && parts[4] === 'drivers' && (req.method === 'GET' || req.method === 'POST')){
       const accountId = decodeURIComponent(parts[2]);
@@ -72089,12 +72274,14 @@ Submit the rewritten copy with the submit_copy tool.`;
             db.prepare('UPDATE cx_ideas SET name = ?, stage = ?, audiences = ?, product_groups = ?, creative_focus = ?, primary_kpi = ?, headline = ?, details = ?, channels = ?, headline_mode = ?, details_mode = ?, updated_at = ? WHERE id = ?')
               .run(name, f.stage, f.audiences, f.product_groups, f.creative_focus, f.primary_kpi, f.headline, f.details, f.channels, f.headline_mode, f.details_mode, now, String(body.id));
             if (campaignType !== null) db.prepare('UPDATE cx_ideas SET campaign_type = ? WHERE id = ?').run(campaignType, String(body.id));
+            if (body.askType !== undefined) db.prepare('UPDATE cx_ideas SET ask_type = ? WHERE id = ?').run(ASK_TYPES.indexOf(body.askType) >= 0 ? body.askType : '', String(body.id));
             return sendJson(res, 200, { idea: ideaOut(db.prepare('SELECT * FROM cx_ideas WHERE id = ?').get(String(body.id))) });
           }
           const id = 'IDEA-' + generateId('I').replace(/^I-?/, '');
           db.prepare('INSERT INTO cx_ideas (id, account_id, name, stage, audiences, product_groups, creative_focus, primary_kpi, headline, details, channels, headline_mode, details_mode, created_by, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
             .run(id, accountId, name, f.stage, f.audiences, f.product_groups, f.creative_focus, f.primary_kpi, f.headline, f.details, f.channels, f.headline_mode, f.details_mode, who, now, now);
           if (campaignType) db.prepare('UPDATE cx_ideas SET campaign_type = ? WHERE id = ?').run(campaignType, id);
+          if (ASK_TYPES.indexOf(body.askType) >= 0) db.prepare('UPDATE cx_ideas SET ask_type = ? WHERE id = ?').run(body.askType, id);
           return sendJson(res, 201, { idea: ideaOut(db.prepare('SELECT * FROM cx_ideas WHERE id = ?').get(id)) });
         }
         if (req.method === 'DELETE' && parts.length === 5){
