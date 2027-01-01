@@ -22801,7 +22801,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-sepack-245';
+const BUILD_STAMP = '2026-12-31-sepack-246';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -29518,6 +29518,8 @@ function gaPlace(group, sm, planned){
   const social = GA_SOCIAL.find(x => host === x[0] + '.com' || key === x[0]) || (/^(fb|meta)$/.test(low) ? ['', 'Facebook'] : /^ig$/.test(low) ? ['', 'Instagram'] : null) || (low === 'social' && GA_SOCIAL.find(x => x[0] === med));
   if (social || group === 'Paid Social' || group === 'Organic Social' || med === 'social') return out('Social', social ? social[1] : src, group === 'Paid Social' || /paid|cpc/.test(med) ? 'Paid' : 'Unpaid');
   const domainPlacement = med === 'cpm' && /\./.test(low);
+  // A print tag names a print buy even when the publication is not one we know.
+  if (/^(print|magazinead|newspaperad|printad)$/.test(med)) return Object.assign(out('Magazines', src, 'Print'), { pub: 'Magazine or newspaper' });
   const partner = GA_PARTNERS.find(x => key.startsWith(x[0]));
   const name = partner ? partner[1] : src;
   if (domainPlacement) return out('Digital', name, 'Programmatic');
@@ -29536,6 +29538,9 @@ function buildGaChannelResults(accountId, q){
   const planned = {};
   try { db.prepare("SELECT DISTINCT d.partner AS p, d.channel AS c FROM channel_planning_details d JOIN campaigns k ON k.id = d.campaignId WHERE k.accountId = ? AND d.channel IN ('Magazines','Newspapers')").all(accountId).forEach(r => {
     const key = String(r.p || '').toLowerCase().replace(/[^a-z0-9]/g, ''); if (key.length >= 4) planned[key] = { name: r.p, channel: r.c }; }); } catch (e){}
+  // Magazines and newspapers any account has added to the shared publisher list.
+  try { db.prepare("SELECT slug, name FROM utm_vendors WHERE vendorKind = 'print'").all().forEach(r => {
+    const key = String(r.slug || '').toLowerCase().replace(/[^a-z0-9]/g, ''); if (key.length >= 4 && !planned[key]) planned[key] = { name: r.name, channel: 'Magazines' }; }); } catch (e){}
   const map = new Map();
   db.prepare('SELECT channelgroup AS g, sourcemedium AS sm, SUM(sessions) AS s, SUM(keyevents) AS k FROM account_ga4_daily WHERE accountid = ? AND day >= ? AND day <= ? GROUP BY channelgroup, sourcemedium').all(accountId, from, to).forEach(r => {
     const x = gaPlace(r.g, r.sm, planned), id = x.channel + '|' + x.publisher.toLowerCase() + '|' + x.type;
