@@ -22617,7 +22617,7 @@ const FD_REGISTRY = [
   { key: 'forecast-vs-target', mount: 'strat-forecast', functions: ['Strategy'], roles: ['Executive'], title: 'Forecast versus target', tab: 'strategy', tabLabel: 'Strategy', subjects: ['account'], needs: ['compare', 'trend'], words: ['forecast', 'target', 'plan', 'pace', 'pacing'] },
   { key: 'channel-core', mount: null, functions: ['Performance Marketing','Media Science'], roles: ['Analyst','Marketer'], title: 'Channel Results', tab: 'dataScientist', tabLabel: 'Digital Performance', subjects: ['channel'], needs: ['list', 'compare', 'number'], words: ['channel results', 'channel', 'cost per lead', 'click rate', 'calls', 'impressions'] },
   { key: 'agent-results', mount: 'agent-results', functions: ['Marketing','Strategy','Media Science','Performance Marketing'], roles: ['Analyst','Marketer','Executive'], title: 'Agent recommendations and results', tab: 'dataScientist', tabLabel: 'Agents', subjects: ['account'], needs: ['list','number','compare'], words: ['agent recommendations','agents','recommendations','approvals','agent results','what did the agents do','subtasks'] },
-  { key: 'direct-transactions', mount: 'direct-transactions', functions: ['Demand Creation'], roles: ['Executive'], title: 'Direct Transactions', tab: 'dataScientist', tabLabel: 'Leads & Calls', subjects: ['audience','channel'], needs: ['trend','compare','number','list'], words: ['direct transactions','direct bookings','direct share','booking channel','leads by category','demand creation'] },
+  { key: 'direct-transactions', mount: 'direct-transactions', functions: ['Demand Creation'], roles: ['Executive'], title: 'Demand Trends', tab: 'dataScientist', tabLabel: 'Leads & Calls', subjects: ['audience','channel'], needs: ['trend','compare','number','list'], words: ['demand trends','direct transactions','direct bookings','direct share','booking channel','leads by category','demand creation'] },
   { key: 'campaign-results', mount: 'campaign-results', functions: ['Marketing','Performance Marketing','Media Science'], roles: ['Analyst','Marketer','Executive'], title: 'Campaign results', tab: 'dataScientist', tabLabel: 'Campaigns', subjects: ['campaign'], needs: ['list', 'compare'], words: ['campaign results', 'campaign performance', 'cost per lead', 'roas'] },
   { key: 'campaign-analysis', mount: 'ms-core-card', functions: ['Performance Marketing','Media Science'], roles: ['Analyst'], title: 'Analyzed campaigns: reach, frequency, ROAS', tab: 'dataScientist', tabLabel: 'Campaigns', subjects: ['campaign'], needs: ['list', 'compare'], words: ['campaign', 'roas', 'reach', 'frequency'] },
   { key: 'lead-to-booking', mount: null, functions: ['Performance Marketing'], roles: ['Analyst','Marketer'], title: 'Lead to booking by audience type', tab: 'dataScientist', tabLabel: 'Leads & Calls', subjects: ['audience'], needs: ['number', 'compare', 'list'], words: ['lead to booking', 'conversion', 'bookings', 'days to convert'] },
@@ -22801,7 +22801,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-sepack-233';
+const BUILD_STAMP = '2026-12-31-sepack-234';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
