@@ -13845,5 +13845,29 @@ var vlCopyPage=(function(){
   },true);
 })();
 </script>
+<script id="vl-nav-sync">
+// 2026-12-31: the highlighted menu item always matches the page on screen. Dashboard pages keep the tab the person picked.
+(function(){
+  var MAP = {
+    marketer: ['campaigns','campaignMgmt','marketingCalendar','marketingOpsQueue','experienceManagement'],
+    brand: ['inspiration','customerExperiences','marketingProjects','searchDash','searchOptimization','searchSocial','brandWritingSamples','websiteExamples','reputation','adCopyLibrary'],
+    dataScientist: ['visualize','mediaScience','forecastLab','comparativeAnalytics','websiteTraffic','marketOptimization','analyticsSetup'],
+    strategy: ['competitorTracking','forecastProcess','mmmAlloc'],
+    accountManagement: ['manageAccount','companyProfile','brandThemes','howYouSell','corporateGoals','externalPartners','partnerIntegrations','partnerRequests','competitivePositioning','team','teamDevelopment','connectedMedia','exports','mediaplan','bulkUpload','voiceContest'],
+    dailyBrief: ['collaboration','growthHome']
+  };
+  var TAB = {};
+  Object.keys(MAP).forEach(function(t){ MAP[t].forEach(function(k){ TAB['step-' + k] = t; }); });
+  function sync(){
+    var on = document.querySelector('.step.active'); if (!on) return;
+    var tab = TAB[on.id] || (typeof Us === 'string' && Us) || 'dailyBrief';
+    document.querySelectorAll('.primary-nav-item').forEach(function(b){ var is = b.dataset.tab === tab; b.classList.toggle('active', is); if (is) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current'); });
+    var sel = document.getElementById('primaryNavMobileSelect'); if (sel && sel.value !== tab) sel.value = tab;
+  }
+  var mo = new MutationObserver(sync);
+  document.querySelectorAll('.step').forEach(function(e){ mo.observe(e, { attributes: true, attributeFilter: ['class'] }); });
+  sync();
+})();
+</script>
 </body>
 </html>
