@@ -21479,6 +21479,16 @@ function vlWebContext(accountId, fromIn, toIn){
   } catch (e){ console.warn('[web-context] failed:', e && e.message); return ''; }
 }
 const VL_CONTEXT_RULE = 'Lead with what the chart shows. Use the website data only where it helps explain it, such as a shift between paid and unpaid traffic, channel mix or device; say it coincides rather than claiming it caused the result, and leave it out when it is not related.';
+// One structure for every analyst readout: the takeaway first, the supporting detail second.
+const VL_READOUT_STRUCTURE = 'Write as a senior analyst, in two parts, using plain words.\n' +
+  'headline: the single statement the reader must absorb. Say what is working or not working and what to do about it, as a verdict that makes them want the detail. One or two short sentences, 35 words at most. Do not open with or list percentage changes; use a figure only when the figure is the point. If nothing needs to change, say so plainly and why; never invent an action to fill the space.\n' +
+  'detail: 2 to 5 sentences that back the headline: the numbers and changes, the cause when the facts show it, and what it means for spend or the plan. Do not repeat the headline. Do not end with general guidance or things to look at next. If the facts cannot tell the cause, say that once.';
+const VL_READOUT_SCHEMA = { type: 'object', properties: { headline: { type: 'string' }, detail: { type: 'string' } }, required: ['headline', 'detail'] };
+function vlReadoutParts(r){
+  const cut = (v, max) => { let t = String(v || '').replace(/\*\*/g, '').replace(/\s+/g, ' ').trim(); if (t.length > max){ t = t.slice(0, max); const e = t.lastIndexOf('. '); if (e > 60) t = t.slice(0, e + 1); } return t; };
+  const headline = cut(r && r.headline, 320), detail = cut(r && r.detail, 1200);
+  return { headline, detail, text: [headline, detail].filter(Boolean).join(' ') };
+}
 async function vizReadout(accountId, b){
   const f = vizReadoutFacts(b.data); const plain = vizPlainReadout(f);
   const cardText = String(b.text || '').replace(/\s+/g, ' ').trim().slice(0, 2500);
@@ -21492,17 +21502,17 @@ async function vizReadout(accountId, b){
   } catch (e){}
   if (!f && (!cardText || !/\d/.test(cardText) || /^(loading|reading)/i.test(cardText))) return { text: '', stats: [], ai: false };  // nothing real to read yet (card still loading): say nothing rather than talk about other numbers
   stats.splice(2); if (f && f.top && f.top.share != null && f.additive) stats.push({ label: 'Largest share', value: f.top.label + ' ' + (Math.round(f.top.share * 10) / 10) + '%', tone: '' });
-  let text = f ? plain : '', ai = false, why = '';
+  let text = f ? plain : '', ai = false, why = '', parts = null;
   try {
     const web = vlWebContext(accountId, b.from, b.to); if (web) ctx += web + '\n' + VL_CONTEXT_RULE + '\n';
     const rows = f ? (b.data.labels || []).slice(0, 14).map((l, i) => `${l}: ${vizFmtNum(Number(b.data.series[0].values[i]) || 0, f.kind)}`).join('; ') : cardText;
     try { const sg = signalsFor(accountId, b.title); if (sg.items.length) ctx += 'Significant changes across this account in ' + sg.month + ' (tested against the six months before; use them to explain why, only where they relate to this chart, and do not claim cause beyond timing):\n' + signalsText(sg, 4) + '\n'; } catch (e){}
-    const prompt = `You are a marketing analyst writing a short readout under a chart for a busy marketing leader.\nChart: ${String(b.title || '').slice(0, 120)}${b.period ? ' (' + String(b.period).slice(0, 60) + ')' : ''}.\nThe numbers shown on the report at its default time frame (use only these, do not invent any): ${rows}.\n${ctx ? 'Other headline numbers for this account that you may tie in only if they genuinely help explain the story:\n' + ctx : ''}\nWrite 2 to 4 plain sentences: lead with the one thing that matters, say what it means for the plan or budget, and end with what to look at next. No headings, no bullets, no hype. Never state a number that is not given above.`;
-    const r = await Promise.race([callClaudeForJSON({ model: ANTHROPIC_STANDARD_MODEL, maxTokens: 420, timeoutMs: 35000, content: prompt, toolName: 'write_readout', toolDescription: 'Write the analyst readout.', schema: { type: 'object', properties: { text: { type: 'string' } }, required: ['text'] } }), new Promise((_, rej) => setTimeout(() => rej(new Error('the AI did not answer within 40 seconds')), 40000))]);  // inside the browser's 60s limit, with the real reason
-    if (!(r && r.text && String(r.text).length > 30)) why = 'the AI answered with too little text';
-    if (r && r.text && String(r.text).length > 30){ let t = String(r.text); if (t.length > 900){ t = t.slice(0, 900); const e = Math.max(t.lastIndexOf('. '), t.lastIndexOf('.')); if (e > 200) t = t.slice(0, e + 1); } text = t; ai = true; }
+    const prompt = `You are a marketing analyst writing a short readout under a chart for a busy marketing leader.\nChart: ${String(b.title || '').slice(0, 120)}${b.period ? ' (' + String(b.period).slice(0, 60) + ')' : ''}.\nThe numbers shown on the report at its default time frame (use only these, do not invent any): ${rows}.\n${ctx ? 'Other headline numbers for this account that you may tie in only if they genuinely help explain the story:\n' + ctx : ''}\n${VL_READOUT_STRUCTURE}\nNo headings, no bullets, no hype. Never state a number that is not given above.`;
+    const r = await Promise.race([callClaudeForJSON({ model: ANTHROPIC_STANDARD_MODEL, maxTokens: 600, timeoutMs: 35000, content: prompt, toolName: 'write_readout', toolDescription: 'Write the analyst readout.', schema: VL_READOUT_SCHEMA }), new Promise((_, rej) => setTimeout(() => rej(new Error('the AI did not answer within 40 seconds')), 40000))]);  // inside the browser's 60s limit, with the real reason
+    const got = vlReadoutParts(r);
+    if (got.headline.length > 15){ parts = got; text = got.text; ai = true; } else why = 'the AI answered with too little text';
   } catch (e){ why = String(e && e.message || e).slice(0, 160); console.warn('[visualize/readout] AI unavailable, plain readout used:', e && e.stack || e && e.message); }
-  return { text, stats, ai, why: ai ? '' : why };
+  return { text, headline: parts ? parts.headline : '', detail: parts ? parts.detail : '', stats, ai, why: ai ? '' : why };
 }
 
 // ---- 2026-11-17: tables flag results outside the account's own norm; driver facts split a cost change into its causes ----
@@ -22575,16 +22585,15 @@ async function ga4Readout(accountId, b){
   if (!d.hasData) return { text: '', why: 'no traffic is stored for this window and location' };
   let facts = ga4ReadoutFacts(d, key); const drv = (key === 'ga4-daily' || key === 'ga4-channels' || key === 'ga4-campaigns') ? ga4DriverFacts(accountId, d, key) : ''; if (drv) facts += '\n' + drv;
   const web = vlWebContext(accountId, from, to); if (web) facts += '\n' + web + '\n' + VL_CONTEXT_RULE;
-  const prompt = 'You are a senior digital marketing analyst reading a website traffic report (Google Analytics 4) for a busy marketing leader.\n\nFACTS (use only these; never state a number that is not here; if something cannot be known from them, say so):\n' + facts + '\n\nWrite 4 to 6 plain sentences, no headings or bullets:\n1. Lead with the single most important thing that changed or stands out, with its numbers.\n2. Say what caused the change, from the WHAT MOVED facts: name the channel groups, campaigns, landing pages or days that account for most of it, with their before and after numbers and their share of the total change. Say plainly when the facts cannot tell the cause.\n3. Say what it means for marketing spend or the plan.\n4. Give one or two specific next actions. Everything stays inside this platform: when you point the reader to more detail, name the card in double square brackets, using exactly one of these names: ' + GA4_CARD_LINK_NAMES.filter(n => n !== d.title).map(n => '[[' + n + ']]').join(', ') + '. Never send the reader to Google Analytics or any other tool.\nIf the comparison window is present, anchor the story on the change against it. Sessions are visits, users are people, key events are conversions-type actions; do not mix them up. Note any data limit that could change the conclusion.';
-  const focus = key === 'ga4-device-location' ? '\n\nTHIS IS A DEVICE PERFORMANCE REPORT. The subject is how mobile, desktop and tablet perform at producing leads, not geography. In place of the WHAT MOVED guidance above: lead with the device conversion gap and how it changed from the comparison window; explain it with the facts on paid versus unpaid traffic, channel mix by device, on-site behaviour and which lead events each device produces; say how much of the gap is channel mix and how much happens within the same channels; then give actions on media by device and on the mobile or desktop experience. Do not mention countries or states unless the report is filtered to one. Do not claim a cause the facts do not show.' : '';
-  let why = '', text = '';
+  const prompt = 'You are a senior digital marketing analyst reading a website traffic report (Google Analytics 4) for a busy marketing leader.\n\nFACTS (use only these; never state a number that is not here; if something cannot be known from them, say so):\n' + facts + '\n\n' + VL_READOUT_STRUCTURE + '\nNo headings or bullets. For the cause in detail, use the WHAT MOVED facts: name the channel groups, campaigns, landing pages or days behind most of the change, with before and after numbers. If the comparison window is present, judge what is working against it. Everything stays inside this platform: only when another report is needed, name it in detail in double square brackets, using exactly one of these names: ' + GA4_CARD_LINK_NAMES.filter(n => n !== d.title).map(n => '[[' + n + ']]').join(', ') + '. Never send the reader to Google Analytics or any other tool. Sessions are visits, users are people, key events are conversions-type actions; do not mix them up. Note a data limit only if it could change the conclusion.';
+  const focus = key === 'ga4-device-location' ? '\n\nTHIS IS A DEVICE PERFORMANCE REPORT. The subject is how mobile, desktop and tablet perform at producing leads, not geography. The headline is the device verdict and the action on media by device or the mobile or desktop experience. The detail gives the device conversion gap and how it changed from the comparison window, explained with the facts on paid versus unpaid traffic, channel mix by device, on-site behaviour and which lead events each device produces; including how much of the gap is channel mix and how much happens within the same channels. Do not mention countries or states unless the report is filtered to one. Do not claim a cause the facts do not show.' : '';
+  let why = '', text = '', parts = { headline: '', detail: '' };
   try {
-    const r = await Promise.race([callClaudeForJSON({ model: ANTHROPIC_STANDARD_MODEL, maxTokens: 850, timeoutMs: 40000, content: prompt + focus, toolName: 'write_readout', toolDescription: 'Write the analyst readout.', schema: { type: 'object', properties: { text: { type: 'string' } }, required: ['text'] } }), new Promise((_, rej) => setTimeout(() => rej(new Error('the AI did not answer within 45 seconds')), 45000))]);
-    text = r && r.text ? String(r.text).trim() : '';
-    if (text.length < 40){ why = 'the AI answered with too little text'; text = ''; }
-    else if (text.length > 1400){ text = text.slice(0, 1400); const e = text.lastIndexOf('.'); if (e > 300) text = text.slice(0, e + 1); }
+    const r = await Promise.race([callClaudeForJSON({ model: ANTHROPIC_STANDARD_MODEL, maxTokens: 850, timeoutMs: 40000, content: prompt + focus, toolName: 'write_readout', toolDescription: 'Write the analyst readout.', schema: VL_READOUT_SCHEMA }), new Promise((_, rej) => setTimeout(() => rej(new Error('the AI did not answer within 45 seconds')), 45000))]);
+    const got = vlReadoutParts(r);
+    if (got.headline.length > 15){ parts = got; text = got.text; } else why = 'the AI answered with too little text';
   } catch (e){ why = String(e && e.message || e).slice(0, 200); console.warn('[ga4-readout] failed:', e && e.stack || e && e.message); }
-  return { text, why, links: GA4_CARD_LINK_NAMES };
+  return { text, headline: parts.headline, detail: parts.detail, why, links: GA4_CARD_LINK_NAMES };
 }
 function dmDailyMetrics(src, from, to){
   const days = {}; const estimated = new Set();
@@ -22988,7 +22997,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-sepack-263';
+const BUILD_STAMP = '2026-12-31-sepack-264';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
