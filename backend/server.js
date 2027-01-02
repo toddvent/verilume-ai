@@ -22997,7 +22997,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-sepack-265';
+const BUILD_STAMP = '2026-12-31-sepack-266';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -32628,7 +32628,7 @@ const GA4_DETAIL_SETS = {
     metrics: ['sessions', 'engagedSessions', 'totalUsers', 'keyEvents'] },
   // 2026-12-21: location-crossed sets behind the GA4 Country and State filter. One switch ('geo_filter') pulls all of them. Outside the United States and Canada the state is not kept (country only), and rows with one session are folded into (other) to keep storage reasonable.
   search_events: { internal: true, label: 'Lead events by paid keyword', dims: ['sessionGoogleAdsCampaignName', 'sessionGoogleAdsAdGroupName', 'sessionGoogleAdsKeyword', 'eventName'], metrics: ['keyEvents'] },
-  geo_filter: { label: 'Location filter for the GA4 reports', help: 'Adds country, state and city to the GA4 reports so they can be filtered by location. Stores the same history as your other website data and takes longer to load.',
+  geo_filter: { internal: true, label: 'Location filter for the GA4 reports', help: 'Adds country, state and city to the GA4 reports so they can be filtered by location. Stores the same history as your other website data and takes longer to load.',
     dims: [], metrics: [], virtual: true },
   geo_daily: { internal: true, geo: true, label: 'Daily totals by location', dims: ['country', 'region'], metrics: ['sessions', 'engagedSessions', 'totalUsers', 'keyEvents'] },
   geo_channel: { internal: true, geo: true, label: 'Channels by location', dims: ['country', 'region', 'sessionDefaultChannelGroup'], metrics: ['sessions', 'engagedSessions', 'keyEvents', 'newUsers', 'userEngagementDuration', 'screenPageViews'] },
@@ -32649,7 +32649,9 @@ const GA4_DETAIL_SETS = {
   ke_utm: { internal: true, ke: true, label: 'Lead events by campaign ID', dims: ['sessionSourceMedium', 'sessionManualCampaignId', 'eventName'], metrics: ['keyEvents'] }
 };
 // What the Google Analytics reports are built from. Always pulled once history is on, whatever boxes were saved.
-const GA4_CORE_KINDS = ['utm', 'events', 'engagement', 'landing', 'device_geo', 'search', 'search_events', 'geo_city', 'ke_device', 'ke_landing', 'ke_utm', 'device_channel', 'ke_device_channel'];
+const GA4_CORE_KINDS = ['utm', 'events', 'engagement', 'landing', 'device_geo', 'search', 'search_events', 'geo_city', 'ke_device', 'ke_landing', 'ke_utm', 'device_channel', 'ke_device_channel',
+  // sepack-266: the Country and State filter is offered on every website report, so its data is always loaded.
+  'geo_daily', 'geo_channel', 'geo_campaign', 'geo_utm', 'geo_events', 'geo_landing', 'geo_search'];
 
 // ---- Which key events count (2027-01-01) ------------------------------------------------------------------------------
 // Only lead and booking-call events are reported as key events. The client's ticked list in Train the Brain rules; until
