@@ -14207,5 +14207,9 @@ new MutationObserver(queue).observe(document.body,{childList:true,subtree:true,a
 queue();
 })();
 </script>
+<script>
+/* A two-digit year in any date box means 20xx. Done when the box is left, so typing a four-digit year is not disturbed. */
+document.addEventListener("focusout",function(e){var t=e.target;if(t&&t.type==="date"&&/^00\d\d-/.test(t.value)){t.value="20"+t.value.slice(2);t.dispatchEvent(new Event("input",{bubbles:true}));t.dispatchEvent(new Event("change",{bubbles:true}))}},true);
+</script>
 </body>
 </html>

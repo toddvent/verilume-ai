@@ -22997,7 +22997,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-sepack-264';
+const BUILD_STAMP = '2026-12-31-sepack-265';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
@@ -35541,6 +35541,8 @@ function sendJson(res, status, obj){
   res.end(body);
 }
 
+// sepack-265: repair campaign dates already saved with a year of 00xx.
+['startDate', 'endDate'].forEach(col => { try { db.prepare(`UPDATE campaigns SET ${col} = '20' || substr(${col}, 3) WHERE ${col} LIKE '00__-__-__%'`).run(); } catch (e){ console.warn('[short-year]', col, e && e.message); } });
 function readBody(req, maxBytes){
   const cap = maxBytes || 40_000_000;
   return new Promise((resolve, reject) => {
@@ -35556,11 +35558,15 @@ function readBody(req, maxBytes){
     req.on('data', chunk => { data += chunk; if (data.length > cap) req.destroy(); });
     req.on('end', () => {
       if (!data) return resolve({});
-      try { resolve(JSON.parse(data)); }
+      try { resolve(JSON.parse(data, vlFixShortYear)); }
       catch (e) { reject(e); }
     });
     req.on('error', reject);
   });
+}
+// A two-digit year typed into a date box arrives as year 00xx, which no record can mean. Read it as 20xx, for every form.
+function vlFixShortYear(k, v){
+  return typeof v === 'string' && v.length < 30 && /^00\d\d-\d\d-\d\d($|T)/.test(v) ? '20' + v.slice(2) : v;
 }
 
 // Round 132av — shared by POST /api/utm-links/validate and the landing
