@@ -21453,13 +21453,61 @@ function campaignSignals(accountId){
 function signalsText(s, n){
   return (s.items || []).slice(0, n || 6).map(x => '- ' + x.headline + ' ' + x.points.join(' ')).join('\n');
 }
+// Channel by channel: each channel's own sessions, leads and conversion against its own past, so a readout never pins a channel's story on total traffic.
+function vlChannelStory(accountId, from, to, cmpFrom, cmpTo){
+  const none = { lines: [], headline: '', detail: '' };
+  try {
+    if (!keActive(accountId)) return none;
+    const covered = (a, b) => { const r = db.prepare('SELECT COUNT(DISTINCT day) AS n FROM account_ga4_daily WHERE accountid = ? AND day >= ? AND day <= ?').get(accountId, a, b); return Number(r && r.n) >= (pdDaysBetween(a, b) + 1) * 0.8; };
+    let pf = cmpFrom, pt = cmpTo, basis = 'the comparison dates';
+    if (!pf || !pt){ pf = dmShiftYear(from, -1); pt = dmShiftYear(to, -1); basis = 'the same dates a year earlier';
+      if (!covered(pf, pt)){ pt = pdAddDays(from, -1); pf = pdAddDays(pt, -pdDaysBetween(from, to)); basis = 'the period just before'; } }
+    if (!covered(pf, pt)) return none;
+    const read = (a, b) => db.prepare('SELECT channelgroup AS c, campaign AS m, SUM(sessions) AS s, SUM(keyevents) AS k FROM account_ga4_daily WHERE accountid = ? AND day >= ? AND day <= ? GROUP BY channelgroup, campaign').all(accountId, a, b);
+    const now = read(from, to), old = read(pf, pt); if (!now.length || !old.length) return none;
+    const roll = (rows, key) => { const o = {}; rows.forEach(r => { const k = key(r); const x = o[k] || (o[k] = { s: 0, k: 0 }); x.s += Number(r.s) || 0; x.k += Number(r.k) || 0; }); return o; };
+    const a = roll(now, r => r.c || '(not set)'), b = roll(old, r => r.c || '(not set)');
+    const tot = o => Object.values(o).reduce((x, v) => x + v.s, 0), ta = tot(a), tb = tot(b);
+    const n = v => Math.round(v).toLocaleString('en-US'), pc = (x, y) => y > 0 ? Math.round((x - y) / y * 100) : null, cv = o => o.s > 0 ? o.k / o.s * 100 : null;
+    const site = Object.values(a).reduce((x, v) => x + v.k, 0) / (ta || 1) * 100;
+    const list = Array.from(new Set(Object.keys(a).concat(Object.keys(b)))).map(name => { const x = a[name] || { s: 0, k: 0 }, y = b[name] || { s: 0, k: 0 }; const ds = pc(x.s, y.s), dk = pc(x.k, y.k), c1 = cv(x), c0 = cv(y);
+      let verdict = 'steady';
+      if (x.s >= y.s * 1.1 && x.k < y.k * 0.95) verdict = 'NOT WORKING: traffic up, leads down';
+      else if (x.s >= y.s * 1.1 && c0 && c1 < c0 * 0.9) verdict = 'WEAKENING: traffic up faster than leads, conversion down';
+      else if (x.k >= y.k * 1.1 && (!c0 || c1 >= c0 * 0.9)) verdict = 'WORKING: leads up';
+      else if (x.k < y.k * 0.9 && x.s < y.s * 0.95) verdict = 'SHRINKING: traffic and leads down';
+      else if (x.k < y.k * 0.9) verdict = 'NOT WORKING: leads down';
+      else if (c0 && c1 >= c0 * 1.1) verdict = 'WORKING: conversion up';
+      // A channel far below the site's conversion is not "working" just because its leads rose from very little.
+      if (ta && x.s >= ta * 0.05 && c1 < site * 0.35) verdict = 'NOT WORKING: lots of traffic, very few leads';
+      return { name, x, y, ds, dk, c1, c0, verdict }; })
+      .filter(r => (ta && r.x.s >= ta * 0.02) || (tb && r.y.s >= tb * 0.02) || Math.max(r.x.k, r.y.k) >= 20)
+      .filter(r => r.name !== '(not set)' && r.name !== 'Unassigned')
+      .sort((p, q) => Math.abs(q.x.k - q.y.k) - Math.abs(p.x.k - p.y.k));
+    if (!list.length) return none;
+    const chg = v => v == null ? 'new' : (v > 0 ? '+' : '') + v + '%', rate = v => v == null ? 'n/a' : v.toFixed(2) + '%';
+    const lines = ['CHANNEL SCORECARD, ' + from + ' to ' + to + ' against ' + basis + ' (' + pf + ' to ' + pt + '). Each line is that channel alone: sessions then to now, lead events then to now, lead conversion then to now.'];
+    list.slice(0, 8).forEach(r => lines.push(r.name + ': sessions ' + n(r.y.s) + ' to ' + n(r.x.s) + ' (' + chg(r.ds) + '), leads ' + n(r.y.k) + ' to ' + n(r.x.k) + ' (' + chg(r.dk) + '), conversion ' + rate(r.c0) + ' to ' + rate(r.c1) + '. ' + r.verdict + '.'));
+    const camp = r => /^\((not set|direct|organic|referral)\)$/.test(r.m || '') ? '' : r.m;
+    const bad = list.find(r => /^(NOT|WEAK)/.test(r.verdict)), good = list.find(r => /^WORKING/.test(r.verdict));
+    [bad, good].filter(Boolean).forEach(ch => { const ca = roll(now.filter(r => (r.c || '(not set)') === ch.name && camp(r)), camp), cb = roll(old.filter(r => (r.c || '(not set)') === ch.name && camp(r)), camp);
+      const top = Array.from(new Set(Object.keys(ca).concat(Object.keys(cb)))).map(m => ({ m, x: ca[m] || { s: 0, k: 0 }, y: cb[m] || { s: 0, k: 0 } })).sort((p, q) => Math.abs(q.x.k - q.y.k) - Math.abs(p.x.k - p.y.k) || q.x.s - p.x.s).slice(0, 4);
+      if (top.length) lines.push('Campaigns inside ' + ch.name + ' (sessions then to now, leads then to now): ' + top.map(c => c.m + ' ' + n(c.y.s) + ' to ' + n(c.x.s) + ', ' + n(c.y.k) + ' to ' + n(c.x.k)).join('; ') + '.'); });
+    // Used only if the AI does not answer: the same verdicts in plain words.
+    const say = r => r.name + ' sessions went from ' + n(r.y.s) + ' to ' + n(r.x.s) + ' while its leads went from ' + n(r.y.k) + ' to ' + n(r.x.k);
+    const headline = bad && good ? say(bad) + '; ' + good.name + ' is working, with leads up from ' + n(good.y.k) + ' to ' + n(good.x.k) + '.' : bad ? say(bad) + ', so that traffic is not turning into leads.' : good ? good.name + ' is working, with leads up from ' + n(good.y.k) + ' to ' + n(good.x.k) + '; no channel needs a change.' : 'Each main channel is holding its leads, so nothing needs to change.';
+    const detail = 'Against ' + basis + ': ' + list.slice(0, 4).map(r => r.name + ' leads ' + n(r.y.k) + ' to ' + n(r.x.k) + ', conversion ' + rate(r.c0) + ' to ' + rate(r.c1)).join('; ') + '.';
+    return { lines, headline, detail };
+  } catch (e){ console.warn('[channel-story] failed:', e && e.message); return none; }
+}
+
 // What else the website data shows for the same dates, so a readout can explain its chart and not only restate it. Cached, read-only.
-function vlWebContext(accountId, fromIn, toIn){
+function vlWebContext(accountId, fromIn, toIn, cmpFrom, cmpTo){
   try {
     const iso = /^\d{4}-\d{2}-\d{2}$/; const end = pdAddDays(pdToday(), -1);
     let to = iso.test(fromIn && toIn || '') && toIn <= end ? toIn : end, from = iso.test(fromIn || '') && iso.test(toIn || '') && fromIn <= to ? fromIn : pdAddDays(to, -89);
     if (pdDaysBetween(from, to) < 27) from = pdAddDays(to, -27);
-    return gpCached('webctx|' + accountId + '|' + from + '|' + to, 300000, () => {
+    return gpCached('webctx|' + accountId + '|' + from + '|' + to + '|' + (cmpFrom || '') + '|' + (cmpTo || ''), 300000, () => {
       const pf = dmShiftYear(from, -1), pt = dmShiftYear(to, -1);
       const chan = (a, b) => db.prepare('SELECT channelgroup AS c, SUM(sessions) AS s, SUM(keyevents) AS k FROM account_ga4_daily WHERE accountid = ? AND day >= ? AND day <= ? GROUP BY channelgroup').all(accountId, a, b).map(r => ({ c: r.c || '(not set)', s: Number(r.s) || 0, k: Number(r.k) || 0 }));
       const now = chan(from, to), old = chan(pf, pt); if (!now.length) return '';
@@ -21474,14 +21522,15 @@ function vlWebContext(accountId, fromIn, toIn){
       const dev = db.prepare("SELECT d1 AS d, SUM(m1) AS s FROM account_ga4_detail WHERE accountid = ? AND kind = 'device_geo' AND day >= ? AND day <= ? GROUP BY d1").all(accountId, from, to);
       if (dev.length){ const km = {}; if (leads){ const names = keCounted(accountId); db.prepare(`SELECT d1 AS d, SUM(m1) AS v FROM account_ga4_detail WHERE accountid = ? AND kind = 'ke_device' AND day >= ? AND day <= ? AND lower(d4) IN (${names.map(() => '?').join(',')}) GROUP BY d1`).all(accountId, from, to, ...names).forEach(r => { km[r.d] = Number(r.v) || 0; }); }
         const t = sum(dev, r => Number(r.s) || 0); L.push('Devices: ' + dev.map(r => r.d + ' ' + pct(Number(r.s) || 0, t) + '% of sessions' + (km[r.d] != null ? ', lead conversion ' + pct(km[r.d], Number(r.s) || 0) + '%' : '')).join('; ') + '.'); }
-      return L.join('\n');
+      return L.concat(vlChannelStory(accountId, from, to, cmpFrom, cmpTo).lines).join('\n');
     });
   } catch (e){ console.warn('[web-context] failed:', e && e.message); return ''; }
 }
 const VL_CONTEXT_RULE = 'Lead with what the chart shows. Use the website data only where it helps explain it, such as a shift between paid and unpaid traffic, channel mix or device; say it coincides rather than claiming it caused the result, and leave it out when it is not related.';
 // One structure for every analyst readout: the takeaway first, the supporting detail second.
 const VL_READOUT_STRUCTURE = 'Write as a senior analyst, in two parts, using plain words.\n' +
-  'headline: the single statement the reader must absorb. Say what is working or not working and what to do about it, as a verdict that makes them want the detail. One or two short sentences, 35 words at most. Do not open with or list percentage changes; use a figure only when the figure is the point. If nothing needs to change, say so plainly and why; never invent an action to fill the space.\n' +
+  'Look inside the account for what is working and what is not. Name the specific channel, campaign or page and what happened to its own traffic and its own leads. Never pin a story on total website traffic when the channel or campaign lines show which ones moved; a rise in all visits can come from anything. Check each channel you mention against its own line: do not say its traffic rose or fell, or advise on its spend, unless its own numbers show that.\n' +
+  'headline: the single statement the reader must absorb. Say what is working or not working and what to do about it, as a verdict that makes them want the detail. One or two short sentences, 35 words at most. Do not open with or list percentage changes; use a figure only when the figure is the point. Where both exist, say what is working as well as what is not. If nothing needs to change, say so plainly and why; never invent an action to fill the space.\n' +
   'detail: 2 to 5 sentences that back the headline: the numbers and changes, the cause when the facts show it, and what it means for spend or the plan. Do not repeat the headline. Do not end with general guidance or things to look at next. If the facts cannot tell the cause, say that once.';
 const VL_READOUT_SCHEMA = { type: 'object', properties: { headline: { type: 'string' }, detail: { type: 'string' } }, required: ['headline', 'detail'] };
 function vlReadoutParts(r){
@@ -22379,6 +22428,12 @@ function ga4AddLeads(accountId, key, from, to, f, c, out){
     (c.rows || []).forEach(r => { delete r.keyEvents; delete r.convSessions; delete r.convEngaged; });
     return;
   }
+  if (key === 'ga4-campaigns'){
+    if (geo) return; // lead events are not split by location for campaigns
+    (c.rows || []).forEach(r => { r.leads = Math.round(Number(r.keyEvents) || 0); r.convSessions = r.sessions; r.convEngaged = r.engaged; delete r.keyEvents; });
+    ga4Index(c.rows || []); (c.rows || []).forEach(r => { delete r.convSessions; delete r.convEngaged; });
+    c.leadsOn = true; return;
+  }
   const m = ga4LeadMap(accountId, key, from, to, f);
   if (!m) return;
   c.leadsOn = true; c.leadKind = m.kind;
@@ -22584,7 +22639,7 @@ async function ga4Readout(accountId, b){
   const d = ga4Report(accountId, key, from, to, okC ? cF : null, okC ? cT : null, f);
   if (!d.hasData) return { text: '', why: 'no traffic is stored for this window and location' };
   let facts = ga4ReadoutFacts(d, key); const drv = (key === 'ga4-daily' || key === 'ga4-channels' || key === 'ga4-campaigns') ? ga4DriverFacts(accountId, d, key) : ''; if (drv) facts += '\n' + drv;
-  const web = vlWebContext(accountId, from, to); if (web) facts += '\n' + web + '\n' + VL_CONTEXT_RULE;
+  const web = vlWebContext(accountId, from, to, okC ? cF : '', okC ? cT : ''); if (web) facts += '\n' + web + '\n' + VL_CONTEXT_RULE;
   const prompt = 'You are a senior digital marketing analyst reading a website traffic report (Google Analytics 4) for a busy marketing leader.\n\nFACTS (use only these; never state a number that is not here; if something cannot be known from them, say so):\n' + facts + '\n\n' + VL_READOUT_STRUCTURE + '\nNo headings or bullets. For the cause in detail, use the WHAT MOVED facts: name the channel groups, campaigns, landing pages or days behind most of the change, with before and after numbers. If the comparison window is present, judge what is working against it. Everything stays inside this platform: only when another report is needed, name it in detail in double square brackets, using exactly one of these names: ' + GA4_CARD_LINK_NAMES.filter(n => n !== d.title).map(n => '[[' + n + ']]').join(', ') + '. Never send the reader to Google Analytics or any other tool. Sessions are visits, users are people, key events are conversions-type actions; do not mix them up. Note a data limit only if it could change the conclusion.';
   const focus = key === 'ga4-device-location' ? '\n\nTHIS IS A DEVICE PERFORMANCE REPORT. The subject is how mobile, desktop and tablet perform at producing leads, not geography. The headline is the device verdict and the action on media by device or the mobile or desktop experience. The detail gives the device conversion gap and how it changed from the comparison window, explained with the facts on paid versus unpaid traffic, channel mix by device, on-site behaviour and which lead events each device produces; including how much of the gap is channel mix and how much happens within the same channels. Do not mention countries or states unless the report is filtered to one. Do not claim a cause the facts do not show.' : '';
   let why = '', text = '', parts = { headline: '', detail: '' };
@@ -22593,6 +22648,7 @@ async function ga4Readout(accountId, b){
     const got = vlReadoutParts(r);
     if (got.headline.length > 15){ parts = got; text = got.text; } else why = 'the AI answered with too little text';
   } catch (e){ why = String(e && e.message || e).slice(0, 200); console.warn('[ga4-readout] failed:', e && e.stack || e && e.message); }
+  if (!text && key !== 'ga4-device-location' && !(d.filter && (d.filter.country || d.filter.region))){ const st = vlChannelStory(accountId, from, to, okC ? cF : '', okC ? cT : ''); if (st.headline){ parts = { headline: st.headline, detail: st.detail }; text = st.headline + ' ' + st.detail; } }
   return { text, headline: parts.headline, detail: parts.detail, why, links: GA4_CARD_LINK_NAMES };
 }
 function dmDailyMetrics(src, from, to){
@@ -22997,7 +23053,7 @@ function budgetLogChange(req, accountId, upload, kind, category, oldV, newV){
   } catch (e){ console.warn('[budget log] failed', e && e.message); }
 }
 // The build stamp is part of every stored-report key, so a new deploy never serves reports stored by the previous build.
-const BUILD_STAMP = '2026-12-31-sepack-266';
+const BUILD_STAMP = '2026-12-31-sepack-269';
 const RC_MAX_AGE_MS = 6 * 3600 * 1000; // safety backstop for changes that bypass the request hook
 const rcFront = new Map();
 function rcGet(accountId, key, maxAgeMs){
